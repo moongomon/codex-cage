@@ -1,0 +1,10 @@
+webui/.git
+webui/tests
+webui/docs
+
+!scripts/
+!scripts/start.sh
+!proxy/
+proxy/**
+!proxy/codex-webui.supervisord.conf
+!proxy/paseo.supervisord.conf

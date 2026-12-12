@@ -1,0 +1,18 @@
+# 本机配置
+.env
+.env.*
+!.env.example
+/proxy/clash-meta.yaml
+/proxy/clash-meta.yaml.*
+
+# 下载依赖、临时附件和测试产物
+/vendor/
+/app/tmp/
+/webui/node_modules/
+/webui/tmp/
+*.log
+.DS_Store
+
+/docker-compose.override.*
+/data/
+/backups/

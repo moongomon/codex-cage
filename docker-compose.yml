@@ -1,0 +1,46 @@
+services:
+  codex-workstation:
+    build: .
+    image: ${CAGE_IMAGE:-local/codex-cage:latest}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      CODEX_WEBUI_PASSWORD: ${WEBUI_PASSWORD:?Set WEBUI_PASSWORD in .env}
+      CODEX_WEBUI_BROWSE_ROOTS: /home/dev,/workspace
+      CODEX_WEBUI_ALLOW_REMOTE_ACCOUNT: "${ALLOW_REMOTE_ACCOUNT:-false}"
+      CODEX_WEBUI_BROWSER_URL: "${CODEX_WEBUI_BROWSER_URL:-https://localhost:3001/}"
+      CODEX_GIT_IDENTITIES: "${CODEX_GIT_IDENTITIES:-}"
+    volumes:
+      - ${CAGE_HOME:-home}:/home/dev
+      - ${CAGE_WORKSPACE:-workspace}:/workspace
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEBUI_PORT:-8899}:8899"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BROWSER_PORT:-3001}:3001"
+    shm_size: 1gb
+    mem_limit: ${CAGE_MEMORY:-4g}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8899/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+  codex-browser:
+    image: lscr.io/linuxserver/chromium:latest
+    restart: unless-stopped
+    network_mode: service:codex-workstation
+    depends_on:
+      - codex-workstation
+    environment:
+      PUID: "${BROWSER_UID:-1000}"
+      PGID: "${BROWSER_GID:-1000}"
+      TZ: ${TZ:-UTC}
+      CUSTOM_USER: ${BROWSER_USER:-codex}
+      PASSWORD: ${BROWSER_PASSWORD:?Set BROWSER_PASSWORD in .env}
+    volumes:
+      - ${CAGE_BROWSER:-browser}:/config
+    shm_size: 1gb
+    mem_limit: ${BROWSER_MEMORY:-2g}
+volumes:
+  home:
+  workspace:
+  browser:

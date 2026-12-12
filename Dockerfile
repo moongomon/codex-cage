@@ -1,0 +1,50 @@
+FROM ghcr.io/okxlin/codex-claude-workstation:latest
+
+USER root
+RUN set -eux; \
+    locale-gen en_US.UTF-8; \
+    sed -i 's/locale: zh-cn/locale: en/' /usr/local/bin/entrypoint.sh; \
+    grep -q 'locale: en' /usr/local/bin/entrypoint.sh
+
+RUN npm install -g node-gyp --prefix /usr/local
+
+ARG CODEX_VERSION=0.177.3
+COPY vendor/codex-${CODEX_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/codex-release.tar.gz
+COPY vendor/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz /tmp/codex-code-mode-host.tar.gz
+COPY vendor/codex-exec-server-x86_64-unknown-linux-musl.tar.gz /tmp/codex-exec-server.tar.gz
+RUN set -eux; \
+    tar -xzf /tmp/codex-release.tar.gz -C /usr/local/bin --no-same-owner; \
+    mv /usr/local/bin/codex-x86_64-unknown-linux-musl /usr/local/bin/codex; \
+    tar -xzf /tmp/codex-code-mode-host.tar.gz -C /usr/local/bin --no-same-owner; \
+    mv /usr/local/bin/codex-code-mode-host-x86_64-unknown-linux-musl /usr/local/bin/codex-code-mode-host; \
+    tar -xzf /tmp/codex-exec-server.tar.gz -C /usr/local/bin --no-same-owner; \
+    mv /usr/local/bin/codex-exec-server-x86_64-unknown-linux-musl /usr/local/bin/codex-exec-server; \
+    chmod 755 /usr/local/bin/codex /usr/local/bin/codex-code-mode-host /usr/local/bin/codex-exec-server; \
+    rm -f /tmp/codex-release.tar.gz /tmp/codex-code-mode-host.tar.gz /tmp/codex-exec-server.tar.gz; \
+    /usr/local/bin/codex --version | grep -Fq "${CODEX_VERSION}"; \
+    test -x /usr/local/bin/codex-code-mode-host; \
+    test -x /usr/local/bin/codex-exec-server
+
+RUN mkdir -p /app && chown 1001:1001 /app
+WORKDIR /app
+USER dev
+
+COPY --chown=1001:1001 webui/package.json webui/bun.lock ./
+RUN --mount=type=cache,target=/home/dev/.bun/install/cache,uid=1001,gid=1001 \
+    --mount=type=cache,target=/home/dev/.cache/node-gyp,uid=1001,gid=1001,sharing=locked \
+    npm_config_disturl=https://npmmirror.com/mirrors/node bun install --frozen-lockfile \
+ && (cd node_modules/node-pty && npm_config_disturl=https://npmmirror.com/mirrors/node bun run install) \
+ && test -f node_modules/node-pty/build/Release/pty.node
+COPY --chown=1001:1001 webui/ ./
+
+USER dev
+ENV LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8
+
+USER root
+RUN rm -rf /usr/lib/code-server /opt/code-server /usr/bin/code-server /usr/local/bin/code-server
+COPY --chmod=755 scripts/start.sh /usr/local/bin/entrypoint.sh
+COPY proxy/codex-webui.supervisord.conf /etc/supervisor/conf.d/codex-webui.conf
+COPY proxy/paseo.supervisord.conf /etc/supervisor/conf.d/paseo.conf
+USER dev
+CMD ["/usr/local/bin/entrypoint.sh"]
