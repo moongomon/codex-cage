@@ -935,10 +935,8 @@ async function continueShared(text){
   if(continuing)return;
   if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
   if(!thread.cageDigest||!thread.cageCount)return toast('请重新打开对话确认历史，或使用手动交接。');
-  const description='将 '+accountName(thread.cageOwner)+' 的 '+thread.cageCount+' 条对话文字和本次消息发送到 '+accounts.current.name+
-    '（'+state.selectedModel+'）？不包含原附件、推理和工具日志。确认后由目标账号继续执行。';
-  if(!confirm(description))return;
   continuing=true;
+  toast('正在用 '+accounts.current.name+' 接续 '+accountName(thread.cageOwner)+' 的 '+thread.cageCount+' 条对话文字',4500);
   const input=messageInput(text);
   const pending=createWorkingIndicator();
   $('#conversation').append(pending);

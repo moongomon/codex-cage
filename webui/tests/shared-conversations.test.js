@@ -29,7 +29,7 @@ function fixture(path=':memory:'){
     if(method==='model/list')return {data:[{model:'test'}]};
     if(method==='host/queue')return {items:queued?[{}]:[]};
     if(method==='thread/start'){
-      const fresh={...root(),id:'thread'+threads.size,turns:[]};
+      const fresh={...root(),id:'thread'+threads.size,cwd:p.cwd??root().cwd,turns:[]};
       threads.set(profile.id+':'+fresh.id,fresh);
       return {thread:fresh};
     }
@@ -108,12 +108,23 @@ test('require confirmation, current history, available model, an idle thread and
 test('isolated accounts and non-project threads cannot enter shared history',async()=>{
   const {service,threads}=fixture();
   await expect(read(service,c)).rejects.toThrow();
-  for(const cwd of ['/home/dev','/workspace/../private','/workspace2']){
+  for(const cwd of ['/workspace/../private','/workspace2']){
     threads.get('a:one').cwd=cwd;
     await expect(read(service,b)).rejects.toThrow();
     expect((await service.list(b,{})).data).toHaveLength(0);
   }
   expect(transcript([])).toEqual([]);
+});
+
+test('home-rooted webui threads are visible and continuable in every shared account',async()=>{
+  const {service,threads}=fixture();
+  threads.get('a:one').cwd='/home/dev/projects/demo';
+  const list=await service.list(b,{});
+  expect(list.data.map(t=>[t.id,t.cageOwner])).toEqual([['one','a']]);
+  const original=await read(service,b);
+  expect(original.cageOwner).toBe('a');
+  const next=await send(service,b,original);
+  expect(next.type).toBe('rpc/result');
 });
 
 test('explicit rejection releases ownership but a lost acknowledgement cannot replay the send',async()=>{

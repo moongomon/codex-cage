@@ -7,9 +7,15 @@ const stale = '会话已由其他账号接续，请重新打开会话。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等原账号处理完再接续。';
 const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start',
   'thread/revert','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
+// 共享会话的判据不是"文件在哪"，而是"这条文字能否在目标账号重建"。
+// /workspace 是各账号共用的卷；/home/dev 在每个账号里都存在同名的目录，
+// 因此这两棵树下由 WebUI 创建的会话都可以跨账号接续，文字会随账号带走，
+// 而项目文件仍按账号隔离（要共享文件请把项目放进 /workspace）。
+const SHARED_ROOTS = ['/workspace', '/home/dev'];
+const within = (cwd, root) => cwd === root || cwd.startsWith(root + '/');
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && typeof t.cwd === 'string' && posix.normalize(t.cwd) === t.cwd &&
-  (t.cwd === '/workspace' || t.cwd.startsWith('/workspace/'));
+  SHARED_ROOTS.some(root => within(t.cwd, root));
 
 export function transcript(turns,owner) {
   // Explicit allowlist: no tools, local images, hidden reasoning or arbitrary item metadata.
