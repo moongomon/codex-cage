@@ -1,3 +1,6 @@
+import { Schedules } from "./schedules.js";
+import { projectAction } from "./project-service.js";
+import { TurnQueue } from "./turn-queue.js";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, extname, basename } from "node:path";
@@ -181,6 +184,12 @@ async function initialize() {
   broadcast({ type: "bridge/status", status: "connected", info: result });
 }
 
+const schedules = new Schedules(join(homeDir,".config","codex-webui","daily.json"),reviewRoots,request);
+setInterval(()=>{if(connected) void schedules.tick().catch(console.error);},15000).unref();
+const turnQueue = new TurnQueue(
+  (params:any) => request("turn/start",params),
+  (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} })
+);
 function handleCodex(message: any) {
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
@@ -201,6 +210,11 @@ function handleCodex(message: any) {
     if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
       recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
+    }
+    if (message.method === "turn/started") turnQueue.started(message.params);
+    if (message.method === "turn/completed") {
+      void turnQueue.completed(message.params);
+      try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
     if (message.method === "turn/completed") notifyNtfyTurnCompleted(message.params || {});
     broadcast({ type: "codex/notification", payload: message });
@@ -275,7 +289,16 @@ async function dispatchBrowserMessage(message: any) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.params || {};
-      const result = message.method === "host/thread/live"
+      if (["plugin/installed","plugin/list","skills/list"].includes(message.method)) {
+        params.cwds = (params.cwds || []).map((cwd:string) => resolveBrowsePath(cwd,browseRoots));
+      }
+      if (message.method === "thread/fork") {
+        for (const key of Object.keys(params)) if (key !== "threadId") throw Error("Invalid fork option");
+      }
+      const result = message.method === "host/schedules" ? schedules.change(params)
+        : message.method === "host/project" ? await projectAction(params,reviewRoots)
+        : message.method === "host/queue" ? turnQueue.change(params)
+        : message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
         : await request(message.method, params);
       recordThreadPathsFromRpc(result);
@@ -531,7 +554,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], projectless }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -862,6 +885,8 @@ terminalWss.on("connection", (client, req) => {
   client.on("error", () => client.close());
 });
 
+const previewBuild = await Bun.build({ entrypoints: [resolve(publicDir, "preview.js")], outdir: publicDir, naming: "preview.bundle.js", target: "browser", format: "iife" });
+if (!previewBuild.success) throw new Error(String(previewBuild.logs));
 const frontendBuild = await Bun.build({
   entrypoints: [resolve(publicDir, "app.js")],
   outdir: publicDir,

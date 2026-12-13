@@ -36,6 +36,7 @@
     </div>
     <div class="thread-heading"><span id="threadTitle">New task</span><span id="threadPath"></span></div>
     <div class="top-actions">
+      <button class="icon-button" id="openPreview" title="浏览器" aria-label="浏览器"><span class="icon-slot" data-icon="globe"></span></button>
       <button class="icon-button" id="toggleBottomPanel" title="Toggle terminal panel" aria-controls="bottomPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="panelBottom"></span></button>
       <button class="icon-button" id="toggleSummaryPanel" title="Toggle summary" aria-controls="summaryPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="info"></span></button>
       <button class="icon-button" id="toggleSidePanel" title="Toggle side panel" aria-controls="sidePanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="panelRight"></span></button>
@@ -91,6 +92,7 @@
       </div>
     </section>
     <div class="composer-dock">
+      <div id="pendingTurns" hidden></div>
       <form class="composer" id="composer">
         <div class="composer-autocomplete" id="composerAutocomplete" role="listbox" aria-label="Composer suggestions" hidden></div>
         <div class="composer-context-tray" id="composerContextTray" aria-label="Attached context" hidden></div>
@@ -120,6 +122,7 @@
               </svg>
             </span>
             <button type="button" class="composer-circle-button dictation-control" data-composer-control="dictation" title="Start dictation" aria-label="Start dictation"><span class="icon-slot" data-icon="mic"></span></button>
+            <button type="button" class="cage-action" id="enqueue" hidden>排队</button>
             <button class="send-button" id="sendButton" data-composer-control="send" type="submit" title="Send message" aria-label="Send message"><span class="icon-slot" data-icon="arrowUp"></span></button>
           </div>
         </div>
@@ -173,7 +176,19 @@
       <div class="browser-status" id="browserStatus" role="status" aria-live="polite">
         <span class="browser-status-dot" aria-hidden="true"></span><span id="browserStatusText">Ready</span>
       </div>
+      <div class="mark-tools" id="markTools">
+        <button type="button" id="containerBrowser" title="用独立 Chromium 打开不允许内嵌的网页">容器浏览器</button>
+        <button type="button" id="markStart">标注</button><button type="button" id="markImport">导入截图</button><input id="markFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <button type="button" id="markHelp">接入开发页面</button>
+      </div>
+      <div id="remoteGuide" hidden>请在 Chromium 地址栏打开目标网页。若画面空白，<a id="remoteLink" target="_blank" rel="noopener noreferrer">单独打开并登录</a>，然后返回这里<button type="button" id="markTab" class="cage-action">截取指定标签页</button>。只选择需要标注的页面。</div>
+      <div id="markGuide" hidden>把 <a href="/preview.bundle.js" download="codex-preview.js">预览脚本</a> 下载到项目的静态目录，仅在开发环境引入下方代码，然后刷新页面。<code id="markSnippet"></code></div>
       <div class="browser-frame-shell" id="browserFrameShell">
+        <div id="markEditor" hidden>
+          <div id="markStage"><canvas id="markCanvas" aria-label="点击或拖动框选"></canvas></div>
+          <div id="markNotes"></div>
+          <div class="mark-tools"><button id="markCancel" type="button">取消</button><button id="markAdd" type="button">加入对话</button></div>
+        </div>
         <div class="browser-empty" id="browserEmpty"><span class="icon-slot" data-icon="globe"></span><strong>Enter a URL to browse</strong><span>Pages stay in their original site context. Some sites do not allow embedding.</span></div>
         <iframe id="browserFrame" title="Embedded browser page" loading="eager" referrerpolicy="no-referrer-when-downgrade" sandbox="allow-downloads allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-presentation allow-scripts" hidden></iframe>
         <div class="browser-loading" id="browserLoading" hidden><span class="icon-slot" data-icon="loaderCircle"></span><span>Loading page…</span></div>
@@ -251,7 +266,7 @@
       <div class="settings-nav-scroll" id="settingsNavScroll">
         <section class="settings-nav-group" data-settings-group="personal"><h2>Personal</h2><button type="button" class="active" data-settings-page="general-settings"><span class="icon-slot" data-icon="wrench"></span><span>General</span></button><button type="button" data-settings-page="appearance"><span class="icon-slot" data-icon="monitor"></span><span>Appearance</span></button><button type="button" data-settings-page="agent"><span class="icon-slot" data-icon="terminal"></span><span>Configuration</span></button><button type="button" data-settings-page="profile"><span class="icon-slot" data-icon="userRound"></span><span>Profile</span></button><button type="button" data-settings-page="keyboard-shortcuts"><span class="icon-slot" data-icon="command"></span><span>Keyboard shortcuts</span></button></section>
         <section class="settings-nav-group" data-settings-group="integrations"><h2>Integrations</h2><button type="button" data-settings-page="plugins-settings"><span class="icon-slot" data-icon="wrench"></span><span>Plugins</span></button><button type="button" data-settings-page="skills-settings"><span class="icon-slot" data-icon="file"></span><span>Skills</span></button><button type="button" data-settings-page="browser-use"><span class="icon-slot" data-icon="globe"></span><span>Browser</span></button><button type="button" data-settings-page="computer-use"><span class="icon-slot" data-icon="monitor"></span><span>Computer use</span></button></section>
-        <section class="settings-nav-group" data-settings-group="coding"><h2>Coding</h2><button type="button" data-settings-page="connections"><span class="icon-slot" data-icon="monitor"></span><span>Connections</span></button><button type="button" data-settings-page="cloud-settings"><span class="icon-slot" data-icon="globe"></span><span>Cloud preferences</span></button><button type="button" data-settings-page="cloud-environments"><span class="icon-slot" data-icon="globe"></span><span>Cloud environments</span></button><button type="button" data-settings-page="code-review"><span class="icon-slot" data-icon="fileDiff"></span><span>Code review</span></button><button type="button" data-settings-page="git-settings"><span class="icon-slot" data-icon="gitBranch"></span><span>Git</span></button><button type="button" data-settings-page="hooks-settings"><span class="icon-slot" data-icon="wrench"></span><span>Hooks</span></button><button type="button" data-settings-page="worktrees"><span class="icon-slot" data-icon="list"></span><span>Worktrees</span></button></section>
+        <section class="settings-nav-group" data-settings-group="coding"><h2>Coding</h2><button type="button" data-settings-page="schedules"><span class="icon-slot" data-icon="list"></span><span>定时任务</span></button><button type="button" data-settings-page="connections"><span class="icon-slot" data-icon="monitor"></span><span>Connections</span></button><button type="button" data-settings-page="cloud-settings"><span class="icon-slot" data-icon="globe"></span><span>Cloud preferences</span></button><button type="button" data-settings-page="cloud-environments"><span class="icon-slot" data-icon="globe"></span><span>Cloud environments</span></button><button type="button" data-settings-page="code-review"><span class="icon-slot" data-icon="fileDiff"></span><span>Code review</span></button><button type="button" data-settings-page="git-settings"><span class="icon-slot" data-icon="gitBranch"></span><span>Git</span></button><button type="button" data-settings-page="hooks-settings"><span class="icon-slot" data-icon="wrench"></span><span>Hooks</span></button><button type="button" data-settings-page="worktrees"><span class="icon-slot" data-icon="list"></span><span>Worktrees</span></button></section>
         <section class="settings-nav-group" data-settings-group="archived"><h2>Archived</h2><button type="button" data-settings-page="data-controls"><span class="icon-slot" data-icon="list"></span><span>Archived chats</span></button></section>
         <div class="settings-nav-empty" id="settingsNavEmpty" hidden>No results found</div>
       </div>

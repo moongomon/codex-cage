@@ -2,6 +2,11 @@ webui/.git
 webui/tests
 webui/docs
 
+webui/node_modules
+webui/tmp
+webui/.artifacts
+webui/public/*.bundle.js
+
 !scripts/
 !scripts/start.sh
 !proxy/

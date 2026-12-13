@@ -1,0 +1,57 @@
+// The app-server owns execution. Only advance after a successful completion of
+// the exact turn that the user saw when queuing a follow-up.
+export class TurnQueue {
+  #threads=new Map();
+  constructor(start,notify){this.start=start;this.notify=notify;}
+  list(id){
+    const entry=this.#threads.get(id);
+    return {threadId:id,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
+  }
+  change({threadId,turnId,action,id,text,input,settings}){
+    if(!threadId||typeof threadId!=='string')throw Error('缺少会话');
+    const queue=this.#threads.get(threadId);
+    if(action==='list')return this.list(threadId);
+    if(!queue)throw Error('任务已结束，请直接发送。');
+    if(action==='add'){
+      if(!turnId||queue.turn!==turnId||queue.error)throw Error('任务状态已变化，请刷新会话。');
+      if(queue.items.length>=20||!input?.[0]?.text?.trim())throw Error('请检查队列长度和消息内容。');
+      queue.items.push({id:crypto.randomUUID(),input,settings});
+    }else{
+      const i=queue.items.findIndex(item=>item.id===id);
+      if(i<0||queue.busy)throw Error('队列已变化。');
+      if(action==='remove')queue.items.splice(i,1);
+      else if(action==='edit'&&text?.trim())queue.items[i].input[0].text=text.trim();
+      else if(action==='up'&&i>0)queue.items.splice(i-1,0,queue.items.splice(i,1)[0]);
+      else if(action==='retry'&&queue.error&&!queue.turn){void this.advance(threadId,queue);}
+      else throw Error('无法更新队列。');
+      if(!queue.items.length&&!queue.turn)this.#threads.delete(threadId);
+    }
+    this.notify(this.list(threadId));return this.list(threadId);
+  }
+  started({threadId,turn}){
+    if(!threadId||!turn?.id)return;
+    const queue=this.#threads.get(threadId)||{items:[]};
+    queue.turn=turn.id;
+    this.#threads.set(threadId,queue);
+  }
+  async completed({threadId,turn}){
+    const queue=this.#threads.get(threadId);
+    if(!queue||queue.turn!==turn?.id)return;
+    queue.turn=null;
+    if(!queue.items.length){this.#threads.delete(threadId);return;}
+    if(turn.status==='completed'&&!queue.error)return this.advance(threadId,queue);
+    queue.error='上一轮没有正常完成，队列已暂停';
+    this.notify(this.list(threadId));
+  }
+  async advance(threadId,queue){
+    if(queue.busy||!queue.items.length)return;
+    queue.busy=true;queue.error=null;
+    const item=queue.items.shift();
+    try{
+      const {model,effort,collaborationMode}=item.settings||{};
+      const result=await this.start({threadId,input:item.input,model,effort,collaborationMode});
+      if(!queue.turn&&result?.turn?.id)queue.turn=result.turn.id;
+    }catch(e){queue.items.unshift(item);queue.error=e.message;}
+    finally{queue.busy=false;this.notify(this.list(threadId));}
+  }
+}
