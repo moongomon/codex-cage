@@ -91,7 +91,9 @@ def build(base, entries):
         services[name], services[desktop] = worker, client
         routes.append(dict(id=key,name=row['name'],host=name,secret=row['secret'],
                            shared=sharing if first else bool(row.get('shared'))))
+    volumes['conversation-index'] = {}
     services[HUB] = {
+        'volumes':[dict(type='volume',source='conversation-index',target='/home/dev')],
         'image':app['image'], 'restart':'unless-stopped', 'ports':[ports[8899]],
         'command':['/opt/bun/bin/bun','server.ts'], 'working_dir':'/app',
         'networks':list(networks), 'mem_limit':'512m', 'cap_drop':['ALL'],
@@ -115,7 +117,7 @@ def compose(config, *args):
 
 def save(entries):
     validate(entries)
-    with tempfile.NamedTemporaryFile('w', dir=ROOT, prefix='.cage-accounts.', suffix='.tmp', delete=False) as f:
+    with tempfile.NamedTemporaryFile('w', dir=REGISTRY.parent, prefix='.cage-accounts.', suffix='.tmp', delete=False) as f:
         json.dump(entries, f, ensure_ascii=False, indent=2)
         f.write('\n')
     os.replace(f.name,REGISTRY)
@@ -126,9 +128,9 @@ def main():
     os.chdir(ROOT)
     parser = argparse.ArgumentParser(prog='./cage accounts')
     sub = parser.add_subparsers(dest='cmd',required=True)
-    for cmd in ('init','list','up','apply','stop','status','check','doctor','logs'):
+    for cmd in ('init','list','up','apply','deploy','resume','stop','status','check','doctor','logs'):
         sub.add_parser(cmd)
-    for cmd in ('add','login','codex','rename','disable','enable'):
+    for cmd in ('add','login','codex','rename','disable','enable','share'):
         p = sub.add_parser(cmd)
         p.add_argument('id')
         if cmd in ('add','rename'):
@@ -136,7 +138,9 @@ def main():
         if cmd == 'add':
             p.add_argument('--port',type=int,required=True)
             p.add_argument('--url')
-            p.add_argument('--share-workspace',action='store_true')
+            sharing = p.add_mutually_exclusive_group()
+            sharing.add_argument('--share-workspace',dest='share_workspace',action='store_true',default=True)
+            sharing.add_argument('--isolated',dest='share_workspace',action='store_false')
         if cmd == 'codex':
             p.add_argument('args',nargs=argparse.REMAINDER)
     opt = parser.parse_args()
@@ -167,11 +171,18 @@ def main():
     if opt.cmd == 'add':
         entries.append(dict(id=opt.id,name=opt.name,port=opt.port,url=opt.url,
                             shared=opt.share_workspace,secret=secrets.token_hex(32)))
-    elif opt.cmd in ('rename','disable','enable','login','codex'):
+        if opt.share_workspace:
+            print('This account shares /workspace and its conversation list with the default profile.')
+    elif opt.cmd in ('rename','disable','enable','share','login','codex'):
         if not row:
             raise ValueError('Unknown account')
         if opt.cmd == 'rename':
             row['name'] = opt.name
+        elif opt.cmd == 'share':
+            if opt.id == 'default':
+                raise ValueError('The default profile already owns the shared workspace')
+            row['shared'] = True
+            print('The old project volume is retained but not copied. Check your files before applying.')
         elif opt.cmd == 'disable':
             if opt.id == 'default':
                 raise ValueError('The default workspace cannot be disabled')
@@ -195,15 +206,26 @@ def main():
     validate(entries)
     config = build(base,enabled())
     compose(config,'config','-q')
-    if opt.cmd in ('add','rename','enable','disable'):
+    if opt.cmd in ('add','rename','enable','disable','share'):
         save(entries)
         print('Saved. Run ./cage accounts up on first use, or ./cage accounts apply for the existing image.')
-    elif opt.cmd in ('up','apply'):
-        if opt.cmd == 'up':
+    elif opt.cmd in ('up','apply','deploy','resume'):
+        def start():
+            compose(config,'up','--no-build','-d','--wait','--wait-timeout','210')
+        if opt.cmd in ('up','deploy'):
             subprocess.run(['./scripts/fetch-vendor.sh'],check=True)
             compose(config,'build',PRIMARY)
-        compose(config,'up','--no-build','-d','--wait','--wait-timeout','210')
-        compose(config,'port',HUB,'8899')
+        if opt.cmd in ('deploy','resume'):
+            from account_update import update_workers
+            revision=None
+            if opt.cmd=='deploy' and (ROOT/'.git').exists() and not subprocess.check_output(['git','status','--porcelain']):
+                revision=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+            update_workers(config['name'],[service(r['id']) for r in enabled()],
+                           start if opt.cmd=='deploy' else None, revision)
+        else:
+            start()
+        if opt.cmd!='resume':
+            compose(config,'port',HUB,'8899')
     elif opt.cmd == 'doctor':
         compose(config,'exec','-T',HUB,'curl','-fsS','-o','/dev/null','http://127.0.0.1:8899/api/auth/status')
         for account in enabled():
@@ -231,5 +253,5 @@ if __name__ == '__main__':
         main()
     except subprocess.CalledProcessError as error:
         sys.exit(f'Account command failed (exit {error.returncode})')
-    except (ValueError, KeyError, OSError) as error:
+    except (RuntimeError, ValueError, KeyError, OSError) as error:
         sys.exit(str(error))

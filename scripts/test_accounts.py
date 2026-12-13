@@ -2,6 +2,10 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
+import tempfile
+from pathlib import Path
+import accounts
 from accounts import build, validate, ROOT
 
 class Accounts(unittest.TestCase):
@@ -16,7 +20,7 @@ class Accounts(unittest.TestCase):
         s=doc['services']
         self.assertEqual(len(s),5)
         self.assertEqual(s['account-hub']['ports'][0]['target'],8899)
-        self.assertNotIn('volumes',s['account-hub'])
+        self.assertEqual([v['source'] for v in s['account-hub']['volumes']],['conversation-index'])
         a,b=s['codex-workstation'],s['worker-work']
         self.assertEqual(a['volumes'][0]['source'],'/fixture/user')
         self.assertNotIn('/fixture/',json.dumps(b))
@@ -35,6 +39,25 @@ class Accounts(unittest.TestCase):
         self.assertEqual(s['worker-work']['volumes'][1],s['codex-workstation']['volumes'][1])
         self.assertNotEqual(s['worker-work']['volumes'][0],s['codex-workstation']['volumes'][0])
         self.assertNotEqual(s['browser-work']['volumes'],s['codex-browser']['volumes'])
+
+    def test_new_profile_defaults_and_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry=Path(tmp)/'registry'
+            registry.write_text(json.dumps(self.rows[:1]))
+            registry.chmod(0o600)
+            with patch.object(accounts,'REGISTRY',registry), patch.object(accounts,'compose'), \
+                    patch.object(accounts.subprocess,'check_output',return_value=json.dumps(self.base)):
+                for key, flags in [('shared',[]), ('solo',['--isolated'])]:
+                    with patch('sys.argv',['accounts','add',key,key,'--port',str(4400+len(flags)),*flags]):
+                        accounts.main()
+                entries=json.loads(registry.read_text())
+                self.assertTrue(entries[1]['shared'])
+                self.assertFalse(entries[2]['shared'])
+                with patch('sys.argv',['accounts','share','solo']):
+                    accounts.main()
+                updated=json.loads(registry.read_text())
+                self.assertTrue(updated[2]['shared'])
+                self.assertEqual(updated[2]['secret'],entries[2]['secret'])
 
     def test_duplicate_and_untrusted_settings(self):
         for bad in [{'id':'default'},{'id':'../work'},{'secret':'a'*64},{'port':3001},
