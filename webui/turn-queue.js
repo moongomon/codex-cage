@@ -29,7 +29,7 @@ export class TurnQueue {
   }
   list(id){
     const entry=this.#threads.get(id);
-    return {threadId:id,revision:this.#revision,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
+    return {threadId:id,busy:Boolean(entry?.busy),revision:this.#revision,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
   }
   change({threadId,turnId,action,id,text,input,settings}){
     if(!threadId||typeof threadId!=='string')throw Error('缺少会话');

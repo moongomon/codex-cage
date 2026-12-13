@@ -65,7 +65,25 @@ export function forwardHttp(req, res, {profile,path}) {
   req.pipe(upstream);
 }
 
-export function forwardSocket(client, {profile,path}) {
+export async function workerRpc(profile, method, params) {
+  const body=JSON.stringify({id:1,method,params});
+  if(Buffer.byteLength(body)>256000)throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});
+  const response=await fetch('http://'+profile.host+':'+profile.port+'/api/rpc',{
+    method:'POST',headers:{...internalHeaders(profile),'content-type':'application/json'},
+    body,redirect:'error',signal:AbortSignal.timeout(35000),
+  });
+  if(!response.ok)throw Error('工作站不可用，请检查连接。');
+  const reply=await response.json();
+  if(reply.type==='rpc/error'){
+    const error=Object.assign(Error(reply.error),{code:reply.code});
+    error.rejected=!/timed out|exited|shutting down|disconnect/i.test(reply.error);
+    throw error;
+  }
+  if(reply.type!=='rpc/result')throw Error('工作站响应异常');
+  return reply.result;
+}
+
+export function forwardSocket(client, {profile,path}, conversations) {
   const target = new WebSocket('ws://'+profile.host+':'+profile.port+path, {
     headers:internalHeaders(profile), handshakeTimeout:10000,
   });
@@ -82,6 +100,16 @@ export function forwardSocket(client, {profile,path}) {
     socket.on('close', close);
   }
   client.on('message', (data,binary) => {
+    if(conversations && path.split('?')[0]==='/ws'){
+      let message;
+      try { message=JSON.parse(data.toString()); } catch { return close(); }
+      if(message?.type==='rpc'){
+        void conversations.dispatch(profile,message).then(reply=>{
+          if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(reply));
+        });
+        return;
+      }
+    }
     if (target.readyState === WebSocket.OPEN) target.send(data,{binary});
     else if (target.readyState === WebSocket.CONNECTING && (bytes+=data.length) <= 1024*1024) waiting.push([data,binary]);
     else close();

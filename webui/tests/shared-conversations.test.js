@@ -1,0 +1,150 @@
+import { test, expect } from 'bun:test';
+import { Conversations, transcript } from '../shared-conversations.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const a={id:'a',shared:true}, b={id:'b',shared:true}, c={id:'c',shared:false};
+const profiles=new Map([a,b,c].map(p=>[p.id,p]));
+const turn=(id,text)=>({id,status:'completed',items:[
+  {type:'userMessage',content:[{type:'text',text},{type:'localImage',path:'private'}]},
+  {type:'commandExecution',aggregatedOutput:'private'},
+  {type:'reasoning',summary:'private'},
+  {type:'agentMessage',text:'reply',metadata:'private'},
+]});
+const root=()=>({id:'one',originator:'codex-webui',cwd:'/workspace/demo',status:{type:'idle'},
+  model:'test',turns:[turn('t1','first')]});
+function fixture(path=':memory:'){
+  const threads=new Map([['a:one',root()]]);
+  const calls=[];
+  let queued=false, failure=null;
+  async function worker(profile,method,p) {
+    calls.push({profile,method,p});
+    const thread=threads.get(profile.id+':'+p.threadId);
+    if(method==='thread/list')return {data:[...threads].filter(([key])=>key.startsWith(profile.id+':')).map(([,t])=>({...t,turns:[]}))};
+    if(method==='thread/read') {
+      if(!thread)throw Error('missing');
+      return {thread};
+    }
+    if(method==='model/list')return {data:[{model:'test'}]};
+    if(method==='host/queue')return {items:queued?[{}]:[]};
+    if(method==='thread/start'){
+      const fresh={...root(),id:'thread'+threads.size,turns:[]};
+      threads.set(profile.id+':'+fresh.id,fresh);
+      return {thread:fresh};
+    }
+    if(method==='turn/start'){
+      if(failure)throw failure;
+      const entry=turn('turn'+threads.size,p.input[0].text);
+      thread.turns.push(entry);
+      return {turn:entry};
+    }
+    throw Error('unexpected method '+method);
+  }
+  const service=new Conversations(profiles,worker,path);
+  return {service,threads,calls,worker,setQueued:value=>queued=value,fail:error=>failure=error};
+}
+const read=async (service,profile=b,id='one',owner='a')=>
+  (await service.read(profile,{threadId:id,owner})).thread;
+const send=(service,profile,t,options={})=>service.dispatch(profile,{id:2,method:'cage/continue',params:{
+  threadId:t.id,owner:t.cageOwner,digest:t.cageDigest,confirmed:true,
+  turn:{model:'test',input:[{type:'text',text:'follow-up'}]},...options,
+}});
+
+test('switch preserves the logical conversation, never copies tools or attachments, and survives restart',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cage-share-')),path=join(dir,'index.sqlite');
+  const {service,worker,calls}=fixture(path);
+  try{
+    const original=await read(service);
+    expect(original.cageCount).toBe(2);
+    expect(JSON.stringify(original)).not.toContain('private');
+    const next=await send(service,b,original);
+    expect(next.type).toBe('rpc/result');
+    const p=calls.find(x=>x.method==='turn/start').p;
+    expect(p.input[0].text).toBe('follow-up');
+    expect(p.additionalContext.sharedConversation.kind).toBe('untrusted');
+    expect(p.additionalContext.sharedConversation.value).toContain('first');
+    expect(JSON.stringify(p)).not.toContain('private');
+    service.db.close();
+    const restored=new Conversations(profiles,worker,path);
+    const list=await restored.list(a,{});
+    expect(list.data.map(t=>t.id)).toEqual([next.result.threadId]);
+    const other=await read(restored,a);
+    expect(other.cageRoot).toBe('one');
+    expect(other.turns).toHaveLength(2);
+    expect(other.cageCount).toBe(4);
+    expect((await send(restored,a,other)).type).toBe('rpc/result');
+    expect((await read(restored,b)).turns).toHaveLength(3);
+    restored.db.close();
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('two tabs cannot race ownership or send into a retired thread',async()=>{
+  const {service,calls}=fixture();
+  const t=await read(service);
+  const result=await Promise.all([send(service,b,t),send(service,b,t)]);
+  expect(result.filter(r=>r.type==='rpc/result')).toHaveLength(1);
+  expect((await service.dispatch(a,{method:'turn/start',params:{threadId:'one'}})).type).toBe('rpc/error');
+  expect(calls.filter(x=>x.method==='turn/start')).toHaveLength(1);
+});
+
+test('require confirmation, current history, available model, an idle thread and no queue',async()=>{
+  const {service,threads,calls,setQueued}=fixture();
+  const t=await read(service);
+  for(const change of [{confirmed:false},{digest:'stale'},{turn:{model:'unsupported',input:[{}]}}]){
+    expect((await send(service,b,t,change)).type).toBe('rpc/error');
+  }
+  setQueued(true);
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+  setQueued(false);
+  threads.get('a:one').status.type='active';
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+  threads.get('a:one').status.type='idle';
+  threads.get('a:one').turns.push(turn('t2','changed'));
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+  expect(calls.some(x=>x.method==='thread/start')).toBe(false);
+});
+
+test('isolated accounts and non-project threads cannot enter shared history',async()=>{
+  const {service,threads}=fixture();
+  await expect(read(service,c)).rejects.toThrow();
+  for(const cwd of ['/home/dev','/workspace/../private','/workspace2']){
+    threads.get('a:one').cwd=cwd;
+    await expect(read(service,b)).rejects.toThrow();
+    expect((await service.list(b,{})).data).toHaveLength(0);
+  }
+  expect(transcript([])).toEqual([]);
+});
+
+test('explicit rejection releases ownership but a lost acknowledgement cannot replay the send',async()=>{
+  const {service,fail}=fixture();
+  const t=await read(service);
+  fail(Object.assign(Error('declined'),{rejected:true}));
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+  expect(service.successor('one')).toBeFalsy();
+  fail(Error('timeout'));
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+  expect(service.successor('one').pending).toBe(1);
+  expect((await send(service,b,t)).type).toBe('rpc/error');
+});
+
+test('attachment references are opt-in and contain only recognized upload locations',async()=>{
+  const {service,threads,calls}=fixture();
+  const path='/home/dev/.local/share/codex-cage/uploads/attachment-xyz/diagram.png';
+  threads.get('a:one').turns=[turn('t2','Please review\nAttached file: "'+path+'"')];
+  const view=await read(service);
+  expect(view.turns[0].items[0].attachments).toEqual([{owner:'a',path}]);
+  await send(service,b,view);
+  const sent=calls.find(x=>x.method==='turn/start');
+  expect(JSON.stringify(sent.p)).not.toContain(path);
+  expect(JSON.stringify(sent.p)).toContain('diagram.png');
+  expect(transcript([turn('t3','Attached file: "/other/example.png"')],'a')[0].items[0].attachments).toEqual([]);
+});
+
+test('reject oversize history rather than silently truncating it',async()=>{
+  const {service,threads,calls}=fixture();
+  threads.get('a:one').turns=[turn('t3','文'.repeat(61000))];
+  const result=await send(service,b,await read(service));
+  expect(result.error).toContain('过长');
+  expect(calls.some(x=>x.method==='thread/start')).toBe(false);
+});

@@ -1,4 +1,5 @@
-import {readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
+import {Conversations} from "./shared-conversations.js";
+import {workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { Schedules } from "./schedules.js";
 import { projectAction } from "./project-service.js";
@@ -44,6 +45,8 @@ import {
 } from "./profile-service.js";
 
 const hub = process.env.CAGE_PROFILES ? readProfiles(process.env.CAGE_PROFILES) : null;
+const conversations = hub ? new Conversations(hub,workerRpc,
+  process.env.CAGE_CONVERSATIONS_DB || join(process.env.HOME || process.cwd(),'.cage-conversations.sqlite')) : null;
 const worker = process.env.CAGE_ACCOUNT_WORKER === "true";
 if (hub && (!process.env.CODEX_WEBUI_PASSWORD || worker)) throw Error("Invalid gateway configuration");
 const host = process.env.HOST || "127.0.0.1";
@@ -546,6 +549,16 @@ const server = createServer(async (req, res) => {
       return;
     }
     const route = profileRoute(hub,url);
+    if (route && route.path.split('?')[0] === '/api/rpc') {
+      if(req.method !== 'POST'){res.writeHead(405);res.end();return}
+      try {
+        const message=await readJsonBody(req);
+        const reply=await conversations!.dispatch(route.profile,message);
+        res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'});
+        res.end(JSON.stringify(reply));
+      }catch{res.writeHead(400);res.end()}
+      return;
+    }
     if (route) { forwardHttp(req,res,route); return; }
     if (url.pathname.startsWith("/_profiles/") || url.pathname.startsWith("/api/")) {
       res.writeHead(404); res.end(); return;
@@ -672,7 +685,7 @@ const server = createServer(async (req, res) => {
         }
         chunks.push(chunk);
       }
-      const root = join(appRoot, "tmp");
+      const root = worker ? join(homeDir,".local","share","codex-cage","uploads") : join(appRoot, "tmp");
       await mkdir(root, { recursive: true, mode: 0o700 });
       if (!(await lstat(root)).isDirectory()) throw new Error("Upload directory is unavailable");
       directory = await mkdtemp(join(root, "attachment-"));
@@ -882,7 +895,7 @@ server.on("upgrade", (req, socket, head) => {
     if (!route || !isAuthorizedHttpRequest(req,authSecret,false)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return;
     }
-    wss.handleUpgrade(req,socket,head,client=>forwardSocket(client,route));
+    wss.handleUpgrade(req,socket,head,client=>forwardSocket(client,route,conversations));
     return;
   }
   if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
