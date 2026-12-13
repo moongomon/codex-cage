@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Generate one private Compose network, home and Chromium profile per account."""
+import argparse
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = ROOT / '.cage-accounts.json'
+PRIMARY = 'codex-workstation'
+BROWSER = 'codex-browser'
+HUB = 'account-hub'
+
+
+def service(key):
+    return PRIMARY if key == 'default' else 'worker-' + key
+
+
+def validate(entries):
+    ids, ports, tokens = set(), set(), set()
+    if not entries or entries[0]['id'] != 'default':
+        raise ValueError('The first profile must be default')
+    for row in entries:
+        key, title, token = row['id'], row['name'], row['secret']
+        if not re.fullmatch('[a-z][a-z0-9-]{0,30}', key) or key in ids:
+            raise ValueError('Choose a unique lowercase account ID')
+        if not title.strip() or len(title) > 60 or not re.fullmatch('[a-f0-9]{64}', token) or token in tokens:
+            raise ValueError('Invalid account name or service key')
+        ids.add(key)
+        tokens.add(token)
+        if type(row.get('shared',False)) is not bool or type(row.get('disabled',False)) is not bool:
+            raise ValueError('shared and disabled must be booleans')
+        if key != 'default':
+            port = row['port']
+            if type(port) is not int or not 1024 <= port <= 65535 or port in ports:
+                raise ValueError('Choose a unique browser port between 1024 and 65535')
+            ports.add(port)
+            url = urlsplit(row.get('url') or f'https://localhost:{port}/')
+            if url.scheme != 'https' or not url.hostname or url.username or url.password:
+                raise ValueError('Use a browser HTTPS URL without credentials')
+
+
+def build(base, entries):
+    validate(entries)
+    app = base['services'][PRIMARY]
+    browser = base['services'][BROWSER]
+    ports = {p['target']: p for p in app['ports']}
+    reserved = {int(p['published']) for p in ports.values()}
+    volumes = copy.deepcopy(base.get('volumes', {}))
+    networks, services, routes = {}, {}, []
+    sharing = any(row.get('shared') for row in entries[1:])
+    for row in entries:
+        key = row['id']
+        first = key == 'default'
+        name = service(key)
+        desktop = BROWSER if first else 'browser-' + key
+        net = 'account-' + key
+        networks[net] = {}
+        worker, client = copy.deepcopy(app), copy.deepcopy(browser)
+        if not first:
+            worker.pop('build', None)
+        worker['networks'] = {net: None}
+        worker['ports'] = [copy.deepcopy(ports[3001])]
+        env = worker['environment']
+        env.pop('CODEX_WEBUI_PASSWORD')
+        env.update(CODEX_WEBUI_ACCESS_TOKEN=row['secret'], CAGE_ACCOUNT_WORKER='true',
+                   CODEX_WEBUI_ALLOW_REMOTE_ACCOUNT='true')
+        if not first:
+            if row['port'] in reserved:
+                raise ValueError('Browser port conflicts with the default workspace')
+            worker['ports'][0]['published'] = str(row['port'])
+            env['CODEX_WEBUI_BROWSER_URL'] = row.get('url') or f"https://localhost:{row['port']}/"
+            # Never inherit bind mounts for another account's home or browser.
+            for container in [worker, client]:
+                for index, mount in enumerate(container['volumes']):
+                    path = mount['target']
+                    if path == '/workspace' and row.get('shared'):
+                        continue
+                    volume = {'/home/dev':'home', '/workspace':'workspace', '/config':'browser'}[path]+'-'+key
+                    volumes[volume] = {}
+                    container['volumes'][index] = dict(type='volume',source=volume,target=path)
+        client['network_mode'] = 'service:' + name
+        client['depends_on'] = {name: {'condition':'service_started'}}
+        services[name], services[desktop] = worker, client
+        routes.append(dict(id=key,name=row['name'],host=name,secret=row['secret'],
+                           shared=sharing if first else bool(row.get('shared'))))
+    services[HUB] = {
+        'image':app['image'], 'restart':'unless-stopped', 'ports':[ports[8899]],
+        'command':['/opt/bun/bin/bun','server.ts'], 'working_dir':'/app',
+        'networks':list(networks), 'mem_limit':'512m', 'cap_drop':['ALL'],
+        'security_opt':['no-new-privileges:true'],
+        'environment':{'HOST':'0.0.0.0','PORT':'8899','CAGE_PROFILES':json.dumps(routes),
+                       'CODEX_WEBUI_PASSWORD':app['environment']['CODEX_WEBUI_PASSWORD']},
+        'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
+    }
+    return dict(name=base['name'], services=services, networks=networks, volumes=volumes)
+
+
+def compose(config, *args):
+    # Escape literals on the second Compose pass. Leave stdin available for interactive commands.
+    data = json.dumps(config).replace('$','$$').encode()
+    with tempfile.NamedTemporaryFile(suffix='.json') as f:
+        f.write(data)
+        f.flush()
+        subprocess.run(['docker','compose','--project-directory',str(ROOT),'-p',config['name'],
+                        '-f',f.name,*args],check=True)
+
+
+def save(entries):
+    validate(entries)
+    with tempfile.NamedTemporaryFile('w', dir=ROOT, prefix='.cage-accounts.', suffix='.tmp', delete=False) as f:
+        json.dump(entries, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+    os.replace(f.name,REGISTRY)
+
+
+def main():
+    os.umask(0o077)
+    os.chdir(ROOT)
+    parser = argparse.ArgumentParser(prog='./cage accounts')
+    sub = parser.add_subparsers(dest='cmd',required=True)
+    for cmd in ('init','list','up','apply','stop','status','check','doctor','logs'):
+        sub.add_parser(cmd)
+    for cmd in ('add','login','codex','rename','disable','enable'):
+        p = sub.add_parser(cmd)
+        p.add_argument('id')
+        if cmd in ('add','rename'):
+            p.add_argument('name')
+        if cmd == 'add':
+            p.add_argument('--port',type=int,required=True)
+            p.add_argument('--url')
+            p.add_argument('--share-workspace',action='store_true')
+        if cmd == 'codex':
+            p.add_argument('args',nargs=argparse.REMAINDER)
+    opt = parser.parse_args()
+    if opt.cmd == 'init':
+        if REGISTRY.exists():
+            raise ValueError('Account mode is already initialized')
+        if any(ROOT.glob('docker-compose.override.*')):
+            raise ValueError('Local overrides detected. Use an independent checkout for account mode.')
+        subprocess.run(['./cage','init'],check=True)
+        save([dict(id='default',name='默认账号',secret=secrets.token_hex(32))])
+        print('Account registry created. Run ./cage accounts add or ./cage accounts up.')
+        return
+    if not REGISTRY.is_file():
+        raise ValueError('Run ./cage accounts init first')
+    if REGISTRY.is_symlink() or REGISTRY.stat().st_mode & 0o077:
+        raise ValueError('The account registry must be a private file (chmod 600 .cage-accounts.json)')
+    entries = json.loads(REGISTRY.read_text())
+    validate(entries)
+    if opt.cmd == 'list':
+        for row in entries:
+            print(row['id'], row['name'], 'disabled' if row.get('disabled') else 'enabled')
+        return
+    if any(ROOT.glob('docker-compose.override.*')):
+        raise ValueError('Custom Compose overrides require a separate account deployment.')
+    base = json.loads(subprocess.check_output(['docker','compose','-f','docker-compose.yml','config','--format','json']))
+    enabled = lambda: [r for r in entries if not r.get('disabled')]
+    row = next((r for r in entries if r['id'] == getattr(opt,'id',None)),None)
+    if opt.cmd == 'add':
+        entries.append(dict(id=opt.id,name=opt.name,port=opt.port,url=opt.url,
+                            shared=opt.share_workspace,secret=secrets.token_hex(32)))
+    elif opt.cmd in ('rename','disable','enable','login','codex'):
+        if not row:
+            raise ValueError('Unknown account')
+        if opt.cmd == 'rename':
+            row['name'] = opt.name
+        elif opt.cmd == 'disable':
+            if opt.id == 'default':
+                raise ValueError('The default workspace cannot be disabled')
+            compose(build(base,enabled()),'stop','browser-'+opt.id,service(opt.id))
+            row['disabled'] = True
+        elif opt.cmd == 'enable':
+            row.pop('disabled',None)
+        else:
+            if row.get('disabled'):
+                raise ValueError('Account is disabled')
+            cmd = ['login'] if opt.cmd == 'login' else opt.args
+            compose(build(base,enabled()),'exec',*([] if sys.stdin.isatty() else ['-T']),
+                    '-w','/workspace',service(opt.id),'bash','-ec','''
+                args=()
+                while IFS= read -r setting; do args+=(-c "$setting"); done < <(
+                  bun /app/model-limits.js "${CODEX_HOME:-$HOME/.codex}/models_cache.json"
+                )
+                exec codex "${args[@]}" "$@"
+            ''','cage',*cmd)
+            return
+    validate(entries)
+    config = build(base,enabled())
+    compose(config,'config','-q')
+    if opt.cmd in ('add','rename','enable','disable'):
+        save(entries)
+        print('Saved. Run ./cage accounts up on first use, or ./cage accounts apply for the existing image.')
+    elif opt.cmd in ('up','apply'):
+        if opt.cmd == 'up':
+            subprocess.run(['./scripts/fetch-vendor.sh'],check=True)
+            compose(config,'build',PRIMARY)
+        compose(config,'up','--no-build','-d','--wait','--wait-timeout','210')
+        compose(config,'port',HUB,'8899')
+    elif opt.cmd == 'doctor':
+        compose(config,'exec','-T',HUB,'curl','-fsS','-o','/dev/null','http://127.0.0.1:8899/api/auth/status')
+        for account in enabled():
+            compose(config,'exec','-T',service(account['id']),'sh','-ec','''
+              test -w /workspace
+              curl -fsS http://127.0.0.1:8899/api/health | grep -q '"codex":true'
+              for attempt in $(seq 1 45); do
+                case $(curl -ks --max-time 5 -o /dev/null -w '%{http_code}' https://127.0.0.1:3001/) in
+                  200|302|401) exit 0 ;;
+                esac
+                sleep 2
+              done
+              echo 'Chromium did not become ready' >&2
+              exit 1
+            ''')
+            print(account['id'], 'ready')
+    elif opt.cmd == 'logs':
+        compose(config,'logs','--tail','100')
+    elif opt.cmd != 'check':
+        compose(config,'ps' if opt.cmd=='status' else 'stop')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(f'Account command failed (exit {error.returncode})')
+    except (ValueError, KeyError, OSError) as error:
+        sys.exit(str(error))

@@ -16,6 +16,20 @@ start() {
   compose up -d --build --wait --wait-timeout 210
   compose port codex-workstation 8899
 }
+if [[ ${1:-} == accounts ]]; then
+  shift
+  exec python3 scripts/accounts.py "$@"
+fi
+if [[ -e .cage-accounts.json ]]; then
+  case "${1:-help}" in
+    up|start) exec ./cage accounts up ;;
+    stop|status|logs) exec ./cage accounts "$1" ;;
+    login|codex) action="$1"; shift; exec ./cage accounts "$action" default "$@" ;;
+    doctor) exec ./cage accounts doctor ;;
+    update) ;;
+    *) echo './cage accounts --help'; exit 0 ;;
+  esac
+fi
 case "${1:-help}" in
   init) prepare ;;
   up|start) start ;;
@@ -50,5 +64,5 @@ case "${1:-help}" in
     [[ -z "$(git status --porcelain)" ]] || { echo 'Commit or stash local changes first.' >&2; exit 1; }
     git pull --ff-only
     exec ./cage up ;;
-  *) echo './cage init | up | status | doctor | login | codex [args...] | logs | update | stop' ;;
+  *) echo './cage init | up | status | doctor | login | codex [args...] | logs | update | stop | accounts --help' ;;
 esac
