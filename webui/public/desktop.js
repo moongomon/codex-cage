@@ -1,4 +1,4 @@
-import {preferenceKey} from './account-routing.js';
+import {preferenceKey,accounts} from './account-routing.js';
 function button(label, click){
   const el=document.createElement('button');
   el.className='cage-action'; el.type='button'; el.textContent=label;
@@ -48,7 +48,14 @@ export function userQuestions(questions,submit){
 }
 
 export function threadActions({rpc,state,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
-  const pins=new Set(JSON.parse(localStorage.getItem(preferenceKey('cage-pins'))||'[]'));
+  const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
+  const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
+  if(accounts?.current.shared && !localStorage.getItem(pinKey)){
+    for(const profile of accounts.profiles.filter(p=>p.shared)){
+      for(const id of JSON.parse(localStorage.getItem(preferenceKey('cage-pins',profile.id))||'[]'))pins.add(id);
+    }
+    localStorage.setItem(pinKey,JSON.stringify([...pins]));
+  }
   const dialog=document.createElement('dialog');dialog.className='cage-menu';
   document.body.append(dialog);
   const close=()=>dialog.close();
@@ -66,7 +73,7 @@ export function threadActions({rpc,state,renderThreads,renderHeader,refreshThrea
   }
   document.querySelector('#threadList').after(button('已归档的会话',()=>archived()));
   function menu(thread){
-    const threadId=thread.id;
+    const threadId=thread.id, pinId=thread.cageRoot||threadId;
     show(titleOf(thread),[
       button('重命名',async()=>{
         const name=prompt('新的会话名称',titleOf(thread))?.trim();
@@ -76,9 +83,9 @@ export function threadActions({rpc,state,renderThreads,renderHeader,refreshThrea
         if(state.active?.id===threadId){state.active.name=name;renderHeader();}
         renderThreads();close();
       }),
-      button(pins.has(threadId)?'取消置顶':'在项目内置顶',()=>{
-        if(pins.has(threadId))pins.delete(threadId);else pins.add(threadId);
-        localStorage.setItem(preferenceKey('cage-pins'),JSON.stringify([...pins]));renderThreads();close();
+      button(pins.has(pinId)?'取消置顶':'在项目内置顶',()=>{
+        if(pins.has(pinId))pins.delete(pinId);else pins.add(pinId);
+        localStorage.setItem(pinKey,JSON.stringify([...pins]));renderThreads();close();
       }),
       button('从这里新开对话',async()=>{
         const result=await rpc('thread/fork',{threadId});

@@ -46,9 +46,9 @@ function fixture(path=':memory:'){
 }
 const read=async (service,profile=b,id='one',owner='a')=>
   (await service.read(profile,{threadId:id,owner})).thread;
-const send=(service,profile,t,options={})=>service.dispatch(profile,{id:2,method:'cage/continue',params:{
-  threadId:t.id,owner:t.cageOwner,digest:t.cageDigest,confirmed:true,
-  turn:{model:'test',input:[{type:'text',text:'follow-up'}]},...options,
+const send=(service,profile,t,options={})=>service.dispatch(profile,{id:2,method:'turn/start',params:{
+  threadId:t.cageRoot,sharedConversation:{owner:t.cageOwner,revision:t.id,digest:t.cageDigest},
+  model:'test',input:[{type:'text',text:'follow-up'}],...options,
 }});
 
 test('switch preserves the logical conversation, never copies tools or attachments, and survives restart',async()=>{
@@ -68,7 +68,8 @@ test('switch preserves the logical conversation, never copies tools or attachmen
     service.db.close();
     const restored=new Conversations(profiles,worker,path);
     const list=await restored.list(a,{});
-    expect(list.data.map(t=>t.id)).toEqual([next.result.threadId]);
+    expect(next.result.threadId).toBe('one');
+    expect(list.data.map(t=>t.cageRoot)).toEqual(['one']);
     const other=await read(restored,a);
     expect(other.cageRoot).toBe('one');
     expect(other.turns).toHaveLength(2);
@@ -88,10 +89,10 @@ test('two tabs cannot race ownership or send into a retired thread',async()=>{
   expect(calls.filter(x=>x.method==='turn/start')).toHaveLength(1);
 });
 
-test('require confirmation, current history, available model, an idle thread and no queue',async()=>{
+test('require matching revision, current history, available model, an idle thread and no queue',async()=>{
   const {service,threads,calls,setQueued}=fixture();
   const t=await read(service);
-  for(const change of [{confirmed:false},{digest:'stale'},{turn:{model:'unsupported',input:[{}]}}]){
+  for(const change of [{threadId:'wrong-root'},{sharedConversation:{owner:'a',revision:'one',digest:'stale'}},{model:'unsupported'}]){
     expect((await send(service,b,t,change)).type).toBe('rpc/error');
   }
   setQueued(true);

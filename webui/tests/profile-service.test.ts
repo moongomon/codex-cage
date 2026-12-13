@@ -16,7 +16,7 @@ describe("Codex account profile", () => {
     const authPath = join(directory, "auth.json");
     writeFileSync(authPath, JSON.stringify({
       tokens: {
-        access_token: "test-access-token",
+        access_token: "test-access-token".repeat(100),
         account_id: "account-123",
         refresh_token: "must-not-leak",
       },
@@ -42,7 +42,7 @@ describe("Codex account profile", () => {
     });
 
     expect(request?.url).toBe("https://chatgpt.com/backend-api/wham/profiles/me");
-    expect(request?.headers.get("authorization")).toBe("Bearer test-access-token");
+    expect(request?.headers.get("authorization")).toBe("Bearer " + "test-access-token".repeat(100));
     expect(request?.headers.get("chatgpt-account-id")).toBe("account-123");
     expect(redirect).toBe("error");
     expect(profile).toEqual({

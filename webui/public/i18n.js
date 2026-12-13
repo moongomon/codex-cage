@@ -231,6 +231,7 @@ Object.assign(ZH_CN, {
   "Working": "正在处理",
   "Completed": "已完成",
   "Tool failed": "工具调用失败",
+  "Back to latest": "回到最新",
   "Thinking...": "正在思考...",
   "Thinking": "思考中",
   "Thought": "已思考",

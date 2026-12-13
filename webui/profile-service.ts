@@ -84,7 +84,7 @@ export async function fetchCodexProfile(options: FetchCodexProfileOptions = {}):
   const authPath = options.authPath || process.env.CODEX_AUTH_PATH || join(codexHome, "auth.json");
   const fetchImpl = options.fetchImpl || fetch;
   const raw = JSON.parse(await readFile(authPath, "utf8"));
-  const accessToken = cleanString(raw?.tokens?.access_token);
+  const accessToken = typeof raw?.tokens?.access_token === "string" ? raw.tokens.access_token.trim() : null;
   const accountId = cleanString(raw?.tokens?.account_id);
   if (!accessToken) return null;
 
@@ -155,7 +155,7 @@ export function buildAccountIdentity(accountResponse: AccountResponse | null | u
   const planType = cleanString(account?.planType, 64);
   const profileDisplayName = cleanString(profile?.displayName, 160);
   const displayName = type === "chatgpt"
-    ? profileDisplayName || email || "Profile"
+    ? profileDisplayName || cleanString(profile?.username,160) || email || "ChatGPT"
     : type === "apiKey"
       ? "API key"
       : type === "amazonBedrock"
@@ -167,7 +167,7 @@ export function buildAccountIdentity(accountResponse: AccountResponse | null | u
 
 export function toPublicAccountIdentity(identity: AccountIdentity): PublicAccountIdentity {
   const displayName = identity.email && identity.displayName.toLowerCase() === identity.email.toLowerCase()
-    ? "Profile"
+    ? "ChatGPT"
     : identity.displayName;
   return {
     type: identity.type,

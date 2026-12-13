@@ -1,4 +1,5 @@
-import { accounts, accountPath, sessionDraft, preferenceKey, browserAddress } from './account-routing.js';
+import {attachmentSummary} from './attachments.js';
+import { accounts, accountPath, browserAddress } from './account-routing.js';
 
 const node = (tag, text, cls) => {
   const el = document.createElement(tag);
@@ -38,7 +39,7 @@ export function usageText(usage) {
     }).join('\n');
 }
 
-export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,openThread}) {
+export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
   const trigger = document.getElementById('switchAccount');
@@ -49,35 +50,30 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
   const dialog = node('dialog',null,'cage-menu account-switcher');
   dialog.setAttribute('aria-label','账号工作站');
   document.body.append(dialog);
-  let incoming = null;
-  let draftChecked = false;
   let requested = new URL(location.href).searchParams.get('thread');
   if (requested) {
     const address = new URL(location.href);
     address.searchParams.delete('thread');
     history.replaceState(history.state,'',address);
   }
-  const visit = (target, thread, draft) => {
+  const visit = (target, thread) => {
     const currentThread=state.active;
-    const keep=!thread && !draft && current.shared && target.shared && currentThread?.cageShared;
+    const keep=!thread && current.shared && target.shared && currentThread?.cageShared;
     if (keep) {
-      thread=currentThread.id;
+      thread=currentThread.cageRoot||currentThread.id;
       const scroll=document.getElementById('conversation');
-      if (prompt.value && !confirm('切换后会保留文字草稿。附件仍属于原工作站，需在目标账号重新选择。继续吗？'))return;
+      if (state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
       sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
         id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,
-        bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<48,
-        draft:prompt.value,plan:state.planMode,model:state.selectedModel,
+        bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=2,
+        draft:prompt.value,attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
       }));
-    } else if (prompt.value.trim() && !confirm('切换会丢弃当前未发送的草稿。仍要切换吗？')) return;
+    } else if ((prompt.value.trim() || state.attachments?.length) && !confirm('切换会丢弃当前未发送的草稿。仍要切换吗？')) return;
     const address = new URL('/',location.origin);
     address.searchParams.set('account',target.id);
     if (thread) address.searchParams.set('thread',thread);
-    sessionStorage.removeItem('cage:handoff:'+target.id);
-    if (draft) sessionStorage.setItem('cage:handoff:'+target.id,JSON.stringify({
-      to:target.id, text:draft, expires:Date.now()+300000,
-    }));
+    localStorage.setItem('cage:last',target.id);
     location.assign(address.href);
   };
   function page(title) {
@@ -87,19 +83,6 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
     dialog.replaceChildren(header);
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop=0;
-  }
-  function handoff(target) {
-    page('交接到 '+target.name);
-    dialog.append(node('p','仅把下方文字放入新会话草稿。请删掉敏感信息，目标账号需要的项目文件须另外提供。'));
-    const draft=node('textarea');
-    draft.setAttribute('aria-label','交接草稿');
-    const messages=Array.from(document.querySelectorAll('#conversation .user-message,#conversation .message-text'));
-    draft.value=messages.slice(-4).map(el=>(el.classList.contains('user-message')?'用户':'助手')+'：'+el.textContent.trim().slice(0,1500)).join('\n\n');
-    const actions=node('footer');
-    actions.append(button('返回',show),button('确认并放入草稿',()=>{
-      if(draft.value.trim())visit(target,null,draft.value.trim());
-    }));
-    dialog.append(draft,actions);
   }
   async function login() {
     page('登录 '+current.name);
@@ -127,10 +110,7 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
     const detail=node('p','正在读取账号…');
     const actions=node('footer');
     card.append(detail,actions);
-    if (!active) {
-      const keep=current.shared && profile.shared && state.active?.cageShared;
-      actions.append(button(keep?'切换并保留对话':'切换',()=>visit(profile)));
-    }
+    if (!active) actions.append(button('切换',()=>visit(profile)));
     try {
       const [identity,threads]=await Promise.all([
         profileData(profile,'/api/account'),
@@ -138,20 +118,19 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
       ]);
       const loggedIn=identity.type && identity.type!=='unknown';
       const running=threads.data.filter(t=>t.status?.type==='active');
-      detail.textContent=loggedIn?[identity.displayName,identity.planType].filter(Boolean).join(' · '):'未登录或授权已失效';
+      detail.textContent=loggedIn?[['Profile','ChatGPT'].includes(identity.displayName)?profile.name:identity.displayName,identity.planType].filter(Boolean).join(' · '):'未登录或授权已失效';
       if(running.length)detail.textContent+=' · '+running.length+' 个任务运行中';
       if (active && !loggedIn) actions.append(button('登录 Codex',login));
-      if (!active && loggedIn && state.active) actions.append(button('交接当前对话',()=>handoff(profile)));
       if (active && loggedIn) actions.append(button('退出账号',async()=>{
         if(running.length)return toast('请先完成当前账号的任务');
         if(!confirm('退出 '+current.name+' 的 Codex 登录？本地项目和会话仍保留。'))return;
         try{await rpc(current,'account/logout'); location.reload();}catch{toast('退出失败，请稍后重试');}
       }));
-      if(threads.data.length) {
+      if(threads.data.length && !(current.shared && profile.shared)) {
         const recent=node('details');
         recent.append(node('summary','最近会话 · '+threads.data.length));
         for (const t of threads.data) {
-          recent.append(button((t.status?.type==='active'?'● ':'')+String(t.name||t.preview||'未命名').slice(0,80),()=>{
+          recent.append(button((t.status?.type==='active'?'● ':'')+attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
             if(!active)return visit(profile,t.id);
             if(prompt.value.trim()&&!confirm('打开会话会丢弃当前草稿。继续吗？'))return;
             dialog.close();void openThread(t.id,t);
@@ -346,7 +325,7 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
   }
   function show(){
     page('账号工作站');
-    dialog.append(node('p','切换后原任务继续运行。终端连接会关闭，未发送的内容不会自动转移。'));
+    dialog.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
     for (const profile of profiles) {
       const selected=profile.id===current.id;
       const card=node('section',null,selected?'current':'');
@@ -401,19 +380,6 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
       }catch{}
     },
     takeThread(){
-      if(!draftChecked) {
-        incoming=sessionDraft(sessionStorage,current.id);
-        draftChecked=true;
-      }
-      if(incoming) {
-        const draft=incoming;
-        incoming=null;requested=null;
-        localStorage.removeItem(preferenceKey('codex-webui-active-thread'));
-        prompt.value=draft.text;
-        resizePrompt();
-        toast('已放入草稿，请核对目标账号和项目后发送。',5500);
-        return '';
-      }
       const thread=requested;requested=null;return thread;
     },
     loginResult(success){

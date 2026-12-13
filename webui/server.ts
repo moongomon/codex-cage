@@ -1,5 +1,6 @@
 import {createRegistry} from "./provision.js";
 import {Conversations} from "./shared-conversations.js";
+import {createMessageEditor} from './edit-service.js';
 import {workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { Schedules } from "./schedules.js";
@@ -82,8 +83,9 @@ const extraBrowseRoots = (process.env.CODEX_WEBUI_BROWSE_ROOTS || "")
   .filter(Boolean)
   .map((entry) => resolve(entry));
 const browseRoots = [...new Set([...defaultBrowseRoots(homeDir), ...extraBrowseRoots])];
-const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
-const fileRoots = [...new Set([...browseRoots, defaultCwd, resolve(tmpdir()), resolve("/tmp")])];
+const uploadRoot = worker ? join(homeDir,".local","share","codex-cage","uploads") : join(appRoot,"tmp");
+const imageRoots = [...new Set([...browseRoots, uploadRoot, resolve(tmpdir()), resolve("/tmp")])];
+const fileRoots = [...new Set([...browseRoots, uploadRoot, defaultCwd, resolve(tmpdir()), resolve("/tmp")])];
 const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
 const clients = new Set<WebSocket>();
 const sseClients = new Set<ServerResponse>();
@@ -215,6 +217,7 @@ const turnQueue = new TurnQueue(
   (params:any) => request("turn/start",params),
   (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} })
 );
+const editMessage = createMessageEditor(request,turnQueue);
 function handleCodex(message: any) {
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
@@ -326,7 +329,9 @@ async function dispatchBrowserMessage(message: any) {
       if (message.method === "thread/fork") {
         for (const key of Object.keys(params)) if (key !== "threadId") throw Error("Invalid fork option");
       }
-      const result = message.method === "host/schedules" ? schedules.change(params)
+      if(worker && message.method==="host/edit" && !(await request("account/read")).account)throw Error("请先登录当前账号。");
+      const result = message.method === "host/edit" ? await editMessage(params)
+        : message.method === "host/schedules" ? schedules.change(params)
         : message.method === "host/project" ? await projectAction(params,reviewRoots)
         : message.method === "host/queue" ? turnQueue.change(params)
         : message.method === "host/thread/live"
@@ -702,7 +707,7 @@ const server = createServer(async (req, res) => {
         }
         chunks.push(chunk);
       }
-      const root = worker ? join(homeDir,".local","share","codex-cage","uploads") : join(appRoot, "tmp");
+      const root = uploadRoot;
       await mkdir(root, { recursive: true, mode: 0o700 });
       if (!(await lstat(root)).isDirectory()) throw new Error("Upload directory is unavailable");
       directory = await mkdtemp(join(root, "attachment-"));

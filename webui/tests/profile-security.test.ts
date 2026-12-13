@@ -40,7 +40,7 @@ describe("account profile security", () => {
       email: "private@example.com",
       planType: "plus",
       initials: "PR",
-    }).displayName).toBe("Profile");
+    }).displayName).toBe("ChatGPT");
   });
 
   test("allows account identity only for direct localhost requests", () => {

@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {effectiveDate,readProfiles,publicProfiles,profileRoute} from '../account-hub.js';
-import {accountPath,preferenceKey,sessionDraft} from '../public/account-routing.js';
+import {accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
 import {usageText} from '../public/account-switcher.js';
 const profiles=readProfiles(JSON.stringify(['personal','work'].map((id,i)=>({
   id, name:id, host:'worker-'+id, secret:String(i).repeat(64)
@@ -34,18 +34,9 @@ test('individual threads, permissions and files, shared model and reasoning pref
   expect(accountPath('/api/images/local','personal')).toBe('/_profiles/personal/api/images/local');
   expect(accountPath('/api/config')).toBe('/api/config');
 });
-test('an approved handoff is a one-use draft bound to one account',()=>{
-  const map=new Map();
-  const storage={getItem:key=>map.get(key),removeItem:key=>map.delete(key)};
-  const draft={to:'work',expires:Date.now()+5000,text:'review this'};
-  map.set('cage:handoff:work',JSON.stringify(draft));
-  expect(sessionDraft(storage,'personal')).toBeNull();
-  expect(sessionDraft(storage,'work')).toEqual(draft);
-  expect(sessionDraft(storage,'work')).toBeNull();
-  map.set('cage:handoff:personal',JSON.stringify(draft));
-  expect(sessionDraft(storage,'personal')).toBeNull();
-  map.set('cage:handoff:work',JSON.stringify({...draft,expires:1}));
-  expect(sessionDraft(storage,'work')).toBeNull();
+test('new home and workspace tasks keep their shared view immediately',()=>{
+  for(const path of ['/home/dev','/home/dev/projects/demo','/workspace'])expect(sharedDirectory(path)).toBe(true);
+  for(const path of ['/home/device','/workspace/../private',null])expect(sharedDirectory(path)).toBe(false);
 });
 test('display only quota reported by the account',()=>{
   expect(usageText(undefined)).toBe('');
@@ -86,4 +77,26 @@ test('new profiles load over the private controller socket without leaking conne
     expect(browserAddress('https://browser.example.org',3003,'127.0.0.1')).toBe('https://127.0.0.1:3003/');
     expect(browserAddress('https://browser.example.org',3003,'ui.example.org')).toBe('https://browser.example.org');
   }finally{await service.stop(true);rmSync(dir,{recursive:true,force:true})}
+});
+
+test('account selection persists across new tabs without an old tab reload resetting it',async()=>{
+  const {JSDOM}=await import('jsdom');
+  const built=await Bun.build({entrypoints:[import.meta.dir+'/../public/auth-bootstrap.js'],
+    target:'browser',format:'iife',external:['/app.bundle.js']});
+  const script=(await built.outputs[0].text()).replace(/import\(["']\/app.bundle.js["']\)/,'Promise.resolve()');
+  async function load(query,nav,last,tab){
+    const {window:w}=new JSDOM('<html></html>',{url:'http://localhost/'+query,runScripts:'outside-only'});
+    try{
+      w.performance.getEntriesByType=()=>[{type:nav}];
+      if(last)w.localStorage.setItem('cage:last',last);
+      if(tab)w.sessionStorage.setItem('cage:tab',tab);
+      w.fetch=async url=>Response.json(url==='/api/profiles'?[{id:'a'},{id:'b'}]:{authenticated:true,multiAccount:true});
+      w.eval(script);
+      await Bun.sleep(10);
+      return [w.__cageAccounts.current.id,w.localStorage.getItem('cage:last')];
+    }finally{w.close();}
+  }
+  expect(await load('?account=b','navigate','a','a')).toEqual(['b','b']);
+  expect(await load('?account=a','reload','b','a')).toEqual(['a','b']);
+  expect(await load('','navigate','b')).toEqual(['b','b']);
 });

@@ -879,3 +879,31 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;pa
 .account-switcher section input[readonly]{padding:8px;margin-bottom:8px}
 .account-switcher section footer+small{margin-top:10px}
 .account-switcher section a.cage-action{color:inherit;text-decoration:none}
+
+.composer-dock{position:relative}
+#backToLatest{
+  position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:3;
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  padding:7px 13px 7px 10px;border-radius:999px;border:1px solid var(--app-border-default);
+  background:var(--app-main);color:var(--app-text);box-shadow:0 2px 9px #0002;
+  font-size:13px;font-weight:500;cursor:pointer;
+}
+#backToLatest[hidden]{display:none}
+#backToLatest:hover{background:color-mix(in srgb,var(--app-text) 7%,var(--app-main))}
+#backToLatest:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+
+.message-attachments{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px;max-width:100%;margin-bottom:4px}
+.user-message:empty{display:none}
+.composer-context-tray:has(.attachment-card){max-height:min(28vh,220px);overflow:auto;padding:12px 14px 5px;gap:12px}
+.attachment-card{position:relative;display:inline-flex;max-width:100%;align-items:center;flex:none}
+.attachment-thumbnail,.attachment-file{color:var(--app-text);background:var(--app-input);border:1px solid var(--app-border-default);border-radius:12px;overflow:hidden}
+.attachment-thumbnail{display:block;padding:0;width:72px;height:72px;cursor:zoom-in}
+.attachment-thumbnail img{display:block;width:100%;height:100%;object-fit:cover}
+.message-attachments .attachment-thumbnail{width:clamp(88px,24vw,156px);height:clamp(88px,24vw,156px)}
+.attachment-file{display:inline-flex;align-items:center;gap:8px;padding:11px 14px;max-width:min(230px,50vw);font-size:13px;text-decoration:none}
+.attachment-file svg{width:20px;height:20px;flex:none}
+.attachment-file span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.attachment-remove{position:absolute;right:-7px;top:-7px;display:grid;place-items:center;width:22px;height:22px;padding:0;border:2px solid var(--app-input);border-radius:50%;background:var(--app-text);color:var(--app-main);cursor:pointer}
+.attachment-remove svg{width:13px;height:13px}
+#pendingTurns .attachment-card{flex:0 1 auto}
+#pendingTurns .attachment-thumbnail{width:34px;height:34px;border-radius:7px}

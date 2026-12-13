@@ -1,21 +1,15 @@
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { sharedDirectory } from './public/account-routing.js';
 import { rpcErrorPayload } from './public/bridge-errors.js';
 
-const stale = '会话已由其他账号接续，请重新打开会话。';
-const busy = '此会话正在执行、等待确认或还有排队消息。请等原账号处理完再接续。';
+const stale = '此会话已更新，请重新打开后再发送。';
+const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
 const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start',
-  'thread/revert','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
-// 共享会话的判据不是"文件在哪"，而是"这条文字能否在目标账号重建"。
-// /workspace 是各账号共用的卷；/home/dev 在每个账号里都存在同名的目录，
-// 因此这两棵树下由 WebUI 创建的会话都可以跨账号接续，文字会随账号带走，
-// 而项目文件仍按账号隔离（要共享文件请把项目放进 /workspace）。
-const SHARED_ROOTS = ['/workspace', '/home/dev'];
-const within = (cwd, root) => cwd === root || cwd.startsWith(root + '/');
+  'thread/revert','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
-  !t.attachedToThreadId && typeof t.cwd === 'string' && posix.normalize(t.cwd) === t.cwd &&
-  SHARED_ROOTS.some(root => within(t.cwd, root));
+  !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
 
 export function transcript(turns,owner) {
   // Explicit allowlist: no tools, local images, hidden reasoning or arbitrary item metadata.
@@ -135,16 +129,16 @@ export class Conversations {
     if(queue.items.length || queue.busy) throw Error(busy);
   }
 
-  async transfer(target,p) {
+  async startSharedTurn(target,p) {
     const source=this.source(target,p.owner);
     const id=p.threadId;
-    if(source===target || p.confirmed!==true || !p.digest) throw Error('请确认共享会话文字。');
+    if(source===target || !p.digest) throw Error('缺少有效的会话版本。');
     if(this.successor(id)) throw Error(stale);
     await this.idle(source,id);
     const {thread}=await this.read(target,p);
     const history=context(thread.turns);
-    if(!history.count || history.digest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
-    if(Buffer.byteLength(history.value)>180000) throw Error('共享文字过长，请改用手动交接。');
+    if(thread.cageRoot!==p.root || !history.count || history.digest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
+    if(Buffer.byteLength(history.value)>180000) throw Error('会话历史过长，请切回上次发送消息的账号。');
     const {model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions}=p.turn;
     if(!input?.length || !model || (collaborationMode && collaborationMode.settings?.model!==model))
       throw Error('请选择目标账号可用的模型。');
@@ -163,13 +157,13 @@ export class Conversations {
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
         this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
-        return {threadId:created.id,turn:result.turn};
+        return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
         if(error.rejected) {
           this.db.query('DELETE FROM links WHERE source=?').run(id);
           throw error;
         }
-        throw Error('未确认接续结果，请先重新打开对话检查，不要重复发送。');
+        throw Error('未确认发送结果，请先重新打开对话检查，不要重复发送。');
       }
     });
   }
@@ -182,12 +176,19 @@ export class Conversations {
       if(method.startsWith('cage/') && !profile.shared)throw Error('该账号使用独立工作区。');
       if(method==='cage/list')result=await this.list(profile);
       else if(method==='cage/read')result=await this.read(profile,params);
-      else if(method==='cage/continue')result=await this.exclusive(tid,()=>this.transfer(profile,params));
+      else if(method==='turn/start' && params.sharedConversation){
+        const {sharedConversation:{owner,revision,digest},...turn}=params;
+        if(!revision || !tid)throw Error(stale);
+        // Serialize against local writes on the current native thread, even when the UI uses the root ID.
+        result=await this.exclusive(revision,()=>this.startSharedTurn(profile,{
+          root:tid,threadId:revision,owner,digest,turn
+        }));
+      }
       else if(writable.has(method) && tid && !(method==='host/queue' && params.action==='list')){
         result=await this.exclusive(tid,async()=>{
           if(this.successor(tid))throw Error(stale);
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
-            throw Error('接续结果待确认，请重新打开会话。');
+            throw Error('发送结果待确认，请重新打开会话。');
           if(method==='turn/start')await this.idle(profile,tid);
           const result=await this.call(profile,method,params);
           if(method==='thread/delete'){

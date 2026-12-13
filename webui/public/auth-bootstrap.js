@@ -13,7 +13,8 @@ async function loadApp(multiAccount){
     if(!response.ok)throw Error('账号列表加载失败');
     const profiles=await response.json();
     const url=new URL(location.href);
-    const requested=url.searchParams.get('account')||sessionStorage.getItem('cage:tab');
+    const explicit=url.searchParams.get('account');
+    const requested=explicit||sessionStorage.getItem('cage:tab');
     const current=profiles.find(row=>row.id===requested)
       ||profiles.find(row=>row.id===localStorage.getItem('cage:last'))
       ||profiles[0];
@@ -24,7 +25,10 @@ async function loadApp(multiAccount){
       return;
     }
     sessionStorage.setItem('cage:tab',current.id);
-    localStorage.setItem('cage:last',current.id);
+    // Reloading an older tab must not replace the last deliberate choice.
+    if(!profiles.some(row=>row.id===localStorage.getItem('cage:last')) ||
+       (explicit && performance.getEntriesByType?.('navigation')?.[0]?.type==='navigate'))
+      localStorage.setItem('cage:last',current.id);
     url.searchParams.set('account',current.id);
     history.replaceState(history.state,'',url);
     globalThis.__cageAccounts={profiles,current};

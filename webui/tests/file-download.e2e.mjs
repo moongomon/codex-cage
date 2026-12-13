@@ -62,10 +62,10 @@ try{
     return !first&&!second;
   },screenshot);
   if(!imagePastePrevented)throw new Error('Image-only paste should be handled by the attachment uploader');
-  await page.waitForFunction(()=>document.querySelector('#prompt').value.split('Attached file: ').length===3);
+  await page.waitForFunction(()=>document.querySelectorAll('#composerContextTray .attachment-thumbnail img').length===2);
   await Promise.all(uploads);
   if(pastedFiles.length!==2||pastedFiles.some(path=>dirname(dirname(path))!==join(root,'tmp')||!readFileSync(path).equals(Buffer.from(screenshot,'base64'))))throw new Error('Pasted images did not upload to tmp with their original bytes');
-  if(!(await page.locator('#prompt').inputValue()).startsWith('Look at this screenshot'))throw new Error('Pasting an image replaced the draft');
+  if((await page.locator('#prompt').inputValue())!=='Look at this screenshot')throw new Error('Pasting an image replaced the draft');
   const textPasteAllowed=await page.evaluate(()=>{
     const clipboardData=new DataTransfer();
     clipboardData.setData('text/plain','Plain text');

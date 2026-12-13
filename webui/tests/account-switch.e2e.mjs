@@ -36,15 +36,12 @@ try {
     api.syncTurnSnapshot({id:'t',status:'completed',items:[{type:'userMessage',id:'u',content:[{type:'text',text:'sample message'}]}]});
   });
   await change();
-  await page.getByRole('button',{name:'交接当前对话'}).click();
-  assert.match(await page.locator('.account-switcher textarea').inputValue(),/sample message/);
-  await page.locator('.account-switcher textarea').fill('approved text only');
-  await page.getByRole('button',{name:'确认并放入草稿'}).click();
+  assert.equal(await page.getByText('交接当前对话').count(),0);
+  await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL('**/?account=default');
-  await page.waitForFunction(()=>document.querySelector('#prompt').value==='approved text only');
-  assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
+  await page.waitForFunction(()=>window.__codexWebuiDebug?.state.connected);
   assert.equal(await workspace(),first);
   assert(!requests.some(path=>/^\/api\/(config|rpc|files|account|events)/.test(path)));
   assert.deepEqual(errors,[]);
-  console.log('PASS: login, switch, reload, reviewed draft and scoped requests');
+  console.log('PASS: login, switch, reload, no manual handoff and scoped requests');
 } finally { await browser.close(); }
