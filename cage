@@ -33,7 +33,12 @@ case "${1:-help}" in
     compose config -q
     compose ps
     compose exec -T codex-workstation sh -ec 'codex --version; test -w /workspace; curl -fsS http://127.0.0.1:8899/api/health | grep -q "\"codex\":true"; ! command -v code-server'
-    compose exec -T codex-browser curl -ksS --max-time 5 -o /dev/null https://127.0.0.1:3001/
+    for attempt in {1..45}; do
+      status=$(compose exec -T codex-workstation curl -ks --max-time 4 -o /dev/null -w '%{http_code}' https://127.0.0.1:3001/ || true)
+      case "$status" in 200|302|401) break ;; esac
+      if (( attempt == 45 )); then echo 'Chromium did not become ready' >&2; exit 1; fi
+      sleep 2
+    done
     echo 'WebUI, Codex and browser ready' ;;
   update)
     [[ -z "$(git status --porcelain)" ]] || { echo 'Commit or stash local changes first.' >&2; exit 1; }
