@@ -28,7 +28,12 @@ class Deployment(unittest.TestCase):
         self.enterContext(patch.object(d,'run',side_effect=self.command))
         self.enterContext(patch.object(d,'healthy',return_value=True))
         self.enterContext(patch.object(d,'image',side_effect=lambda name:name+'-id'))
-        self.build = self.enterContext(patch.object(d,'build',return_value='new-id'))
+        self.image_source = {}
+        self.enterContext(patch.object(d,'image_commit',side_effect=lambda tag:self.image_source.get(tag,'')))
+        def build(target):
+            self.image_source[d.APP_TAG]=target
+            return 'new-id'
+        self.build = self.enterContext(patch.object(d,'build',side_effect=build))
         self.enterContext(patch.object(d,'fetch',side_effect=lambda:self.target))
         self.switch = self.enterContext(patch.object(d,'recreate',side_effect=self.recreate))
         (root / '.env').write_text('fixture')
@@ -60,11 +65,28 @@ class Deployment(unittest.TestCase):
 
     def test_docs_and_repeat(self):
         self.target=self.docs
+        self.image_source[d.APP_TAG]=self.docs
         d.sync('--sync')
         d.sync('--sync')
         self.assertEqual(d.git('rev-parse','main'),self.docs)
         self.build.assert_not_called()
         self.switch.assert_not_called()
+
+    def test_stale_image_rebuilds_when_runtime_files_changed(self):
+        # 宿主机上先提交再等自动部署时，远端与本地 HEAD 相同，但镜像还停在更早的提交。
+        d.git('merge','--quiet','--ff-only','candidate')
+        self.assertEqual(d.git('rev-parse','HEAD'),self.target)
+        d.sync('--sync')
+        self.build.assert_called_once()
+        d.sync('--sync')
+        self.build.assert_called_once()
+
+    def test_stale_image_with_only_docs_changed_merges(self):
+        self.target=self.docs
+        self.image_source[d.APP_TAG]=self.old
+        d.sync('--sync')
+        self.build.assert_not_called()
+        self.assertEqual(d.git('rev-parse','main'),self.docs)
 
     def test_failed_build(self):
         self.build.side_effect=RuntimeError('build')

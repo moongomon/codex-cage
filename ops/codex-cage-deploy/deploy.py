@@ -107,6 +107,33 @@ def image(name):
     return run('docker', 'inspect', '-f', '{{.Image}}', name)
 
 
+def image_commit(tag):
+    # 镜像自己记着来源 commit。本地 HEAD 与远端一致时，仅凭这个标签判断要不要重建，
+    # 因为 operator 可能先在宿主机提交过，此时 commit 相同但镜像从未为它构建。
+    try:
+        value = run('docker', 'image', 'inspect', '-f', '{{index .Config.Labels "cage.commit"}}', tag, timeout=20)
+    except subprocess.CalledProcessError as error:
+        log('Cannot read image source commit:', error)
+        return ''
+    return value if SHA.fullmatch(value) else ''
+
+
+def stale_image(target):
+    """从镜像记录的提交到目标提交之间，是否存在需要重建才能生效的文件。"""
+    released = image_commit(APP_TAG)
+    if released == target:
+        return False
+    if not released:
+        # 没有来源标签时无法证明镜像就是这一版，只能重建一次。
+        return True
+    try:
+        changed = git('diff','--name-only','--no-renames','-z',released,target).strip('\0').split('\0')
+    except subprocess.CalledProcessError:
+        # 标签指向的提交已不在仓库里，只能重建。
+        return True
+    return any(map(runtime, changed))
+
+
 def info(name):
     return json.loads(run('docker', 'inspect', '-f',
                           '[{{json .Id}},{{json .State.Status}},{{json .HostConfig.NetworkMode}},'
@@ -206,7 +233,7 @@ def build(target):
                      f'Host layout changed: {name}.{field}. Review on host before migration.')
         vendor(stage)
         log('Building', target)
-        run('docker','build','--pull=false','--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
+        run('docker','build','--pull=false','--label','cage.commit='+target,'--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
         candidate = run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG)
         unit_tests(candidate,stage)
         probe(candidate)
@@ -291,12 +318,12 @@ def sync(mode):
     target = fetch()
     need(SHA.fullmatch(target), 'Bad deployment ref')
     log('main:',target,'host:',old)
-    if mode == '--sync' and target == old:
+    app, browser = image(APP),image(BROWSER)
+    if mode == '--sync' and target == old and not stale_image(target):
         return
     git('merge-base','--is-ancestor',old,target)
     need(not git('ls-tree','-r','--name-only',target,'--','.env','docker-compose.override.yml','proxy/clash-meta.yaml','vendor/'),
          'Refusing to replace private local files')
-    app, browser = image(APP),image(BROWSER)
     need(healthy(app,browser), 'Existing services not healthy; refusing to replace')
     need(run('docker','image','inspect','-f','{{.Id}}',BROWSER_TAG) == browser,
          'Browser tag differs from running image')
@@ -308,7 +335,8 @@ def sync(mode):
         log('Previously failed release remains blocked',target)
         return
     paths = git('diff','--name-only','--no-renames','-z',old,target).strip('\0').split('\0')
-    if not any(map(runtime,paths)):
+    stale = stale_image(target)
+    if not any(map(runtime,paths)) and not stale:
         git('merge','--ff-only','--no-edit',target)
         if LAST.exists():
             prev = json.loads(LAST.read_text())
@@ -316,6 +344,8 @@ def sync(mode):
                 write(LAST,dict(prev,new=target))
         log('Files updated; no runtime changes, no restart')
         return
+    if not any(map(runtime,paths)):
+        log('Rebuilding', target, 'because the running image predates it')
     # Avoid rebuilding a consistently failing commit every two minutes.
     failed_build = STATE / 'preflight-failure'
     if (failed_build.exists() and failed_build.read_text() == target and
