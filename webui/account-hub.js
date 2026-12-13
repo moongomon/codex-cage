@@ -1,0 +1,123 @@
+import { request } from 'node:http';
+import { WebSocket } from 'ws';
+
+// Only the gateway receives this operator-provided list. Never take a destination
+// or an internal service password from the browser.
+export function readProfiles(raw) {
+  const entries = JSON.parse(raw);
+  if (!Array.isArray(entries) || !entries.length) throw Error('Missing account profiles');
+  const profiles = new Map();
+  for (const {id, name, host, port = 8899, secret, shared = false} of entries) {
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(id) || typeof id !== 'string' || profiles.has(id)
+        || typeof name !== 'string' || !name.trim() || name.length > 60
+        || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host)
+        || !Number.isInteger(port) || port < 1 || port > 65535
+        || typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) {
+      throw Error('Invalid account profile');
+    }
+    profiles.set(id, {id,name,host,port,secret,shared:shared === true});
+  }
+  return profiles;
+}
+
+export function publicProfiles(profiles) {
+  return [...profiles.values()].map(({id,name,shared}) => ({id,name,shared}));
+}
+
+export function profileRoute(profiles, url, socket = false) {
+  const match = /^\/_profiles\/([a-z][a-z0-9-]{0,30})(\/.*)$/.exec(url.pathname);
+  if (!match) return;
+  const profile = profiles.get(match[1]);
+  const path = match[2];
+  if (!profile || (socket ? !['/ws','/terminal'].includes(path)
+    : !/^\/api\/(?!auth(?:\/|$))[a-zA-Z0-9_/-]+$/.test(path))) return;
+  return {profile, path:path+url.search};
+}
+
+function internalHeaders(profile) {
+  return {authorization:'Bearer '+profile.secret, 'x-forwarded-for':'gateway'};
+}
+
+export function forwardHttp(req, res, {profile,path}) {
+  const headers = internalHeaders(profile);
+  for (const field of ['content-type','content-length','accept']) {
+    if (req.headers[field]) headers[field] = req.headers[field];
+  }
+  const upstream = request({hostname:profile.host, port:profile.port, path, method:req.method, headers}, source => {
+    const out = {'cache-control':'no-store','x-content-type-options':'nosniff'};
+    for (const field of ['content-type','content-length','content-disposition','x-accel-buffering','cross-origin-resource-policy']) {
+      if (source.headers[field]) out[field]=source.headers[field];
+    }
+    res.writeHead(source.statusCode,out);
+    if (path.startsWith('/api/events')) res.flushHeaders();
+    source.on('error', () => res.destroy());
+    res.on('close', () => source.destroy());
+    source.pipe(res);
+  });
+  upstream.on('error', () => {
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
+    res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({error:'账号工作站暂时不可用'}));
+  });
+  upstream.setTimeout(90000, () => upstream.destroy(Error('Worker timeout')));
+  res.on('close', () => upstream.destroy());
+  req.pipe(upstream);
+}
+
+export function forwardSocket(client, {profile,path}) {
+  const target = new WebSocket('ws://'+profile.host+':'+profile.port+path, {
+    headers:internalHeaders(profile), handshakeTimeout:10000,
+  });
+  const waiting = [];
+  let bytes = 0;
+  function close() {
+    for (const socket of [client,target]) {
+      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
+      else if (socket.readyState === WebSocket.OPEN) socket.close();
+    }
+  }
+  for (const socket of [target, client]) {
+    socket.on('error', close);
+    socket.on('close', close);
+  }
+  client.on('message', (data,binary) => {
+    if (target.readyState === WebSocket.OPEN) target.send(data,{binary});
+    else if (target.readyState === WebSocket.CONNECTING && (bytes+=data.length) <= 1024*1024) waiting.push([data,binary]);
+    else close();
+  });
+  target.on('open', () => {
+    for (const [data,binary] of waiting) target.send(data,{binary});
+    waiting.length=0;
+  });
+  target.on('message', (data,binary) => {
+    if (client.readyState===WebSocket.OPEN) client.send(data,{binary});
+  });
+}
+
+// These are public documents. Never send a workspace cookie, prompt or account ID.
+export const policyPages = [
+  {name:'使用条款',url:'https://openai.com/policies/terms-of-use/'},
+  {name:'使用政策',url:'https://openai.com/policies/usage-policies/'},
+];
+
+export function effectiveDate(html) {
+  const text = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,' ')
+    .replace(/<[^>]+>/g,' ').replace(/&nbsp;|\s+/g,' ');
+  return text.match(/\b(?:effective(?: date)?|last updated)\s*:?\s*([A-Z][a-z]+\s+\d{1,2},?\s+\d{4})/i)?.[1] || null;
+}
+
+let cacheUntil = 0, cached;
+export function policyDates() {
+  if (!cached || Date.now() >= cacheUntil) {
+    cacheUntil = Date.now() + 24*60*60*1000;
+    cached = Promise.all(policyPages.map(async page=>{
+      try {
+        const response=await fetch(page.url,{redirect:'error',headers:{'Accept-Language':'en'},signal:AbortSignal.timeout(8000)});
+        if (response.ok) return {...page,date:effectiveDate(await response.text())};
+      } catch { /* Report an unavailable check without affecting account access. */ }
+      return {...page,date:null};
+    }));
+  }
+  return cached;
+}

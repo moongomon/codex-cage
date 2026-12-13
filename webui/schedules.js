@@ -40,7 +40,10 @@ export class Schedules {
         const {thread}=await this.request('thread/start',{cwd,sandbox:'read-only',approvalPolicy:'never'});
         run.threadId=thread.id;run.status='已启动';
         await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}]});
-      }catch(e){run.status='启动失败 · '+e.message;}
+      }catch(e){
+        if(e.code==='login_required')job.enabled=false;
+        run.status='启动失败 · '+e.message;
+      }
       this.save();
     }
   }

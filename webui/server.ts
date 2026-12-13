@@ -1,3 +1,4 @@
+import {readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { Schedules } from "./schedules.js";
 import { projectAction } from "./project-service.js";
@@ -42,6 +43,9 @@ import {
   toPublicAccountIdentity,
 } from "./profile-service.js";
 
+const hub = process.env.CAGE_PROFILES ? readProfiles(process.env.CAGE_PROFILES) : null;
+const worker = process.env.CAGE_ACCOUNT_WORKER === "true";
+if (hub && (!process.env.CODEX_WEBUI_PASSWORD || worker)) throw Error("Invalid gateway configuration");
 const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 8899);
 const accessToken = process.env.CODEX_WEBUI_ACCESS_TOKEN || null;
@@ -126,6 +130,7 @@ function startCodex() {
   child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
     connected = false;
+    if (worker) turnQueue.disconnected();
     accountLoader.invalidate();
     reviewDiffs.clear();
     broadcast({ type: "bridge/status", status: "disconnected", code, signal });
@@ -162,6 +167,13 @@ function sendRaw(message: any) {
 }
 
 async function request(method: string, params: any = {}) {
+  if (worker && ["thread/start","turn/start","turn/steer"].includes(method)) {
+    const info = await request("account/read");
+    if (!info.account && info.requiresOpenaiAuth !== false) {
+      broadcast({type:"codex/notification",payload:{method:"host/loginRequired",params:{}}});
+      throw Object.assign(Error("账号未登录，任务已暂停。请在当前工作站重新登录。"),{code:"login_required"});
+    }
+  }
   if (["thread/start", "thread/resume", "thread/fork"].includes(method) && !params.experimentalPredictionMode) {
     const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
     if (limits.model_context_window) params = { ...params, config: { ...params.config, ...limits } };
@@ -212,7 +224,7 @@ function handleCodex(message: any) {
     return;
   }
   if (message.method) {
-    if (message.method === "account/updated") accountLoader.invalidate();
+    if (["account/updated","account/login/completed"].includes(message.method)) accountLoader.invalidate();
     if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
     if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
@@ -299,6 +311,9 @@ async function dispatchBrowserMessage(message: any) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.params || {};
+      if (worker && message.method === "account/logout" && turnQueue.hasWork()) {
+        throw Error("请先完成当前账号的任务并处理待发队列。");
+      }
       if (["plugin/installed","plugin/list","skills/list"].includes(message.method)) {
         params.cwds = (params.cwds || []).map((cwd:string) => resolveBrowsePath(cwd,browseRoots));
       }
@@ -431,12 +446,13 @@ const server = createServer(async (req, res) => {
   const appRoute = req.method === "GET" && (url.pathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(url.pathname));
   const loginAssets = new Set(["/", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
-    const authenticated = isAuthorizedHttpRequest(req, authSecret);
+    const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
     res.end(JSON.stringify({
       setupRequired: passwordSetupRequired() && !authenticated,
       passwordRequired: browserPasswordConfigured(),
       authenticated,
+      ...(hub ? {multiAccount:true} : {}),
     }));
     return;
   }
@@ -506,7 +522,7 @@ const server = createServer(async (req, res) => {
     issueBrowserSession(req, res);
     return;
   }
-  if (!isAuthorizedHttpRequest(req, authSecret)) {
+  if (!isAuthorizedHttpRequest(req, authSecret, !hub)) {
     if (appRoute || loginAssets.has(url.pathname)) {
       const file = resolvePublicAsset(appRoute ? "/" : url.pathname, publicDir);
       if (file) {
@@ -516,6 +532,39 @@ const server = createServer(async (req, res) => {
       }
     }
     unauthorizedResponse(res);
+    return;
+  }
+  if (hub) {
+    if (url.pathname === "/api/profiles" && req.method === "GET") {
+      res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
+      res.end(JSON.stringify(publicProfiles(hub)));
+      return;
+    }
+    if (url.pathname === "/api/policy-dates" && req.method === "GET") {
+      res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
+      res.end(JSON.stringify(await policyDates()));
+      return;
+    }
+    const route = profileRoute(hub,url);
+    if (route) { forwardHttp(req,res,route); return; }
+    if (url.pathname.startsWith("/_profiles/") || url.pathname.startsWith("/api/")) {
+      res.writeHead(404); res.end(); return;
+    }
+  }
+  if (worker && url.pathname === "/api/profile/activity" && req.method === "GET") {
+    res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
+    res.end(JSON.stringify({connected, ...turnQueue.activity()}));
+    return;
+  }
+  if (worker && url.pathname === "/api/profile/login" && req.method === "POST") {
+    res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
+    try {
+      const identity = await request("account/read");
+      if (identity.account) throw Error("Account is in use");
+      const result = await request("account/login/start",{type:"chatgpt"});
+      if (result.type !== "chatgpt" || new URL(result.authUrl).protocol !== "https:") throw Error("Unexpected login response");
+      res.end(JSON.stringify({url:result.authUrl}));
+    } catch { res.end(JSON.stringify({error:"无法启动登录，请检查当前账号或在终端运行 codex login。"})); }
     return;
   }
   if (url.pathname === "/api/events") {
@@ -828,6 +877,14 @@ server.on("upgrade", (req, socket, head) => {
   let pathname = "";
   try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
   catch { socket.destroy(); return; }
+  if (hub) {
+    const route = profileRoute(hub,new URL(req.url || "/", "http://localhost"),true);
+    if (!route || !isAuthorizedHttpRequest(req,authSecret,false)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return;
+    }
+    wss.handleUpgrade(req,socket,head,client=>forwardSocket(client,route));
+    return;
+  }
   if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
     const body = JSON.stringify({ error: "Authentication required" });
     socket.end([
@@ -907,7 +964,7 @@ const frontendBuild = await Bun.build({
 });
 if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBuild.logs.join("\n")}`);
 
-startCodex();
+if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);
   if (passwordSetupRequired()) console.warn(`[codex-webui] LAN password setup is required; the first LAN visitor will create it in ${managedPasswordPath}`);

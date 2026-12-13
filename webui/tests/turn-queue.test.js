@@ -65,3 +65,15 @@ test('a failed retry retains the last queued message for another attempt',async(
   expect(q.list(threadId).items).toEqual(items);
   expect(q.list(threadId).error).toBe('not started');
 });
+
+test('background status is scoped and contains no message text',async()=>{
+  const a=new TurnQueue(()=>{},()=>{}), b=new TurnQueue(()=>{},()=>{});
+  a.started({threadId:'private',turn:{id:'first'}});
+  expect(a.activity().running).toBe(1);
+  expect(b.activity().running).toBe(0);
+  await a.completed({threadId:'private',turn:{id:'first',status:'completed'}});
+  expect(a.activity()).toEqual({running:0,lastFinished:{id:'first',status:'completed'}});
+  a.started({threadId:'private',turn:{id:'second'}});
+  a.disconnected();
+  expect(a.hasWork()).toBe(false);
+});

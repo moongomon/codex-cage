@@ -2,6 +2,19 @@
 // the exact turn that the user saw when queuing a follow-up.
 export class TurnQueue {
   #threads=new Map();
+  #lastFinished=null;
+  activity(){
+    return {running:[...this.#threads.values()].filter(q=>q.turn).length, lastFinished:this.#lastFinished};
+  }
+  disconnected(){
+    for(const [id,queue] of this.#threads){
+      queue.turn=null;
+      if(queue.items.length || queue.busy){
+        queue.error='连接已断开，请检查待发消息。';
+        this.#publish(id);
+      }else this.#threads.delete(id);
+    }
+  }
   // Keep the ordering even when the last item and its thread entry disappear.
   #revision=0;
   #publish(id){
@@ -11,6 +24,9 @@ export class TurnQueue {
     return snapshot;
   }
   constructor(start,notify){this.start=start;this.notify=notify;}
+  hasWork(){
+    return [...this.#threads.values()].some(q=>q.turn||q.busy||q.items.length);
+  }
   list(id){
     const entry=this.#threads.get(id);
     return {threadId:id,revision:this.#revision,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
@@ -62,6 +78,7 @@ export class TurnQueue {
   async completed({threadId,turn}){
     const queue=this.#threads.get(threadId);
     if(!queue||queue.turn!==turn?.id)return;
+    this.#lastFinished={id:turn.id,status:turn.status};
     queue.turn=null;
     if(!queue.items.length){this.#threads.delete(threadId);return;}
     if(turn.status==='completed'&&!queue.error)return this.advance(threadId,queue);

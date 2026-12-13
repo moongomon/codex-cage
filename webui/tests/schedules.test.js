@@ -23,3 +23,16 @@ test('runs at most once each day across restarts and preserves pause',async()=>{
     expect(calls.length).toBe(2);
   }finally{rmSync(cwd,{recursive:true,force:true});}
 });
+
+test('schedules pause after account authorization is lost',async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'daily-'));
+  try{
+    const s=new Schedules(join(cwd,'jobs.json'),[cwd],async()=>{
+      throw Object.assign(Error('Sign in required'),{code:'login_required'});
+    });
+    s.change({action:'add',cwd,text:'check',time:'09:10'});
+    await s.tick(new Date(2026,1,1,9,10));
+    expect(s.jobs[0].enabled).toBe(false);
+    expect(s.jobs[0].runs[0].status).toContain('Sign in required');
+  }finally{rmSync(cwd,{recursive:true,force:true});}
+});
