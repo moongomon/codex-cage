@@ -1,3 +1,4 @@
+import { addModelLimits } from "./model-limits.js";
 import { Schedules } from "./schedules.js";
 import { projectAction } from "./project-service.js";
 import { TurnQueue } from "./turn-queue.js";
@@ -80,6 +81,7 @@ const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSess
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
 const reviewDiffs = new ReviewDiffStore();
 const liveSessions = new LiveSessionStore();
+let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
 let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
 let seq = 1;
@@ -97,6 +99,7 @@ const accountLoader = createAccountIdentityLoader(async (refresh) => {
 function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
+  serverStartedAt = Date.now();
   const child = spawn("codex", ["app-server", "--stdio"], {
     cwd: defaultCwd,
     env: process.env,
@@ -274,7 +277,7 @@ async function readLiveThread(threadId: unknown) {
   const child = relative(codexSessionsRoot, resolve(path));
   const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(codexSessionsRoot, child) : null;
   if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
-  return liveSessions.read(safePath);
+  return liveSessions.read(safePath, serverStartedAt);
 }
 
 function broadcast(data: any) {
@@ -301,6 +304,7 @@ async function dispatchBrowserMessage(message: any) {
         : message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
         : await request(message.method, params);
+      if (message.method === "model/list") await addModelLimits(result.data, resolve(codexSessionsRoot, "../models_cache.json"));
       recordThreadPathsFromRpc(result);
       recordReviewDiffsFromRpc(message.method, params, result);
       return { type: "rpc/result", id, result };

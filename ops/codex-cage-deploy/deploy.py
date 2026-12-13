@@ -13,11 +13,11 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(os.environ['DEPLOY_ROOT'])
+ROOT = Path(os.environ.get('DEPLOY_ROOT', os.getcwd()))
 STATE = Path('/var/lib/codex-cage-deploy')
-SOURCE = os.environ['DEPLOY_SOURCE']
+SOURCE = os.environ.get('DEPLOY_SOURCE')
 APP, BROWSER = 'codex-workstation', 'codex-browser'
-APP_TAG = 'local/codex-workstation:en'
+APP_TAG = os.environ.get('CAGE_IMAGE', 'local/codex-cage:latest')
 BROWSER_TAG = 'lscr.io/linuxserver/chromium:latest'
 STAGE_TAG = 'local/codex-cage:pending'
 BACKUP_TAG = 'local/codex-cage:previous'
@@ -82,8 +82,10 @@ def fetch():
 
 
 def compose(*args, path=ROOT, timeout=60):
+    override = ROOT / 'docker-compose.override.yml'
+    files = ['-f', override] if override.is_file() else []
     return run('docker', 'compose', '--project-directory', ROOT, '--env-file', ROOT / '.env',
-               '--project-name', APP, '-f', path / 'docker-compose.yml', *args, timeout=timeout)
+               '--project-name', APP, '-f', path / 'docker-compose.yml', *files, *args, timeout=timeout)
 
 
 def config(path):
@@ -119,8 +121,8 @@ def healthy(expected, browser):
                  'http://127.0.0.1:8899/api/health', timeout=10)
     if json.loads(status).get('codex') is not True:
         return False
-    for url, accepted in [('http://127.0.0.1:8080/', {'200','302','301'}),
-                          ('https://127.0.0.1:3001/', {'200','401','302'})]:
+    for url, accepted in [(os.getenv('DEPLOY_WEB_URL','http://127.0.0.1:8899/'), {'200','302','301','401'}),
+                          (os.getenv('DEPLOY_BROWSER_URL','https://127.0.0.1:3001/'), {'200','401','302'})]:
         if run('curl', '-ksS', '--noproxy', '*', '-o', '/dev/null', '--max-time', '5',
                '-w', '%{http_code}', url, timeout=10) not in accepted:
             return False
@@ -212,7 +214,7 @@ def build(target):
 
 def clean():
     need(not git('status','--porcelain','--untracked-files=all'), 'Local deployment files changed')
-    for item in ['.env','proxy/clash-meta.yaml']:
+    for item in ['.env']:
         need((ROOT / item).is_file() and (ROOT / item).stat().st_size, 'Missing ' + item)
     need((ROOT / 'vendor').is_dir(), 'No vendor cache')
 
@@ -249,7 +251,7 @@ def recover(record):
 
 
 def runtime(path):
-    if path in ['Dockerfile','.dockerignore','docker-compose.yml']:
+    if path in ['scripts/start.sh','scripts/fetch-vendor.sh','Dockerfile','.dockerignore','docker-compose.yml']:
         return True
     if path.startswith('proxy/'):
         return path.endswith('.conf')
@@ -282,7 +284,7 @@ def sync(mode):
     if mode == '--sync' and target == old:
         return
     git('merge-base','--is-ancestor',old,target)
-    need(not git('ls-tree','-r','--name-only',target,'--','.env','proxy/clash-meta.yaml','vendor/'),
+    need(not git('ls-tree','-r','--name-only',target,'--','.env','docker-compose.override.yml','proxy/clash-meta.yaml','vendor/'),
          'Refusing to replace private local files')
     app, browser = image(APP),image(BROWSER)
     need(healthy(app,browser), 'Existing services not healthy; refusing to replace')
@@ -343,6 +345,7 @@ def main():
     os.umask(0o077)
     mode = sys.argv[1] if len(sys.argv) == 2 else '--sync' if len(sys.argv)==1 else ''
     need(mode in ('--sync','--check','--rollback'), 'Use --check, --sync or --rollback')
+    need(SOURCE and ROOT.is_absolute(),'Set DEPLOY_SOURCE and DEPLOY_ROOT')
     need(socket.gethostname().split('.')[0]==os.environ['DEPLOY_HOST'],'Wrong host')
     need(git('rev-parse','--show-toplevel')==str(ROOT) and git('remote','get-url','origin')==SOURCE,
          'Wrong repository')

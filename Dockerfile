@@ -35,16 +35,19 @@ RUN --mount=type=cache,target=/home/dev/.bun/install/cache,uid=1001,gid=1001 \
     npm_config_disturl=https://npmmirror.com/mirrors/node bun install --frozen-lockfile \
  && (cd node_modules/node-pty && npm_config_disturl=https://npmmirror.com/mirrors/node bun run install) \
  && test -f node_modules/node-pty/build/Release/pty.node
-COPY --chown=1001:1001 webui/ ./
 
 USER dev
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
 USER root
-RUN rm -rf /usr/lib/code-server /opt/code-server /usr/bin/code-server /usr/local/bin/code-server
+RUN rm -f /usr/bin/code-server /usr/local/bin/code-server && \
+    for dir in /usr/lib/code-server /opt/code-server; do \
+      if [ -d "$dir" ]; then find "$dir" ! -type d -delete || exit 1; fi; \
+    done
 COPY --chmod=755 scripts/start.sh /usr/local/bin/entrypoint.sh
 COPY proxy/codex-webui.supervisord.conf /etc/supervisor/conf.d/codex-webui.conf
 COPY proxy/paseo.supervisord.conf /etc/supervisor/conf.d/paseo.conf
 USER dev
+COPY --chown=1001:1001 webui/ ./
 CMD ["/usr/local/bin/entrypoint.sh"]

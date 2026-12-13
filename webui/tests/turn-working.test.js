@@ -13,7 +13,7 @@ test('thinking indicator spans turn startup and clears on completion or failure'
     window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, measureText: () => ({ width: 10 }) });
     window.ResizeObserver = class { observe() {} };
     window.CSS = { escape: s => s };
-    window.Notification = { permission: 'default' };
+    window.Notification = { permission: 'denied' };
     // Keep boot and background sync offline. Control only the turn/start response.
     let respond;
     window.fetch = (_, options) => new Promise(resolve => {
@@ -25,6 +25,17 @@ test('thinking indicator spans turn startup and clears on completion or failure'
       connected: true, transport: 'sse', config: { defaultCwd: '/tmp', home: '/tmp' },
       active: { id: 'test', cwd: '/tmp', canAcceptDirectInput: true, turns: [] },
     });
+    api.state.models = [{model:'astra',catalogLimits:{normal:272000,max:872000,percent:95}}];
+    api.renderModels();
+    window.document.querySelector('#modelSubmenuButton').click();
+    const limits = window.document.querySelector('.catalog-limits').textContent;
+    expect(limits).toContain('872,000');
+    expect(limits).toContain('258,400');
+    api.notify('thread/tokenUsage/updated',{threadId:'test',tokenUsage:{modelContextWindow:258400,last:{totalTokens:64600}}});
+    const tooltip = window.document.querySelector('#contextUsage').dataset.tooltip;
+    expect(tooltip).toContain('25%');
+    expect(tooltip).toContain('258,400');
+    expect(tooltip).not.toContain('872,000');
     const prompt = window.document.querySelector('#prompt');
     const submit = () => {
       prompt.value = 'hello';
@@ -51,6 +62,29 @@ test('thinking indicator spans turn startup and clears on completion or failure'
     respond(Response.json({ type: 'rpc/error', error: 'failed' }));
     await check([]);
     expect(prompt.value).toBe('hello');
+
+    api.notify('turn/started',{threadId:'test',turn});
+    api.handle({type:'bridge/status',status:'disconnected'});
+    await check([]);
+    expect(window.document.querySelector('#sendButton').dataset.turnId).toBe('');
+    let status='notLoaded';
+    window.fetch=async (_,options)=>{
+      const method=options?.body && JSON.parse(options.body).method;
+      if(method==='host/thread/live')return Response.json({type:'rpc/result',result:{
+        active:true,beforeRestart:true,turn:{...turn,items:[]}
+      }});
+      if(method==='thread/read')return Response.json({type:'rpc/result',result:{thread:{status:{type:status}}}});
+      return new Promise(()=>{});
+    };
+    api.handle({type:'bridge/status',status:'connected'});
+    await api.syncActiveThread();
+    await check([]);
+    expect(api.state.active.turns.at(-1).status).toBe('interrupted');
+    expect(window.document.querySelector('#toast').textContent).toContain('上一轮任务已中断');
+    expect(prompt.value).toBe('hello');
+    status='active';
+    await api.syncActiveThread();
+    await check(thinking);
   } finally {
     window.close();
   }

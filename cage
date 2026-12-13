@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+compose() { docker compose "$@"; }
+prepare() {
+  if [[ ! -e .env ]]; then
+    (set -C; printf 'WEBUI_PASSWORD=%s\nBROWSER_PASSWORD=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" >.env)
+    echo 'Passwords saved in .env'
+  fi
+  compose config -q
+}
+start() {
+  prepare
+  ./scripts/fetch-vendor.sh
+  compose up -d --build --wait --wait-timeout 210
+  compose port codex-workstation 8899
+}
+case "${1:-help}" in
+  init) prepare ;;
+  up|start) start ;;
+  stop) compose stop ;;
+  status) compose ps ;;
+  logs) compose logs --tail 100 ;;
+  codex|login)
+    cmd="$1"; shift
+    [[ "$cmd" != login ]] || set -- login "$@"
+    opts=()
+    if [[ ! -t 0 || ! -t 1 ]]; then opts+=(-T); fi
+    compose exec "${opts[@]}" -w /workspace codex-workstation codex "$@" ;;
+  doctor)
+    docker compose version
+    compose config -q
+    compose ps
+    compose exec -T codex-workstation sh -ec 'codex --version; test -w /workspace; curl -fsS http://127.0.0.1:8899/api/health | grep -q "\"codex\":true"; ! command -v code-server'
+    compose exec -T codex-browser curl -ksS --max-time 5 -o /dev/null https://127.0.0.1:3001/
+    echo 'WebUI, Codex and browser ready' ;;
+  update)
+    [[ -z "$(git status --porcelain)" ]] || { echo 'Commit or stash local changes first.' >&2; exit 1; }
+    git pull --ff-only
+    exec ./cage up ;;
+  *) echo './cage init | up | status | doctor | login | codex [args...] | logs | update | stop' ;;
+esac

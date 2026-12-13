@@ -144,3 +144,19 @@ describe("Desktop-style live session reader", () => {
     expect(state.turn).toMatchObject({ id: "turn-current", status: "inProgress" });
   });
 });
+
+test("only flags unfinished WebUI logs predating the current server", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rollout-restart-"));
+  try {
+    const store = new LiveSessionStore();
+    const restart = Date.parse("2026-08-11T06:27:00Z");
+    for (const originator of ["codex-webui", "codex_cli_rs"]) {
+      const path = join(dir, originator);
+      writeFileSync(path, line("session_meta", { originator }) +
+        line("event_msg", { type: "task_started", turn_id: "a" }));
+      expect(Boolean(store.read(path, restart).beforeRestart)).toBe(originator === "codex-webui");
+      appendFileSync(path, line("event_msg", { type: "task_started", turn_id: "b" }, "2026-08-11T06:28:00Z"));
+      expect(store.read(path, restart).beforeRestart).toBeUndefined();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -102,7 +102,7 @@ if(errors.length
   ||!contextUsage.initiallyHidden
   ||contextUsage.hidden
   ||contextUsage.ariaLabel!=='Context usage: 40%'
-  ||contextUsage.tooltip!=='Context window:\n40% used (60% left)\n80k / 200k tokens used'
+  ||contextUsage.tooltip!=='Context window:\n40% used (60% left)\n80k / 200k tokens used\n本会话可用窗口 200,000'
   ||Math.abs(parseFloat(contextUsage.dashOffset)-60)>.1
   ||!contextUsage.inComposerRight
   ||!contextUsage.beforeDictation

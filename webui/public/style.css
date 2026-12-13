@@ -823,3 +823,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .cage-project{display:flex;gap:8px;flex-wrap:wrap;align-items:center;overflow-wrap:anywhere;font-size:13px}
 .cage-project>div,.cage-project>strong,.cage-project>pre,.cage-project textarea{width:100%;white-space:pre-wrap}
 .cage-project select,.cage-project textarea{border:1px solid var(--app-border);border-radius:8px;padding:8px;background:var(--app-panel);color:inherit}
+
+.model-menu:has(.catalog-limits){width:min(315px,calc(100vw - 36px))}
+.model-list .model-option:has(.catalog-limits){flex:none;height:auto;text-align:left}
+.model-option small.catalog-limits{display:block;white-space:normal;line-height:1.45;margin-top:3px;color:var(--app-text-secondary);font-size:11px}

@@ -106,6 +106,7 @@ export function applyRolloutEvent(state, event) {
   if (!event || typeof event !== "object") return state;
   if (typeof event.timestamp === "string") state.lastEventAt = event.timestamp;
   const payload = event.payload || {};
+  if (event.type === "session_meta" && payload.originator) state.originator = payload.originator;
   if (event.type === "event_msg" && payload.type === "task_started") {
     state.active = true;
     state.itemIndex.clear();
@@ -210,7 +211,7 @@ export function parseRollout(text) {
 export class LiveSessionStore {
   #entries = new Map();
 
-  read(path) {
+  read(path, serverStartedAt = 0) {
     let entry = this.#entries.get(path);
     const fd = openSync(path, "r");
     try {
@@ -229,8 +230,12 @@ export class LiveSessionStore {
         }
       }
       this.#entries.set(path, entry);
+      // Other CLI clients may still be running when the WebUI restarts.
+      const stale = entry.state.active && entry.state.originator === "codex-webui"
+        && Date.parse(entry.state.lastEventAt) < serverStartedAt;
       return {
         active: entry.state.active,
+        ...(stale ? { beforeRestart: true } : {}),
         lastEventAt: entry.state.lastEventAt,
         turn: entry.state.active && entry.state.turn ? structuredClone(entry.state.turn) : null,
       };
