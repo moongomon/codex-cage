@@ -914,3 +914,14 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;pa
 #sharedHistoryNotice.over-limit{font-weight:600;color:light-dark(#a04410,#ffb582)}
 .attention-list:not(:empty){max-height:24vh;overflow:auto;border-bottom:1px solid var(--border);padding:4px 0}
 .attention-list .sidebar-row{display:block;width:100%;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}
+#goalSummary{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 0 6px;text-align:left}
+#goalSummary[hidden],#goalButton[hidden],#goalDialog [hidden]{display:none}
+#goalDialog{width:min(440px,92vw);max-width:92vw}
+#goalDialog form,#goalDialog label{display:grid;gap:10px;min-width:0;font-size:13px}
+#goalDialog form{gap:16px}
+#goalDialog header,#goalDialog footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#goalDialog header{justify-content:space-between}
+#goalDialog footer{justify-content:flex-end}
+#goalDialog textarea,#goalDialog input{width:100%;background:transparent;color:inherit;border:1px solid var(--app-border);padding:10px;border-radius:10px;font:inherit;resize:vertical}
+#goalDialog [role=status],#goalDialog small{color:var(--app-text-secondary);font-size:12px;overflow-wrap:anywhere}
+#goalDialog button[type=submit]{background:var(--app-text);color:var(--app-panel)}

@@ -15,6 +15,7 @@ const BROWSER_RPC_METHODS = new Set([
   "thread/unarchive",
   "thread/name/set",
   "thread/compact/start",
+  "thread/goal/get", "thread/goal/set", "thread/goal/clear",
   "skills/list",
   "skills/config/write",
   "plugin/installed",

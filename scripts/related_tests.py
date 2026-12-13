@@ -12,6 +12,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
     "accounts": "account-hub profile-security profile-service",
     "history": "shared-conversations turn-working",
@@ -29,6 +30,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "goals": "goals",
     "working": "working-indicator",
     "accounts": "enroll",
     "history": "history-drafts",
@@ -37,6 +39,7 @@ BROWSERS = {
     "files": "file-download",
 }
 EXTRA = {
+    "goals": "goals",
     "turn-clock": "working",
     "live-session-service": "working",
     "account-hub": "accounts",
@@ -79,6 +82,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "goals": ("goals.", "thread/goal/", "goalbutton"),
     "working": (
         "turnworkingindicator",
         "workingindicator",

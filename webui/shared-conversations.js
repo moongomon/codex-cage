@@ -7,7 +7,7 @@ import { rpcErrorPayload } from './public/bridge-errors.js';
 const historyLimit=180000;
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
-const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start',
+const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
   'thread/revert','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;

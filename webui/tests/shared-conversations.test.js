@@ -86,6 +86,11 @@ test('two tabs cannot race ownership or send into a retired thread',async()=>{
   const result=await Promise.all([send(service,b,t),send(service,b,t)]);
   expect(result.filter(r=>r.type==='rpc/result')).toHaveLength(1);
   expect((await service.dispatch(a,{method:'turn/start',params:{threadId:'one'}})).type).toBe('rpc/error');
+  for(const action of ['set','clear']){
+    const result=await service.dispatch(a,{method:'thread/goal/'+action,params:{threadId:'one',origin:'user'}});
+    expect(result.type).toBe('rpc/error');
+    expect(calls.some(x=>x.method==='thread/goal/'+action)).toBe(false);
+  }
   expect(calls.filter(x=>x.method==='turn/start')).toHaveLength(1);
 });
 

@@ -36,6 +36,7 @@
     </div>
     <div class="thread-heading"><span id="threadTitle">New task</span><span id="threadPath"></span></div>
     <div class="top-actions">
+      <button id="goalButton" class="cage-action" type="button" aria-haspopup="dialog" hidden>目标</button>
       <button class="icon-button" id="openPreview" title="浏览器" aria-label="浏览器"><span class="icon-slot" data-icon="globe"></span></button>
       <button class="icon-button" id="toggleBottomPanel" title="Toggle terminal panel" aria-controls="bottomPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="panelBottom"></span></button>
       <button class="icon-button" id="toggleSummaryPanel" title="Toggle summary" aria-controls="summaryPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="info"></span></button>
@@ -97,6 +98,7 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
         <span data-i18n-ui>Back to latest</span>
       </button>
+      <button type="button" class="cage-action" id="goalSummary" hidden></button>
       <div id="sharedHistoryNotice" role="status" hidden></div>
       <div id="pendingTurns" hidden></div>
       <form class="composer" id="composer">
@@ -253,6 +255,20 @@
     <div class="bottom-panel-utility" id="bottomPanelUtility" hidden><span class="icon-slot" id="bottomPanelIcon"></span><div><h2 id="bottomPanelUtilityTitle"></h2><p id="bottomPanelDescription"></p></div><button id="bottomPanelAction" type="button" hidden></button></div>
   </section>
 </div>
+<dialog id="goalDialog" class="cage-menu" aria-labelledby="goalTitle">
+  <form>
+    <header><strong id="goalTitle">会话目标</strong><button class="cage-action" type="button" data-close>关闭</button></header>
+    <div role="status"></div>
+    <label>目标与完成条件<textarea name="objective" rows="5" required placeholder="描述要完成的任务和验收条件"></textarea></label>
+    <label>Token 预算（可选）<input name="budget" type="number" min="1" step="1" placeholder="不限"></label>
+    <small>暂停或清除目标不会中断正在执行的回合。</small>
+    <footer>
+      <button class="cage-action" type="button" data-clear hidden>清除目标</button>
+      <button class="cage-action" type="button" data-toggle hidden>暂停目标</button>
+      <button class="cage-action" type="submit">保存目标</button>
+    </footer>
+  </form>
+</dialog>
 <dialog class="folder-dialog" id="folderDialog">
   <form method="dialog" class="folder-card">
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>

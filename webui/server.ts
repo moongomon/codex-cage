@@ -180,7 +180,7 @@ function sendRaw(message: any) {
 }
 
 async function request(method: string, params: any = {}) {
-  if (worker && ["thread/start","turn/start","turn/steer"].includes(method)) {
+  if (worker && ["thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
     const info = await request("account/read");
     if (!info.account && info.requiresOpenaiAuth !== false) {
       broadcast({type:"codex/notification",payload:{method:"host/loginRequired",params:{}}});
