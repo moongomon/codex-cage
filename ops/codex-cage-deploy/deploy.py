@@ -1,0 +1,355 @@
+#!/usr/bin/python3
+"""Host-owned updater for one Forgejo main branch. Do not run inside the workstation."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(os.environ['DEPLOY_ROOT'])
+STATE = Path('/var/lib/codex-cage-deploy')
+SOURCE = os.environ['DEPLOY_SOURCE']
+APP, BROWSER = 'codex-workstation', 'codex-browser'
+APP_TAG = 'local/codex-workstation:en'
+BROWSER_TAG = 'lscr.io/linuxserver/chromium:latest'
+STAGE_TAG = 'local/codex-cage:pending'
+BACKUP_TAG = 'local/codex-cage:previous'
+BROWSER_BACKUP = 'local/codex-cage-browser:previous'
+PENDING = STATE / 'pending.json'
+LAST = STATE / 'previous.json'
+BLOCKED = STATE / 'failed-commit'
+PAUSE = STATE / 'paused'
+REF = 'refs/remotes/origin/main'
+SHA = re.compile('[0-9a-f]{40}')
+PROBE = """
+set -eu
+export HOST=127.0.0.1 PORT=8899 HOME=/tmp/smoke CODEX_HOME=/tmp/smoke/.codex CODEX_WEBUI_CWD=/tmp
+mkdir -p "$CODEX_HOME"
+test -x /usr/local/bin/codex-code-mode-host
+test -x /usr/local/bin/codex-exec-server
+/opt/bun/bin/bun server.ts >/tmp/probe.log 2>&1 &
+for i in $(seq 1 40); do
+  if curl -fs --max-time 2 http://127.0.0.1:8899/api/health | grep -q '"codex":true' &&
+     curl -fs --max-time 2 -o /dev/null http://127.0.0.1:8899/; then exit 0; fi
+  sleep 1
+done
+exit 1
+"""
+
+
+def log(*args):
+    print(*args, flush=True)
+
+
+def need(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def run(*cmd, timeout=60, env=None, cwd=None, stream=False):
+    result = subprocess.run(cmd, env=env, cwd=cwd or ROOT, timeout=timeout, check=True,
+                            stdout=None if stream else subprocess.PIPE)
+    return (result.stdout or b'').decode().strip()
+
+
+def git(*args, **kw):
+    return run('git', *args, **kw)
+
+
+def write(path, data):
+    tmp = path.with_suffix('.tmp')
+    with tmp.open('w') as f:
+        f.write(json.dumps(data) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+
+
+def fetch():
+    env = dict(os.environ, LC_ALL='C', GIT_TERMINAL_PROMPT='0',
+               GIT_ASKPASS=str(Path(__file__).resolve().with_name('askpass')))
+    git('-c', 'credential.helper=', '-c', 'credential.username=' + os.environ['DEPLOY_USER'],
+        '-c', 'http.followRedirects=false', 'fetch', '--quiet', '--no-tags',
+        '--no-recurse-submodules', SOURCE, 'refs/heads/main:' + REF, env=env, timeout=180)
+    return git('rev-parse', REF)
+
+
+def compose(*args, path=ROOT, timeout=60):
+    return run('docker', 'compose', '--project-directory', ROOT, '--env-file', ROOT / '.env',
+               '--project-name', APP, '-f', path / 'docker-compose.yml', *args, timeout=timeout)
+
+
+def config(path):
+    # Resolve bind sources against the real deployment directory, even in staging.
+    doc = json.loads(compose('config', '--format', 'json', path=path))
+    services = doc['services']
+    need(set(services) == {APP, BROWSER}, 'Unexpected service set')
+    for name, tag in [(APP, APP_TAG), (BROWSER, BROWSER_TAG)]:
+        service = services[name]
+        need(service['container_name'] == name and service['image'] == tag, 'Unexpected service image/name')
+        for volume in service['volumes']:
+            need(volume['type'] == 'bind' and Path(volume['source']).exists(), 'Missing bind mount')
+    need(services[BROWSER]['network_mode'] == 'service:' + APP, 'Browser network changed')
+    return doc
+
+
+def image(name):
+    return run('docker', 'inspect', '-f', '{{.Image}}', name)
+
+
+def info(name):
+    return json.loads(run('docker', 'inspect', '-f',
+                          '[{{json .Id}},{{json .State.Status}},{{json .HostConfig.NetworkMode}},'
+                          '{{.RestartCount}},{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}]', name))
+
+
+def healthy(expected, browser):
+    a, b = info(APP), info(BROWSER)
+    if (a[1] != 'running' or a[4] != 'healthy' or b[1] != 'running'
+            or b[2] != 'container:' + a[0] or image(APP) != expected or image(BROWSER) != browser):
+        return False
+    status = run('docker', 'exec', APP, 'curl', '-fsS', '--max-time', '5',
+                 'http://127.0.0.1:8899/api/health', timeout=10)
+    if json.loads(status).get('codex') is not True:
+        return False
+    for url, accepted in [('http://127.0.0.1:8080/', {'200','302','301'}),
+                          ('https://127.0.0.1:3001/', {'200','401','302'})]:
+        if run('curl', '-ksS', '--noproxy', '*', '-o', '/dev/null', '--max-time', '5',
+               '-w', '%{http_code}', url, timeout=10) not in accepted:
+            return False
+    return (a[0], a[3], b[0], b[3])
+
+
+def wait_ready(app, browser):
+    end = time.monotonic() + 210
+    previous = None
+    while time.monotonic() < end:
+        try:
+            current = healthy(app, browser)
+            if current and current == previous:
+                return
+            previous = current
+        except (subprocess.SubprocessError, ValueError):
+            previous = None
+        time.sleep(10)
+    raise RuntimeError('Health checks timed out')
+
+
+def vendor(stage):
+    # Parse the three checksums as data. Never run a fetched shell script as root.
+    recipe = (stage / 'Dockerfile').read_text()
+    version = re.search(r'^ARG CODEX_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$', recipe, re.M)[1]
+    manifest = (stage / 'scripts/fetch-vendor.sh').read_text().replace('${VERSION}', version)
+    sums = dict(re.findall(r'\["([^"]+)"\]="([0-9a-f]{64})"', manifest))
+    (stage / 'vendor').mkdir(exist_ok=True)
+    for binary in ['codex', 'codex-code-mode-host', 'codex-exec-server']:
+        archive = binary + '-x86_64-unknown-linux-musl.tar.gz'
+        name = archive.replace('codex-', 'codex-' + version + '-', 1) if binary == 'codex' else archive
+        cached = ROOT / 'vendor' / name
+        target = stage / 'vendor' / name
+        if cached.is_file():
+            shutil.copyfile(cached, target)
+        else:
+            url = 'https://github.com/openai/codex/releases/download/rust-v' + version + '/' + archive
+            run('curl', '-fsSL', '--proto', '=https', '--max-time', '260', '-o', target, url, timeout=270)
+        with target.open('rb') as f:
+            need(hashlib.file_digest(f, 'sha256').hexdigest() == sums[name], 'Vendor mismatch: ' + name)
+        if not cached.exists():
+            with tempfile.NamedTemporaryFile(dir=cached.parent, delete=False) as tmp:
+                shutil.copyfile(target, tmp.name)
+            os.replace(tmp.name, cached)
+
+
+def probe(candidate):
+    log('Isolated WebUI/Codex startup test')
+    run('docker', 'run', '--rm', '--network=none', '--memory=1g', '--cpus=1',
+        '--pids-limit=256', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+        '--entrypoint', '/bin/sh', '-w', '/app', candidate, '-ec', PROBE, timeout=145)
+
+
+def unit_tests(candidate, stage):
+    # Docker bind mounts point to staged tests only. No production directory or account.
+    tests = stage / 'webui/tests'
+    need(tests.is_dir() and not tests.is_symlink() and tests.resolve() == tests, 'Unexpected test path')
+    log('Running isolated WebUI unit tests')
+    run('docker', 'run', '--rm', '--network=none', '--memory=1400m', '--cpus=1.5',
+        '--pids-limit=256', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+        '--entrypoint', '/bin/sh', '-w', '/app', '-v', str(tests) + ':/app/tests:ro',
+        candidate, '-ec', 'export HOME=/tmp/tests; mkdir -p "$HOME"; '
+        'timeout 180 /opt/bun/bin/bun run test:unit >/tmp/tests.log 2>&1 || '
+        '{ tail -20 /tmp/tests.log; exit 1; }; tail -5 /tmp/tests.log', timeout=300, stream=True)
+
+
+def build(target):
+    with tempfile.TemporaryDirectory(dir=STATE) as folder:
+        stage = Path(folder)
+        with tempfile.TemporaryFile() as blob:
+            subprocess.run(['git','archive',target], cwd=ROOT, stdout=blob, check=True, timeout=60)
+            blob.seek(0)
+            subprocess.run(['tar','-xf','-','-C',stage], stdin=blob, timeout=60, check=True)
+        before, after = config(ROOT), config(stage)
+        # Only this two-container topology can be recovered automatically.
+        for name in [APP, BROWSER]:
+            for field in ['volumes','privileged','devices','cap_add','security_opt','network_mode',
+                          'pid','ports','networks','build','entrypoint','command']:
+                need(before['services'][name].get(field) == after['services'][name].get(field),
+                     f'Host layout changed: {name}.{field}. Review on host before migration.')
+        vendor(stage)
+        log('Building', target)
+        run('docker','build','--pull=false','--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
+        candidate = run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG)
+        unit_tests(candidate,stage)
+        probe(candidate)
+        return candidate
+
+
+def clean():
+    need(not git('status','--porcelain','--untracked-files=all'), 'Local deployment files changed')
+    for item in ['.env','proxy/clash-meta.yaml']:
+        need((ROOT / item).is_file() and (ROOT / item).stat().st_size, 'Missing ' + item)
+    need((ROOT / 'vendor').is_dir(), 'No vendor cache')
+
+
+def recreate(app, browser):
+    run('docker','image','tag',app,APP_TAG)
+    need(run('docker','image','inspect','-f','{{.Id}}',BROWSER_TAG) == browser,
+         'Chromium image tag changed')
+    compose('up','-d','--no-build','--pull','never','--force-recreate',APP,BROWSER,timeout=240)
+    wait_ready(app,browser)
+
+
+def move_main(start, end):
+    need(git('rev-parse','HEAD') == end, 'Unexpected deployment HEAD')
+    if git('rev-parse','refs/heads/main') != end:
+        git('update-ref','refs/heads/main',end,start)
+    git('switch','--quiet','main')
+
+
+def recover(record):
+    old, new = record['old'], record['new']
+    log('Recovering last running release',old)
+    clean()
+    need(git('rev-parse','HEAD') in [old,new], 'Unexpected local commit')
+    if git('rev-parse','HEAD') != old:
+        git('switch','--quiet','--detach',old)
+    move_main(new,old)
+    app, browser = record['app'],record['browser']
+    run('docker','image','tag',browser,BROWSER_TAG)
+    recreate(app,browser)
+    BLOCKED.write_text(new)
+    PENDING.unlink(missing_ok=True)
+    log('Restored',old,'and blocked deployment of',new)
+
+
+def runtime(path):
+    if path in ['Dockerfile','.dockerignore','docker-compose.yml']:
+        return True
+    if path.startswith('proxy/'):
+        return path.endswith('.conf')
+    if path.startswith('webui/'):
+        return not path.startswith(('webui/docs/','webui/tests/','webui/.github/')) and not path.endswith('.md')
+    return False
+
+
+def sync(mode):
+    if PENDING.exists():
+        if mode == '--check':
+            raise RuntimeError('Unfinished deployment, recovery needed')
+        recover(json.loads(PENDING.read_text()))
+        return
+    clean()
+    need(git('branch','--show-current') == 'main', 'Expected main')
+    old = git('rev-parse','HEAD')
+    if mode == '--rollback':
+        record = json.loads(LAST.read_text())
+        need(old == record['new'], 'Previous release no longer matches HEAD')
+        write(PENDING,record)
+        recover(record)
+        return
+    if PAUSE.exists() and mode == '--sync':
+        log('Deployment paused')
+        return
+    target = fetch()
+    need(SHA.fullmatch(target), 'Bad deployment ref')
+    log('main:',target,'host:',old)
+    if mode == '--sync' and target == old:
+        return
+    git('merge-base','--is-ancestor',old,target)
+    need(not git('ls-tree','-r','--name-only',target,'--','.env','proxy/clash-meta.yaml','vendor/'),
+         'Refusing to replace private local files')
+    app, browser = image(APP),image(BROWSER)
+    need(healthy(app,browser), 'Existing services not healthy; refusing to replace')
+    need(run('docker','image','inspect','-f','{{.Id}}',BROWSER_TAG) == browser,
+         'Browser tag differs from running image')
+    if mode == '--check':
+        build(target)
+        log('Preflight passed; no checkout or restart')
+        return
+    if BLOCKED.exists() and BLOCKED.read_text().strip() == target:
+        log('Previously failed release remains blocked',target)
+        return
+    paths = git('diff','--name-only','--no-renames','-z',old,target).strip('\0').split('\0')
+    if not any(map(runtime,paths)):
+        git('merge','--ff-only','--no-edit',target)
+        if LAST.exists():
+            prev = json.loads(LAST.read_text())
+            if prev['new'] == old:
+                write(LAST,dict(prev,new=target))
+        log('Files updated; no runtime changes, no restart')
+        return
+    # Avoid rebuilding a consistently failing commit every two minutes.
+    failed_build = STATE / 'preflight-failure'
+    if (failed_build.exists() and failed_build.read_text() == target and
+            time.time() - failed_build.stat().st_mtime < 1800):
+        log('Preflight failed earlier, retry in 30 minutes or on next commit')
+        return
+    try:
+        candidate = build(target)
+    except Exception:
+        failed_build.write_text(target)
+        raise
+    failed_build.unlink(missing_ok=True)
+    clean()
+    need(git('rev-parse','HEAD') == old and git('branch','--show-current') == 'main','Checkout changed')
+    need(healthy(app,browser), 'Live stack changed while building')
+    if PAUSE.exists() or fetch() != target:
+        log('Paused or superseded; skipping switch')
+        return
+    run('docker','image','tag',app,BACKUP_TAG)
+    run('docker','image','tag',browser,BROWSER_BACKUP)
+    record = dict(old=old,new=target,app=app,browser=browser)
+    write(PENDING,record)
+    try:
+        log('Switching both services to',target)
+        git('switch','--quiet','--detach',target)
+        recreate(candidate,browser)
+        move_main(old,target)
+        write(LAST,record)
+        PENDING.unlink()
+    except Exception:
+        recover(record)
+        raise
+    log('Deployment healthy:',target)
+
+
+def main():
+    os.umask(0o077)
+    mode = sys.argv[1] if len(sys.argv) == 2 else '--sync' if len(sys.argv)==1 else ''
+    need(mode in ('--sync','--check','--rollback'), 'Use --check, --sync or --rollback')
+    need(socket.gethostname().split('.')[0]==os.environ['DEPLOY_HOST'],'Wrong host')
+    need(git('rev-parse','--show-toplevel')==str(ROOT) and git('remote','get-url','origin')==SOURCE,
+         'Wrong repository')
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sync(mode)
+
+
+if __name__ == '__main__':
+    main()
