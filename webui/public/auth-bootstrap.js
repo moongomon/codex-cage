@@ -7,7 +7,28 @@ globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
 const t=message=>i18n.t(message);
 
-async function loadApp(){
+async function loadApp(multiAccount){
+  if(multiAccount){
+    const response=await fetch('/api/profiles',{cache:'no-store'});
+    if(!response.ok)throw Error('账号列表加载失败');
+    const profiles=await response.json();
+    const url=new URL(location.href);
+    const requested=url.searchParams.get('account')||sessionStorage.getItem('cage:tab');
+    const current=profiles.find(row=>row.id===requested)
+      ||profiles.find(row=>row.id===localStorage.getItem('cage:last'))
+      ||profiles[0];
+    if(!current)throw Error('没有可用的工作站');
+    if(requested&&current.id!==requested){
+      // Never silently attach a requested thread or draft to a different account.
+      location.replace('/?account='+profiles[0].id);
+      return;
+    }
+    sessionStorage.setItem('cage:tab',current.id);
+    localStorage.setItem('cage:last',current.id);
+    url.searchParams.set('account',current.id);
+    history.replaceState(history.state,'',url);
+    globalThis.__cageAccounts={profiles,current};
+  }
   for(const href of ['/vendor/katex/katex.min.css','/vendor/xterm/xterm.css']){
     if(document.querySelector(`link[href="${href}"]`))continue;
     const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
@@ -22,7 +43,7 @@ async function start(){
     if(!response.ok)throw new Error(`Authentication status failed (${response.status})`);
     status=await response.json();
   }catch(reason){console.error('[codex-webui] authentication status failed',reason);return}
-  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp();return}
+  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount);return}
   const gate=$('#passwordGate'),app=$('#app'),input=$('#passwordInput'),confirmInput=$('#passwordConfirmInput'),form=$('#passwordLoginForm'),button=$('#passwordLoginButton'),error=$('#passwordError'),title=$('#passwordTitle');
   let mode=status.setupRequired?'setup':'login';
   $('#passwordCodexMark').innerHTML=codexInterfaceMark('password-codex-mark');
@@ -52,7 +73,7 @@ async function start(){
         throw new Error(data.error||t(mode==='setup'?'Unable to set the password':'Unable to log in'));
       }
       gate.hidden=true;app.removeAttribute('aria-hidden');app.inert=false;input.value='';confirmInput.value='';
-      await loadApp();
+      await loadApp(status.multiAccount);
     }catch(reason){error.textContent=reason instanceof Error?reason.message:String(reason);error.hidden=false;input.select()}
     finally{button.disabled=false;button.textContent=t(mode==='setup'?'Set password':'Log in')}
   };

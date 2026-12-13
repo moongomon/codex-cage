@@ -848,3 +848,23 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 @media(min-width:721px) and (max-width:1200px){
   body.side-panel-open .side-panel,body.summary-panel-open .summary-panel{width:var(--overlay-width,560px)}
 }
+
+#switchAccount:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 9px;color:var(--app-text-secondary);font-size:12px;border-radius:8px}
+#switchAccount:hover{background:var(--app-hover)}
+#activeAccount,.account-switcher details button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;padding:18px;font-size:13px}
+.account-switcher header,.account-switcher footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.account-switcher footer{justify-content:flex-start}
+.account-switcher header strong{font-size:16px}
+.account-switcher section{padding:12px;border:1px solid var(--app-border-default);border-radius:12px;overflow-wrap:anywhere}
+.account-switcher .current{background:var(--app-fog)}
+.account-switcher p,.account-switcher small{color:var(--app-text-secondary);line-height:1.6;margin:4px 0 8px;display:block}
+.account-switcher summary{margin:9px 0 3px;cursor:pointer}
+.account-switcher small,.account-switcher code{white-space:pre-wrap}
+.account-switcher details button{width:100%;display:block;border:0}
+.account-switcher button:hover{background:var(--app-hover)}
+.account-switcher textarea,.account-switcher input{font:inherit;color:inherit;background:var(--app-fog);border:1px solid var(--app-border-default);width:100%;padding:10px;border-radius:8px}
+.account-switcher textarea{min-height:36vh;resize:vertical;line-height:1.5}
+
+.account-switcher input[type=checkbox]{width:auto;vertical-align:middle}
+.account-switcher details a{color:var(--app-text-secondary);text-decoration:underline}

@@ -1,3 +1,4 @@
+import {accountPath} from './account-routing.js';
 import { marked } from "marked";
 import katex from "katex";
 import createDOMPurify from "dompurify";
@@ -77,13 +78,13 @@ export function isImageReference(value = "") {
 export function localImageUrl(path, cwd = "") {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return `/api/images/local?${query}`;
+  return accountPath(`/api/images/local?${query}`);
 }
 
 export function localDownloadUrl(path, cwd = "") {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return `/api/files/download?${query}`;
+  return accountPath(`/api/files/download?${query}`);
 }
 
 function imageSource(source, cwd = "", explicit = false) {

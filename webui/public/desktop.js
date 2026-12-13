@@ -1,3 +1,4 @@
+import {preferenceKey} from './account-routing.js';
 function button(label, click){
   const el=document.createElement('button');
   el.className='cage-action'; el.type='button'; el.textContent=label;
@@ -47,7 +48,7 @@ export function userQuestions(questions,submit){
 }
 
 export function threadActions({rpc,state,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
-  const pins=new Set(JSON.parse(localStorage.getItem('cage-pins')||'[]'));
+  const pins=new Set(JSON.parse(localStorage.getItem(preferenceKey('cage-pins'))||'[]'));
   const dialog=document.createElement('dialog');dialog.className='cage-menu';
   document.body.append(dialog);
   const close=()=>dialog.close();
@@ -77,7 +78,7 @@ export function threadActions({rpc,state,renderThreads,renderHeader,refreshThrea
       }),
       button(pins.has(threadId)?'取消置顶':'在项目内置顶',()=>{
         if(pins.has(threadId))pins.delete(threadId);else pins.add(threadId);
-        localStorage.setItem('cage-pins',JSON.stringify([...pins]));renderThreads();close();
+        localStorage.setItem(preferenceKey('cage-pins'),JSON.stringify([...pins]));renderThreads();close();
       }),
       button('从这里新开对话',async()=>{
         const result=await rpc('thread/fork',{threadId});
