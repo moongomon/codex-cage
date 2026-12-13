@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import deploy as d
+from test_continuation import Session
 
 
 class Deployment(unittest.TestCase):
@@ -22,6 +23,7 @@ class Deployment(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=str(base)))
         self.enterContext(patch.multiple(d,ROOT=root,STATE=state,LAST=state/'last',
             PAUSE=state/'pause',BLOCKED=state/'blocked',PENDING=state/'pending'))
+        self.session = self.enterContext(patch.object(d,"webui",return_value={"jobs":[],"data":[]}))
         self.real_run = d.run
         self.enterContext(patch.object(d,'run',side_effect=self.command))
         self.enterContext(patch.object(d,'healthy',return_value=True))
@@ -102,6 +104,37 @@ class Deployment(unittest.TestCase):
         self.assertEqual((d.ROOT/'.env').read_text(),'fixture')
         self.assertEqual((d.ROOT/'proxy/clash-meta.yaml').read_text(),'fixture')
         self.assertEqual(d.git('rev-parse','HEAD'),self.old)
+
+    def test_deploy_continues_only_after_healthy_switch(self):
+        session=Session()
+        self.session.side_effect=lambda app,method,**kwargs:session.rpc(method,**kwargs)
+        def switch(image,browser):
+            self.assertEqual(len(session.interrupts),1)
+            self.assertFalse(session.starts)
+        self.switch.side_effect=switch
+        d.sync('--sync')
+        d.sync('--sync')
+        self.assertEqual(len(session.starts),1)
+        self.assertNotIn('tickets',json.loads(d.LAST.read_text()))
+
+    def test_failed_release_continues_on_recovered_image(self):
+        session=Session()
+        self.session.side_effect=lambda app,method,**kwargs:session.rpc(method,**kwargs)
+        self.switch.side_effect=[RuntimeError('bad image'),None]
+        with self.assertRaisesRegex(RuntimeError,'bad image'):
+            d.sync('--sync')
+        self.assertEqual(len(session.starts),1)
+        self.assertEqual(d.git('rev-parse','main'),self.old)
+
+    def test_queue_defers_cutover_without_moving_main(self):
+        session=Session()
+        session.queued=[{}]
+        self.session.side_effect=lambda app,method,**kwargs:session.rpc(method,**kwargs)
+        d.sync('--sync')
+        self.switch.assert_not_called()
+        self.assertFalse(d.PENDING.exists())
+        self.assertFalse(session.interrupts)
+        self.assertEqual(d.git('rev-parse','main'),self.old)
 
     def test_dirty_checkout(self):
         (d.ROOT/'README.md').write_text('local')

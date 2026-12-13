@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Host-owned updater for one Forgejo main branch. Do not run inside the workstation."""
+from continuation import Handoff, webui
 import fcntl
 import hashlib
 import json
@@ -234,6 +235,10 @@ def move_main(start, end):
     git('switch','--quiet','main')
 
 
+def handoff():
+    return Handoff(STATE, lambda method, **params: webui(APP,method,**params),write,log)
+
+
 def recover(record):
     old, new = record['old'], record['new']
     log('Recovering last running release',old)
@@ -247,6 +252,7 @@ def recover(record):
     recreate(app,browser)
     BLOCKED.write_text(new)
     PENDING.unlink(missing_ok=True)
+    handoff().finish()
     log('Restored',old,'and blocked deployment of',new)
 
 
@@ -278,6 +284,10 @@ def sync(mode):
     if PAUSE.exists() and mode == '--sync':
         log('Deployment paused')
         return
+    if mode == '--sync' and handoff().path.exists():
+        handoff().finish()
+        if handoff().path.exists():
+            return
     target = fetch()
     need(SHA.fullmatch(target), 'Bad deployment ref')
     log('main:',target,'host:',old)
@@ -326,6 +336,9 @@ def sync(mode):
         return
     run('docker','image','tag',app,BACKUP_TAG)
     run('docker','image','tag',browser,BROWSER_BACKUP)
+    if not handoff().prepare():
+        handoff().finish()
+        return
     record = dict(old=old,new=target,app=app,browser=browser)
     write(PENDING,record)
     try:
@@ -339,6 +352,7 @@ def sync(mode):
         recover(record)
         raise
     log('Deployment healthy:',target)
+    handoff().finish()
 
 
 def main():
