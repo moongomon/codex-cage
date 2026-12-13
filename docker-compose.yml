@@ -34,6 +34,8 @@ services:
       PUID: "${BROWSER_UID:-1000}"
       PGID: "${BROWSER_GID:-1000}"
       TZ: ${TZ:-UTC}
+      # Only these WebUI origins may embed the Selkies desktop.
+      SELKIES_FRAME_ANCESTORS: "'self',${WEBUI_ORIGINS:-http://localhost:${WEBUI_PORT:-8899},http://127.0.0.1:${WEBUI_PORT:-8899}}"
       CUSTOM_USER: ${BROWSER_USER:-codex}
       PASSWORD: ${BROWSER_PASSWORD:?Set BROWSER_PASSWORD in .env}
     volumes:
