@@ -23,3 +23,10 @@ export function sessionDraft(storage, id) {
   } catch {}
   return null;
 }
+
+export function browserAddress(url, port, hostname=location.hostname) {
+  if (Number.isInteger(port) && /^(?:localhost|[0-9.]+|\[[0-9a-f:]+\])$/i.test(hostname)) {
+    return 'https://'+hostname+':'+port+'/';
+  }
+  return url;
+}

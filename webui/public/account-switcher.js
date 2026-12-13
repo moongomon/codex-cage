@@ -1,4 +1,4 @@
-import { accounts, accountPath, sessionDraft, preferenceKey } from './account-routing.js';
+import { accounts, accountPath, sessionDraft, preferenceKey, browserAddress } from './account-routing.js';
 
 const node = (tag, text, cls) => {
   const el = document.createElement(tag);
@@ -81,6 +81,7 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
     location.assign(address.href);
   };
   function page(title) {
+    stopPoll();
     const header=node('header');
     header.append(node('strong',title),button('关闭',()=>dialog.close()));
     dialog.replaceChildren(header);
@@ -213,6 +214,136 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
   }
   void checkPolicies();
   setInterval(checkPolicies,86400000);
+  let poll, generation=0;
+  const stopPoll=()=>{ clearTimeout(poll); generation++; };
+  dialog.addEventListener('close',stopPoll);
+  async function provision(body){
+    const response=await fetch('/api/provision',{
+      cache:'no-store',signal:AbortSignal.timeout(9000),
+      ...(body?{method:'POST',headers:{'Content-Type':'application/json','X-Cage-Action':'enroll'},body:JSON.stringify(body)}:{})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'无法读取添加进度。');
+    return data;
+  }
+  async function updateProfiles(){
+    const response=await fetch('/api/profiles',{cache:'no-store'});
+    if(!response.ok)throw Error('无法刷新账号列表。');
+    const next=await response.json();
+    if(!Array.isArray(next))throw Error('账号列表不可用。');
+    const fresh=next.find(p=>p.id===current.id);
+    if(fresh)Object.assign(current,fresh);
+    profiles.splice(0,profiles.length,...next.map(p=>p.id===current.id?current:p));
+  }
+  function addForm({nextPort,limits}){
+    page('添加账号');
+    const form=node('form',null,'enroll-form');
+    const field=(title,opts)=>{
+      const label=node('label',title);
+      const el=Object.assign(node('input'),opts);
+      label.append(el);form.append(label);
+      return el;
+    };
+    const name=field('账号名称',{required:true,maxLength:60,placeholder:'例如：个人账号',name:'name'});
+    const id=field('账号标识（可选）',{pattern:'[a-z][a-z0-9\\-]{0,30}',maxLength:31,
+      placeholder:'留空自动生成，或填写小写英文标识',name:'id'});
+    const port=field('浏览器端口（可选）',{type:'number',name:'port',min:limits[0],max:limits[1],
+      placeholder:nextPort?'自动分配 · 预计 '+nextPort:'暂无空闲端口'});
+    const sharing=node('label','', 'enroll-check');
+    const shared=Object.assign(node('input'),{type:'checkbox',name:'shared',checked:true});
+    sharing.append(shared,'共享项目和会话列表');
+    const hint=node('small','登录环境独立。跨账号第一次发送消息前会再次确认。');
+    shared.onchange=()=>{hint.textContent=shared.checked?'登录环境独立。跨账号第一次发送消息前会再次确认。':'使用独立项目目录和会话列表。';};
+    const error=node('p');error.setAttribute('role','alert');
+    const add=button('创建并获取授权链接',null);add.type='submit';add.disabled=!nextPort;
+    const footer=node('footer');footer.append(button('返回',show),add);
+    form.append(node('small','留空从已分配的端口递增，自动跳过占用。范围 '+limits.join('–')+'。'),sharing,hint,error,footer);
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(add.disabled)return;
+      add.disabled=true;error.textContent='';const version=generation;
+      try{
+        const result=await provision({action:'start',id:id.value.trim(),name:name.value.trim(),
+          port:port.value?Number(port.value):null,shared:shared.checked});
+        if(version===generation)track(result.job);
+      }catch(e){error.textContent=e.message;add.disabled=false;}
+    };
+    dialog.append(form);name.focus();
+  }
+  function track(initial){
+    page('添加账号');
+    const version=generation;
+    let job=initial;
+    const card=node('section'),content=node('div'),status=node('p');
+    status.setAttribute('role','status');
+    card.append(node('strong',job.name),node('small',job.id+' · '+job.port+' · '+(job.shared?'共享项目':'独立项目')),status,content);
+    dialog.append(card);
+    let last='',requesting=false;
+    async function refresh(action){
+      if(requesting||version!==generation)return;
+      clearTimeout(poll);
+      requesting=true;
+      try{
+        const result=await provision(action?{action,jobId:initial.jobId}:undefined);
+        if(version!==generation)return;
+        if(result.job?.jobId!==initial.jobId){show();return;}
+        job=result.job;
+        if(job.phase==='done'){
+          await updateProfiles();
+          if(version!==generation)return;
+          if(!profiles.some(p=>p.id===job.id))throw Error('正在同步账号…');
+          show();toast(job.name+' 已添加，当前任务不受影响。');return;
+        }
+        if(job.phase==='cancelled'){addForm(result);return;}
+        draw();
+      }catch(e){
+        if(version===generation)status.textContent=e.message;
+      }finally{
+        requesting=false;
+        if(version===generation)poll=setTimeout(()=>refresh(),3000);
+      }
+    }
+    function draw(){
+      status.textContent=job.error||({creating:'正在准备工作站和浏览器…',waiting:'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。',publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'})[job.phase]||'正在确认…';
+      if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
+      last=job.phase;content.dataset.ready=String(Boolean(job.url));
+      content.replaceChildren();
+      if(job.phase==='waiting'&&job.url){
+        const input=Object.assign(node('input'),{value:job.url,readOnly:true});
+        input.setAttribute('aria-label','授权链接');
+        const actions=node('footer');
+        const copy=button('复制授权链接',async()=>{
+          input.select();
+          try{await navigator.clipboard.writeText(input.value);copy.textContent='已复制';}
+          catch{status.textContent='链接已选中，请手动复制。';}
+        });
+        const link=node('a','打开新账号浏览器','cage-action');
+        link.href=browserAddress(job.browser,job.port);link.target='_blank';link.rel='noopener noreferrer';
+        actions.append(copy,link);
+        content.append(input,actions,node('small','仅在自己的浏览器中使用此链接，请勿分享。'));
+      }
+      const footer=node('footer');
+      if(['waiting','failed'].includes(job.phase))footer.append(button(job.phase==='waiting'?'重新获取链接':'重试',()=>refresh('retry')));
+      if(['waiting','creating','failed'].includes(job.phase))footer.append(button('取消添加',()=>refresh('cancel')));
+      content.append(footer);
+    }
+    draw();
+    poll=setTimeout(()=>refresh(),1500);
+  }
+  async function enroll(){
+    page('添加账号');
+    const version=generation;
+    const status=node('p','正在检查可用端口…');
+    dialog.append(status);
+    try{
+      const data=await provision();
+      if(version!==generation)return;
+      if(data.job&&!['done','cancelled'].includes(data.job.phase))track(data.job);
+      else addForm(data);
+    }catch(e){
+      if(version===generation){status.textContent=e.message;dialog.append(button('重试',enroll),button('返回',show));}
+    }
+  }
   function show(){
     page('账号工作站');
     dialog.append(node('p','切换后原任务继续运行。终端连接会关闭，未发送的内容不会自动转移。'));
@@ -223,10 +354,17 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
       dialog.append(card);
       void populate(profile,card);
     }
-    const more=node('details');
-    more.append(node('summary','添加账号'),node('p','在宿主机仓库中为新账号分配工作站。默认共享项目和会话，独立使用请加 --isolated。请选择空闲的浏览器端口。'),
-      node('code','./cage accounts add work 工作 --port 3002\n./cage accounts apply'));
-    dialog.append(more);
+    const add=button('＋ 添加账号',enroll);
+    add.classList.add('enroll-add');
+    dialog.append(add);
+    const version=generation;
+    void provision().then(async({job})=>{
+      if(version!==generation||!job)return;
+      if(job.phase==='done'&&!profiles.some(p=>p.id===job.id)){
+        await updateProfiles();
+        if(version===generation&&profiles.some(p=>p.id===job.id))show();
+      }else if(!['done','cancelled'].includes(job.phase))add.textContent='继续添加 · '+job.name;
+    }).catch(()=>{});
     const policies=node('details'),option=node('label'),checkbox=node('input');
     checkbox.type='checkbox';
     checkbox.checked=localStorage.getItem(policyKey)==='yes';

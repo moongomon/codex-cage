@@ -1,0 +1,78 @@
+import { strict as assert } from 'node:assert';
+import { chromium } from 'playwright';
+import { launchOptions } from './browser-runtime.mjs';
+import { readFile } from 'node:fs/promises';
+
+const browser=await chromium.launch(launchOptions());
+try{
+  const page=await browser.newPage({viewport:{width:1360,height:800}});
+  page.setDefaultTimeout(9000);
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  const profiles=[{id:'default',name:'默认账号',shared:true}];
+  let job=null,create;
+  const base='http://localhost:8899';
+  await page.route('**/*',async route=>{
+    const req=route.request();
+    const path=new URL(req.url()).pathname;
+    const json=data=>route.fulfill({json:data});
+    if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
+    if(path==='/api/profiles')return json(profiles);
+    if(path==='/api/provision'){
+      if(req.method()==='POST'){
+        const body=req.postDataJSON();
+        assert.equal(req.headers()['x-cage-action'],'enroll');
+        if(body.action==='start'){
+          create=body;
+          job={...body,jobId:'fixture-id',id:body.id||'example',port:body.port||3002,phase:'creating'};
+        }else if(body.action==='cancel')job.phase='cancelled';
+      }
+      return json({limits:[3002,3020],nextPort:3002,job});
+    }
+    if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
+    if(path.endsWith('/api/account'))return json({type:'unknown'});
+    if(path.endsWith('/api/rpc'))return json({type:'rpc/result',result:{data:[]}});
+    if(path.startsWith('/_profiles/'))return json({});
+    if(!/^\/[a-z.0-9-]*$/.test(path))return route.fulfill({status:404});
+    const file=path==='/'?'index.html':path.slice(1);
+    const body=await readFile(new URL('../public/'+file,import.meta.url)).catch(()=>null);
+    return route.fulfill({body:body||'',contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.goto(base);
+  await page.click('#switchAccount');
+  await page.click('.enroll-add');
+  const form=page.locator('.enroll-form');
+  await form.locator('[name=name]').fill('工作');
+  assert.match(await form.locator('[name=port]').getAttribute('placeholder'),/3002/);
+  await form.locator('[type=submit]').click();
+  await page.getByText('正在准备工作站和浏览器…').waitFor();
+  assert.equal(create.port,null);
+  assert.equal(create.shared,true);
+  job.phase='waiting';job.url='https://example.org/authorize';job.browser='https://localhost:3002/';
+  await page.locator('.account-switcher header button').click();
+  await page.click('#switchAccount');
+  await page.click('.enroll-add');
+  const link=page.getByLabel('授权链接',{exact:true});
+  assert.equal(await link.inputValue(),job.url);
+  assert.equal(await page.locator('.account-switcher a.cage-action').getAttribute('href'),job.browser);
+  assert.equal(profiles.length,1);
+  profiles.push({id:job.id,name:job.name,shared:true});
+  job.phase='done';
+  await page.locator('.account-switcher section').nth(1).filter({hasText:'工作'}).waitFor();
+  assert.equal(await page.locator('.account-switcher section').count(),2);
+  assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
+  await page.click('.enroll-add');
+  await form.locator('[name=name]').fill('测试');
+  await form.locator('[name=id]').fill('test-two');
+  await form.locator('[name=port]').fill('3010');
+  await form.locator('[name=shared]').uncheck();
+  await form.locator('[type=submit]').click();
+  await page.getByRole('button',{name:'取消添加'}).click();
+  await form.waitFor();
+  assert.equal(create.id,'test-two');
+  assert.equal(create.port,3010);
+  assert.equal(create.shared,false);
+  assert.equal(profiles.length,2);
+  assert.deepEqual(errors,[]);
+  console.log('PASS auto and manual ports, pending flow, auth completion, cancel');
+}finally{await browser.close();}

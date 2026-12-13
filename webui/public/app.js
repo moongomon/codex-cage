@@ -1,4 +1,4 @@
-import {accounts,accountPath,preferenceKey} from './account-routing.js';
+import {accounts,accountPath,preferenceKey,browserAddress} from './account-routing.js';
 import {installAccountSwitcher} from './account-switcher.js';
 import {installPanelResize} from './panel-resize.js';
 import {threadActions,userQuestions,renderIntegration,renderProject,renderSchedules} from './desktop.js';
@@ -723,7 +723,7 @@ const markedImages = new Map();
 const clearAnnotations = installAnnotations({
   open:openBrowserPanel, toast, navigate:navigateBrowser,
   remoteUrl(){
-    const url=state.config?.browserUrl;
+    const url=browserAddress(state.config?.browserUrl,accounts?.current.browserPort);
     if(!url)return null;
     let target;try{target=new URL(url.replace('https://{host}:','https://'+location.hostname+':'),location.href)}catch{return null}
     return normalizeBrowserUrl(target.href).url;

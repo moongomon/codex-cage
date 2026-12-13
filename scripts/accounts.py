@@ -102,6 +102,10 @@ def build(base, entries):
                        'CODEX_WEBUI_PASSWORD':app['environment']['CODEX_WEBUI_PASSWORD']},
         'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
     }
+    if (ROOT/'.cage-controller/socket').is_dir():
+        services[HUB]['volumes'].append(dict(type='bind',source=str(ROOT/'.cage-controller/socket'),
+                                             target='/run/cage-controller',read_only=True))
+        services[HUB]['environment']['CAGE_ACCOUNT_SOCKET']='/run/cage-controller/control.sock'
     return dict(name=base['name'], services=services, networks=networks, volumes=volumes)
 
 
@@ -130,6 +134,7 @@ def main():
     sub = parser.add_subparsers(dest='cmd',required=True)
     for cmd in ('init','list','up','apply','deploy','resume','stop','status','check','doctor','logs'):
         sub.add_parser(cmd)
+    sub.add_parser('serve').add_argument('--managed',action='store_true',help=argparse.SUPPRESS)
     for cmd in ('add','login','codex','rename','disable','enable','share'):
         p = sub.add_parser(cmd)
         p.add_argument('id')
@@ -166,6 +171,12 @@ def main():
     if any(ROOT.glob('docker-compose.override.*')):
         raise ValueError('Custom Compose overrides require a separate account deployment.')
     base = json.loads(subprocess.check_output(['docker','compose','-f','docker-compose.yml','config','--format','json']))
+    if opt.cmd=='serve':
+        import account_broker
+        account_broker.run_local(sys.modules[__name__],base,opt.managed)
+        return
+    if opt.cmd in ('up','apply','deploy'):
+        (ROOT/'.cage-controller/socket').mkdir(parents=True,exist_ok=True)
     enabled = lambda: [r for r in entries if not r.get('disabled')]
     row = next((r for r in entries if r['id'] == getattr(opt,'id',None)),None)
     if opt.cmd == 'add':
@@ -225,6 +236,8 @@ def main():
         else:
             start()
         if opt.cmd!='resume':
+            from account_broker import start_local
+            start_local(ROOT)
             compose(config,'port',HUB,'8899')
     elif opt.cmd == 'doctor':
         compose(config,'exec','-T',HUB,'curl','-fsS','-o','/dev/null','http://127.0.0.1:8899/api/auth/status')

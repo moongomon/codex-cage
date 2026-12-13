@@ -1,3 +1,4 @@
+import {createRegistry} from "./provision.js";
 import {Conversations} from "./shared-conversations.js";
 import {workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
@@ -45,6 +46,8 @@ import {
 } from "./profile-service.js";
 
 const hub = process.env.CAGE_PROFILES ? readProfiles(process.env.CAGE_PROFILES) : null;
+const brokerSocket = process.env.CAGE_ACCOUNT_SOCKET || join(process.env.HOME || process.cwd(), ".cage-account.sock");
+const registry = hub ? createRegistry(hub,brokerSocket) : null;
 const conversations = hub ? new Conversations(hub,workerRpc,
   process.env.CAGE_CONVERSATIONS_DB || join(process.env.HOME || process.cwd(),'.cage-conversations.sqlite')) : null;
 const worker = process.env.CAGE_ACCOUNT_WORKER === "true";
@@ -538,7 +541,12 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (hub) {
+    if (url.pathname === "/api/provision") {
+      await registry!.handle(req,res,readJsonBody);
+      return;
+    }
     if (url.pathname === "/api/profiles" && req.method === "GET") {
+      if(existsSync(brokerSocket)) await registry!.refresh().catch(()=>{});
       res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
       res.end(JSON.stringify(publicProfiles(hub)));
       return;
@@ -567,6 +575,15 @@ const server = createServer(async (req, res) => {
   if (worker && url.pathname === "/api/profile/activity" && req.method === "GET") {
     res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
     res.end(JSON.stringify({connected, ...turnQueue.activity()}));
+    return;
+  }
+  if (worker && url.pathname === "/api/profile/signed-in" && req.method === "GET") {
+    res.setHeader("cache-control","no-store");
+    res.setHeader("content-type","application/json");
+    try {
+      const result=await request("account/read");
+      res.end(JSON.stringify({ready:result.account?.type==="chatgpt"}));
+    }catch{res.writeHead(503);res.end("{}");}
     return;
   }
   if (worker && url.pathname === "/api/profile/login" && req.method === "POST") {

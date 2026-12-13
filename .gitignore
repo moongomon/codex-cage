@@ -21,3 +21,4 @@ __pycache__/
 
 /.cage-accounts.json
 /.cage-accounts.*.tmp
+/.cage-controller/

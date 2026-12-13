@@ -56,3 +56,34 @@ test('policy reminders use published dates, never guess when a page is missing',
   expect(effectiveDate('<p>Effective: <b>January 1, 2026</b></p>')).toBe('January 1, 2026');
   expect(effectiveDate('<script>Effective: June 1, 2025</script>')).toBeNull();
 });
+
+test('new profiles load over the private controller socket without leaking connection keys',async()=>{
+  const {createRegistry}=await import('../provision.js');
+  const {browserAddress}=await import('../public/account-routing.js');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(tmpdir()+'/cage-profiles-');
+  const path=dir+'/socket';
+  const registry=new Map(profiles);
+  let pending=true;
+  const service=Bun.serve({unix:path,fetch(req){
+    if(new URL(req.url).pathname==='/routes'){
+      return Response.json(pending?[]:[{id:'third',name:'Third',host:'worker-third',browserPort:3003,secret:'b'.repeat(64)}]);
+    }
+    return Response.json({job:{phase:pending?'waiting':'done'}});
+  }});
+  try{
+    const manager=createRegistry(registry,path);
+    await manager.refresh();
+    expect(registry.has('third')).toBe(false);
+    pending=false;
+    let status;
+    await manager.handle({method:'GET'},{
+      setHeader(){},writeHead(code){status=code},end(text){expect(text).not.toContain('secret')},
+    });
+    expect(status).toBe(200);
+    expect(publicProfiles(registry).at(-1)).toEqual({id:'third',name:'Third',shared:false,browserPort:3003});
+    expect(browserAddress('https://browser.example.org',3003,'127.0.0.1')).toBe('https://127.0.0.1:3003/');
+    expect(browserAddress('https://browser.example.org',3003,'ui.example.org')).toBe('https://browser.example.org');
+  }finally{await service.stop(true);rmSync(dir,{recursive:true,force:true})}
+});

@@ -868,3 +868,14 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;pa
 
 .account-switcher input[type=checkbox]{width:auto;vertical-align:middle}
 .account-switcher details a{color:var(--app-text-secondary);text-decoration:underline}
+
+.account-switcher .enroll-add{padding:10px;border:1px dashed var(--app-border-default);text-align:center}
+.account-switcher .enroll-form,.account-switcher .enroll-form label{display:grid;gap:8px}
+.account-switcher .enroll-form label.enroll-check{display:flex;align-items:center}
+.account-switcher .enroll-form input:not([type=checkbox]){padding:10px}
+.account-switcher .enroll-form [role=alert]{color:var(--app-text-danger,#c34837);margin:0}
+.account-switcher .enroll-form [type=submit]{color:var(--app-main);background:var(--app-text);padding:9px 12px}
+.account-switcher .enroll-form [type=submit]:disabled{opacity:.5}
+.account-switcher section input[readonly]{padding:8px;margin-bottom:8px}
+.account-switcher section footer+small{margin-top:10px}
+.account-switcher section a.cage-action{color:inherit;text-decoration:none}
