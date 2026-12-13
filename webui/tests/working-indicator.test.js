@@ -94,11 +94,11 @@ test('working indicator spans turn startup and clears on completion or failure',
     api.handle({type:'bridge/status',status:'disconnected'});
     await check([]);
     expect(window.document.querySelector('#sendButton').dataset.turnId).toBe('');
-    let status='notLoaded';
+    let status='notLoaded',restart=true;
     window.fetch=async (_,options)=>{
       const method=options?.body && JSON.parse(options.body).method;
       if(method==='host/thread/live')return Response.json({type:'rpc/result',result:{
-        active:true,beforeRestart:true,turn:{...turn,items:[]}
+        active:true,...(restart?{beforeRestart:true}:{}),turn:{...turn,items:[]}
       }});
       if(method==='thread/read')return Response.json({type:'rpc/result',result:{thread:{status:{type:status}}}});
       return new Promise(()=>{});
@@ -114,6 +114,14 @@ test('working indicator spans turn startup and clears on completion or failure',
     await api.syncActiveThread();
     await check(working);
     expect(elapsed()).toBe('100s');
+    // Quota exhaustion ends the thread as systemError while the live record still claims it runs.
+    // The view must close that turn itself, or switching accounts keeps showing it as in progress.
+    restart=false;
+    status='systemError';
+    await api.syncActiveThread();
+    await check([]);
+    expect(window.document.querySelector('#sendButton').dataset.turnId).toBe('');
+    expect(api.state.active.turns.at(-1).status).toBe('interrupted');
   } finally {
     window.close();
   }

@@ -458,7 +458,7 @@ async function openThread(id,fallbackSummary=null){
     const transition=deferTransition||draftKey!==threadDraftKey(thread);
     resetActiveThreadSync();
     if(transition)beginComposerDraft();
-    setActiveTurnId('');state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread))syncTurnRuntime(thread.turns?.at(-1));
+    setActiveTurnId('');state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(thread.turns?.at(-1));
     if(transition)restoreDraft(threadDraftKey(thread),view);
     if(view){
       if(state.models.some(m=>m.model===view.model)){
@@ -1169,15 +1169,17 @@ function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout
 async function latestThreadTurn(threadId){
   const live=await rpc('host/thread/live',{threadId}).catch(()=>null);
   if(live?.active&&live.turn){
-    if(!live.beforeRestart)return live.turn;
-    if(activeTurnId()&&activeTurnId()!==live.turn.id)return null;
+    // A live record can outlive the turn it describes; only the thread status proves it is still running.
     const {thread}=await rpc('thread/read',{threadId,includeTurns:false});
-    if(thread?.status?.type==='active')return live.turn;
-    if(['idle','notLoaded','systemError'].includes(thread?.status?.type)){
-      return {...live.turn,status:'interrupted',restartInterrupted:true,items:live.turn.items.map(item=>
-        item.status==='inProgress'?{...item,status:'interrupted'}:item)};
+    const known=thread?.status?.type;
+    if(known&&known!=='active'&&!['idle','notLoaded','systemError'].includes(known))return null;
+    if(known==='active'){
+      if(live.beforeRestart&&activeTurnId()&&activeTurnId()!==live.turn.id)return null;
+      return live.turn;
     }
-    return null;
+    if(activeTurnId()&&activeTurnId()!==live.turn.id)return null;
+    return {...live.turn,status:'interrupted',restartInterrupted:Boolean(live.beforeRestart),staleLive:!live.beforeRestart,
+      items:live.turn.items.map(item=>item.status==='inProgress'?{...item,status:'interrupted'}:item)};
   }
   try{const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}catch{const result=await rpc('thread/read',{threadId,includeTurns:true});return result.thread?.turns?.at(-1)||null}}
 function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
@@ -1415,9 +1417,11 @@ async function runActiveThreadSync(){
     if(signature===activeThreadSyncSignature)return;
     activeThreadSyncSignature=signature;
     syncTurnSnapshot(turn,threadId);
-    if(turn.restartInterrupted&&!interruptedNotices.has(turn.id)){
-      interruptedNotices.add(turn.id);
-      toast('服务已重启，上一轮任务已中断。请检查修改后再继续。',6500);
+    if(turn.restartInterrupted||turn.staleLive){
+      if(!interruptedNotices.has(turn.id)){
+        interruptedNotices.add(turn.id);
+        toast(turn.restartInterrupted?'服务已重启，上一轮任务已中断。请检查修改后再继续。':'上一轮任务已不再运行，界面已同步为中断。',6500);
+      }
     }
   }catch{
     // The next poll retries without assuming that a network error ended the turn.
