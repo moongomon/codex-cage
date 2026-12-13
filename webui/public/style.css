@@ -907,3 +907,10 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;pa
 .attachment-remove svg{width:13px;height:13px}
 #pendingTurns .attachment-card{flex:0 1 auto}
 #pendingTurns .attachment-thumbnail{width:34px;height:34px;border-radius:7px}
+
+.thread-list .history-more{display:block;margin:8px auto;max-width:100%;font-size:13px}
+.history-match{outline:2px solid var(--accent,#4586dc);outline-offset:4px;border-radius:8px}
+#sharedHistoryNotice{padding:5px 12px;color:var(--text-secondary,currentColor);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#sharedHistoryNotice.over-limit{font-weight:600;color:light-dark(#a04410,#ffb582)}
+.attention-list:not(:empty){max-height:24vh;overflow:auto;border-bottom:1px solid var(--border);padding:4px 0}
+.attention-list .sidebar-row{display:block;width:100%;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px}

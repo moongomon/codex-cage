@@ -1,3 +1,6 @@
+import {existsSync,readFileSync} from 'node:fs';
+import {saveState} from './account-state.js';
+
 // The app-server owns execution. Only advance after a successful completion of
 // the exact turn that the user saw when queuing a follow-up.
 export class TurnQueue {
@@ -9,7 +12,10 @@ export class TurnQueue {
   disconnected(){
     for(const [id,queue] of this.#threads){
       queue.turn=null;
-      if(queue.items.length || queue.busy){
+      if(queue.sending)queue.items.unshift(queue.sending);
+      queue.sending=null;
+      queue.busy=null;
+      if(queue.items.length){
         queue.error='连接已断开，请检查待发消息。';
         this.#publish(id);
       }else this.#threads.delete(id);
@@ -17,13 +23,33 @@ export class TurnQueue {
   }
   // Keep the ordering even when the last item and its thread entry disappear.
   #revision=0;
+  #file;
+  #persist(){
+    if(!this.#file)return;
+    const entries=[];
+    for(const [id,q] of this.#threads){
+      if(q.items.length||q.sending)entries.push([id,{items:q.items,sending:q.sending}]);
+    }
+    saveState(this.#file,{revision:this.#revision,entries});
+  }
   #publish(id){
     this.#revision++;
+    this.#persist();
     const snapshot=this.list(id);
     this.notify(snapshot);
     return snapshot;
   }
-  constructor(start,notify){this.start=start;this.notify=notify;}
+  constructor(start,notify,file){
+    this.start=start;this.notify=notify;this.#file=file;
+    if(!file||!existsSync(file))return;
+    const {entries,revision}=JSON.parse(readFileSync(file,'utf8'));
+    this.#revision=revision+1;
+    for(const [id,{items,sending}] of entries){
+      if(sending)items.unshift(sending);
+      // A restart is not proof of completion or a failed delivery.
+      this.#threads.set(id,{items,error:'队列已恢复，请核对历史消息后再继续。'});
+    }
+  }
   hasWork(){
     return [...this.#threads.values()].some(q=>q.turn||q.busy||q.items.length);
   }
@@ -68,7 +94,9 @@ export class TurnQueue {
     // An accepted message must not be restored by a late RPC timeout.
     if(queue.busy===item.clientId){
       queue.busy=null;
+      queue.sending=null;
       if(!queue.turn)queue.turn=turnId;
+      this.#publish(threadId);
     }else if(queue.error&&queue.items[0]?.id===item.clientId){
       queue.items.shift();
       queue.error=null;
@@ -88,7 +116,7 @@ export class TurnQueue {
   async advance(threadId,queue){
     if(queue.busy||!queue.items.length)return;
     const item=queue.items.shift();
-    queue.busy=item.id;queue.error=null;
+    queue.busy=item.id;queue.sending=item;queue.error=null;
     // Publish before awaiting the app-server. A turn can start before its RPC returns.
     this.#publish(threadId);
     try{
@@ -102,10 +130,13 @@ export class TurnQueue {
       if(queue.busy===item.id){
         queue.items.unshift(item);
         queue.error=e.message;
-        this.#publish(threadId);
       }
     }finally{
-      if(queue.busy===item.id)queue.busy=null;
+      if(queue.busy===item.id){
+        queue.busy=null;
+        queue.sending=null;
+        this.#publish(threadId);
+      }
     }
   }
 }

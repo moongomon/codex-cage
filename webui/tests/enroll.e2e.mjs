@@ -73,6 +73,11 @@ try{
   assert.equal(create.port,3010);
   assert.equal(create.shared,false);
   assert.equal(profiles.length,2);
+  await page.locator('.account-switcher header button').click();
+  profiles.pop();
+  await page.click('#switchAccount');
+  await page.locator('.enroll-add').waitFor();
+  assert.equal(await page.locator('.account-switcher section').count(),1);
   assert.deepEqual(errors,[]);
   console.log('PASS auto and manual ports, pending flow, auth completion, cancel');
 }finally{await browser.close();}

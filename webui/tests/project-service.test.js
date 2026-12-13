@@ -25,3 +25,22 @@ test('Git actions only modify selected paths inside the project root',async()=>{
     await expect(act('status',{cwd:tmpdir()})).rejects.toThrow('outside allowed roots');
   }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+import {projectDirectory,resolveBrowsePath} from '../folder-service.js';
+import {symlinkSync} from 'node:fs';
+test('canonicalize a matching projects mount only, preserving the review boundary',()=>{
+  const home=mkdtempSync(join(tmpdir(),'cage-mount-'));
+  try{
+    const root=join(home,'workspace'),alias=join(home,'projects');
+    mkdirSync(root);mkdirSync(join(root,'demo'));
+    symlinkSync(root,alias);
+    expect(projectDirectory(join(alias,'demo'),root,home)).toBe(join(root,'demo'));
+    const other=join(home,'other');
+    mkdirSync(other);
+    expect(projectDirectory(alias,other,home)).toBe(alias);
+    symlinkSync(other,join(root,'escape'));
+    const outside=projectDirectory(join(alias,'escape'),root,home);
+    expect(()=>resolveBrowsePath(outside,[root])).toThrow('outside allowed roots');
+    expect(projectDirectory(join(home,'projects-private'),root,home)).toBe(join(home,'projects-private'));
+  }finally{rmSync(home,{recursive:true,force:true});}
+});

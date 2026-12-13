@@ -40,6 +40,33 @@ class Accounts(unittest.TestCase):
         self.assertNotEqual(s['worker-work']['volumes'][0],s['codex-workstation']['volumes'][0])
         self.assertNotEqual(s['browser-work']['volumes'],s['codex-browser']['volumes'])
 
+    def test_opt_in_home_keeps_private_mounts_and_isolated_accounts(self):
+        self.rows[0]['sharedHome']=True
+        self.rows[1]['shared']=True
+        self.rows.append(dict(id='solo',name='Solo',secret='c'*64,port=4003))
+        doc=build(self.base,self.rows)
+        accounts.compose(doc,'config','-q')
+        services=doc['services']
+        def mounts(name):
+            return {v['target']:v['source'] for v in services[name]['volumes']}
+        default,work,solo=map(mounts,('codex-workstation','worker-work','worker-solo'))
+        self.assertEqual(default['/home/dev'],work['/home/dev'])
+        self.assertNotEqual(default['/home/dev'],solo['/home/dev'])
+        self.assertNotIn('/fixture/user',json.dumps(services))
+        for path in ['/home/dev/.codex','/home/dev/.config/mihomo']:
+            self.assertNotEqual(default[path],work[path])
+            self.assertNotIn(path,solo)
+        for row in [default,work]:
+            self.assertEqual(row['/home/dev/projects'],row['/workspace'])
+        self.assertNotIn('/home/dev/projects',solo)
+        self.assertNotIn('CAGE_SHARED_HOME',services['worker-solo']['environment'])
+        self.assertEqual(len({mounts(k)['/config'] for k in ['codex-browser','browser-work','browser-solo']}),3)
+        self.assertEqual(build(self.base,self.rows[:1])['services']['codex-workstation']['volumes'],
+                         services['codex-workstation']['volumes'])
+        self.rows[1]['sharedHome']=True
+        with self.assertRaises(ValueError):
+            build(self.base,self.rows)
+
     def test_new_profile_defaults_and_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry=Path(tmp)/'registry'

@@ -1,3 +1,7 @@
+import {turnClock,elapsedSeconds} from './turn-clock.js';
+import {installAttention} from './attention.js';
+import {threadHistory} from './thread-history.js';
+import {draftStore,normalizedDraft,projectDraftKey,threadDraftKey} from './drafts.js';
 import {attachmentCard,attachmentSummary,attachedText,splitAttachments,uploadedPath} from './attachments.js';
 import {conversationScroll} from './conversation-scroll.js';
 import {sharedDirectory,accounts,accountPath,preferenceKey,browserAddress} from './account-routing.js';
@@ -20,6 +24,7 @@ const preferences={
   setItem:(key,value)=>localStorage.setItem(preferenceKey(key),value),
   removeItem:key=>localStorage.removeItem(preferenceKey(key)),
 };
+const workingClock=turnClock(preferences);
 const apiFetch=(path,options)=>fetch(typeof path==='string'?accountPath(path):path,options);
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
 const $ = (s) => document.querySelector(s);
@@ -123,7 +128,7 @@ function respondToCodex(requestId,result,error){
 }
 function handle(message){
   if(message.type==='bridge/status'){
-    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){if(state.active){refreshQueue();scheduleActiveThreadSync(0);void subscribeToLoadedThread(state.active)}loadInitial();requestTaskNotifyPermission()}}
+    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){refreshAttention();if(state.active){refreshQueue();scheduleActiveThreadSync(0);void subscribeToLoadedThread(state.active)}loadInitial();requestTaskNotifyPermission()}}
     else bridgeDisconnected();
     return;
   }
@@ -140,12 +145,14 @@ function setStatus(kind,text){
 }
 const sharedMode=accounts?.current.shared;
 const foreignThread=thread=>sharedMode && thread?.cageOwner && thread.cageOwner!==accounts.current.id;
+const refreshAttention=installAttention({state,openThread,onRequest:onServerRequest,foreignThread});
 const accountName=id=>accounts?.profiles.find(p=>p.id===id)?.name||id;
-const listThreads=()=>rpc(sharedMode?'cage/list':'thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'});
+const historyPages=threadHistory({rpc,shared:sharedMode,apply:applyThreadSummaries,render:renderThreads,toast});
+const listThreads=()=>historyPages.request(null);
 async function loadInitial(refreshAccount=false){
   loadAccount(refreshAccount);
   try{const [models,threads,profiles]=await Promise.all([rpc('model/list',{limit:200}),listThreads(),rpc('permissionProfile/list',{cwd:permissionProfileCwd(),limit:100}).catch(()=>({data:[]}))]);
-    state.models=filterAppModels(models.data||[]);renderModels();switcher?.checkModel(state.selectedModel);applyThreadSummaries(threads.data||[]);setPermissionProfiles(profiles.data||[]);scheduleThreadListRefresh();const rememberedThread=switcher?.takeThread()??preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);if(!state.active&&rememberedThread)await openThread(rememberedThread);
+    state.models=filterAppModels(models.data||[]);renderModels();switcher?.checkModel(state.selectedModel);historyPages.accept(threads,state.threads);setPermissionProfiles(profiles.data||[]);scheduleThreadListRefresh();const rememberedThread=switcher?.takeThread()??preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);if(!state.active&&rememberedThread)await openThread(rememberedThread);
   }catch(e){if(!e?.silentTransportSwitch)toast(e.message);}
 }
 async function loadAccount(refresh=false){
@@ -332,7 +339,7 @@ function clearConversationRuntime(){for(const animation of state.motion.values()
 function rememberActiveThread(id){if(id)preferences.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else preferences.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
 function startNewTask(){
   setMobileSidebarOpen(false);
-  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
+  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
 }
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
@@ -342,6 +349,11 @@ function sidebarProjectKey(thread={}){return thread.projectless||!thread.cwd?'__
 function sidebarProjectName(key){if(key==='__tasks__')return'Tasks';if(key===state.config.home)return'Home';return key.split('/').filter(Boolean).at(-1)||key}
 function currentSidebarProjectKey(){if(state.projectless)return'__tasks__';return String(state.active?.cwd||state.workspaceContext?.cwd||$('#projectPath').textContent||'').replace(/^~/,state.config.home).replace(/\/+$/,'')}
 function saveSidebarProjectExpansion(){preferences.setItem(SIDEBAR_PROJECT_EXPANSION_KEY,JSON.stringify(sidebarProjectExpansion))}
+function removeThread(thread){
+  historyPages.remove(thread);
+  state.threads=state.threads.filter(item=>item.id!==thread.id);
+  renderThreads();
+}
 async function deleteThread(thread){
   if(!thread?.id)return;
   const title=titleOf(thread);
@@ -349,7 +361,8 @@ async function deleteThread(thread){
   try{
     await rpc('thread/delete',{threadId:thread.id});
     const wasActive=state.active?.id===thread.id;
-    state.threads=state.threads.filter(item=>item.id!==thread.id);
+    drafts.write(threadDraftKey(thread),null);
+    removeThread(thread);
     await refreshThreadList();
     if(wasActive)startNewTask();else renderThreads();
     toast(t('Thread deleted'));
@@ -385,19 +398,29 @@ function updateSidebarThreadActivity(method,params){
   syncThreadWorkingRow(document.querySelector(`.thread-item[data-id="${CSS.escape(threadId)}"]`),status);
   threadListSignature='';
 }
-const actions=threadActions({rpc,state,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf});
+const actions=threadActions({rpc,state,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf});
 function renderThreads(){
   const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
-  for(const thread of state.threads){if(q&&!titleOf(thread).toLowerCase().includes(q)&&!thread.cwd?.toLowerCase().includes(q))continue;const key=sidebarProjectKey(thread),group=groups.get(key)||{key,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
+  for(const thread of historyPages.rows(state.threads)){const key=sidebarProjectKey(thread),group=groups.get(key)||{key,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
   const currentKey=currentSidebarProjectKey(),ordered=[...groups.values()].sort((a,b)=>(a.key===currentKey?-1:b.key===currentKey?1:b.recency-a.recency));
-  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=document.createElement('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=group.key==='__tasks__'?t('Tasks'):shortPath(group.key);heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.cageRoot||b.id))-Number(actions.pins.has(a.cageRoot||a.id)))){const row=document.createElement('div');row.className='thread-item'+(state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;row.title=[titleOf(thread),shortPath(thread.cwd)].filter(Boolean).join(' — ');row.setAttribute('role','button');row.tabIndex=0;const name=document.createElement('span');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const time=document.createElement('time');time.textContent=formatAge(thread.recencyAt||thread.updatedAt);meta.append(time);const remove=document.createElement('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=document.createElement('button');
+  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=document.createElement('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=group.key==='__tasks__'?t('Tasks'):shortPath(group.key);heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.cageRoot||b.id))-Number(actions.pins.has(a.cageRoot||a.id)))){const row=document.createElement('div');row.className='thread-item'+(state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;row.title=[titleOf(thread),shortPath(thread.cwd),thread.gitInfo?.branch,thread.searchSnippet].filter(Boolean).join(' — ');row.setAttribute('role','button');row.tabIndex=0;const name=document.createElement('span');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const time=document.createElement('time');time.textContent=formatAge(thread.recencyAt||thread.updatedAt);meta.append(time);const remove=document.createElement('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=document.createElement('button');
     more.type='button';more.className='thread-delete';more.textContent='⋯';more.setAttribute('aria-label','会话选项');
     more.onclick=e=>{e.stopPropagation();actions.menu(thread)};
     if(foreignThread(thread)){
       more.hidden=true;remove.hidden=true;
     }else row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
     if(actions.pins.has(thread.cageRoot||thread.id))name.prepend('↑ ');
-    row.append(spinner,name,meta,more,remove);syncThreadWorkingRow(row,thread.status);const open=()=>{openThread(thread.id)};row.onclick=event=>{if(event.target.closest('.thread-delete'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
+    row.append(spinner,name,meta,more,remove);syncThreadWorkingRow(row,thread.status);const open=async()=>{
+      if(!await openThread(thread.id,thread)||!q)return;
+      const hit=[...state.items.values()].find(el=>el.querySelector('.user-message,.message-text')?.textContent.toLowerCase().includes(q));
+      if(hit){
+        const root=$('#conversation');
+        conversationViewport.restore(root.scrollTop+hit.getBoundingClientRect().top-root.getBoundingClientRect().top-50);
+        hit.classList.add('history-match');
+        setTimeout(()=>hit.classList.remove('history-match'),4500);
+      }
+    };row.onclick=event=>{if(event.target.closest('.thread-delete'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
+  historyPages.controls(list,()=>state.threads);
   if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
 }
 const pendingThreadSubscriptions = new Set();
@@ -420,26 +443,44 @@ async function openThread(id,fallbackSummary=null){
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
   if(!deferTransition){resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(id);if(summary){state.active=summary;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='<div class="list-state conversation-loading">Loading conversation…</div>'}}
   const view=switcher?.takeView(id),openingGeneration=composerDraftId;
+  if(!deferTransition)restoreDraft(threadDraftKey(summary||{id}),view);
   try{const result=sharedMode
     ? await rpc('cage/read',{threadId:id,owner:summary?.cageOwner||view?.owner||preferences.getItem('owner:'+id)||accounts.current.id})
     : await rpc('thread/read',{threadId:id,includeTurns:true});
     if(openingGeneration!==composerDraftId)return false;
-    if(sharedMode)preferences.setItem('owner:'+result.thread.id,result.thread.cageOwner);
-    const thread={...(summary||{}),...result.thread};resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread))syncTurnRuntime(thread.turns?.at(-1));
+    if(sharedMode){
+      preferences.setItem('owner:'+result.thread.id,result.thread.cageOwner);
+      preferences.setItem('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
+    }
+    const thread={...(summary||{}),...result.thread};
+    const transition=deferTransition||draftKey!==threadDraftKey(thread);
+    resetActiveThreadSync();
+    if(transition)beginComposerDraft();
+    setActiveTurnId('');state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread))syncTurnRuntime(thread.turns?.at(-1));
+    if(transition)restoreDraft(threadDraftKey(thread),view);
     if(view){
       if(state.models.some(m=>m.model===view.model)){
         state.selectedModel=view.model;updateEfforts(view.effort);syncModelLabel();
       }
       setPlanMode(view.plan);
-      state.attachments=(view.attachments||[]).filter(uploadedPath);renderContextTray();
-      $('#prompt').value=view.draft;resizePrompt();
     }
     if(view&&!view.bottom)conversationViewport.restore(view.top);
     else scrollOpenedThreadToBottom();
-    scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
+    refreshAttention();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
   catch(e){if(deferTransition){toast(e?.message||'Could not load side task');return false}if(!summary||state.active?.id!==id)return false;$('#conversation').innerHTML='<div class="list-state conversation-loading">Could not load history. Send a message to start fresh.</div>';return false}}
 
-function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderSharedHistory(thread){
+  const notice=$('#sharedHistoryNotice');
+  notice.hidden=!foreignThread(thread)||!thread.cageHistoryLimit;
+  if(notice.hidden)return;
+  const used=thread.cageHistoryBytes,limit=thread.cageHistoryLimit;
+  notice.classList.toggle('over-limit',used>limit);
+  const label=used.toLocaleString()+' / '+limit.toLocaleString()+' 字节';
+  notice.textContent=used>limit
+    ? '共享历史过长（'+label+'），请切回 '+accountName(thread.cageOwner)+' 继续。'
+    : '跨账号续聊 · '+label+' · 仅携带对话文字，不含工具记录和附件内容。';
+}
+function renderHeader(){const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 function renderThread(thread,loadMore=0){
   const viewport=$('#conversation'), oldTop=viewport.scrollTop, oldHeight=viewport.scrollHeight;
   const keepPosition=loadMore || !conversationViewport.following;
@@ -601,6 +642,8 @@ function onNotification(method,p){
   }
   if(method==='host/loginRequired'){toast('账号需要重新登录，请检查消息队列和每日任务。',6500);loadAccount();return;}
   if(method==='host/queue'){renderQueue(p);return;}
+  if(method==='turn/completed')workingClock.finish(p.threadId||state.active?.id,p.turn?.id);
+  if(['turn/completed','turn/started','serverRequest/resolved'].includes(method))refreshAttention();
   if(method==='thread/status/changed'||method==='turn/started'||method==='turn/completed')updateSidebarThreadActivity(method,p);
   if (p.threadId && p.threadId !== state.active?.id) {
     if (method === 'turn/completed') {
@@ -616,7 +659,7 @@ function onNotification(method,p){
     if(request){
       state.requestCards.delete(p.requestId);
       request.card.remove();
-      setApprovalWaiting(request.group,request.itemId,false);
+      if(request.group)setApprovalWaiting(request.group,request.itemId,false);
     }
     return;
   }
@@ -627,7 +670,7 @@ function onNotification(method,p){
   else if(method==='account/rateLimits/updated'&&(!p.rateLimits?.limitId||p.rateLimits.limitId==='codex'))scheduleAccountUsageRefresh();
   else if(method==='thread/started'){state.threads.unshift(p.thread);renderThreads()}
   else if(method==='thread/name/updated'){const t=state.threads.find(x=>x.id===p.threadId);if(t)t.name=p.name;renderThreads();renderHeader()}
-  else if(method==='turn/started'){resetActiveThreadSync();if(!p.threadId||p.threadId===state.active?.id)setActiveTurnId(p.turn?.id||'');scrollBottom();scheduleActiveThreadSync(0)}
+  else if(method==='turn/started'){resetActiveThreadSync();if(!p.threadId||p.threadId===state.active?.id)setActiveTurnId(p.turn?.id||'',p.turn);scrollBottom();scheduleActiveThreadSync(0)}
   else if(method==='item/started')upsertItem({...p.item,status:'inProgress'},p.turnId);
   else if(method==='item/completed'){const status=['failed','declined','interrupted','cancelled','canceled'].includes(p.item?.status)?p.item.status:'completed';upsertItem({...p.item,status},p.turnId)}
   else if(method==='item/agentMessage/delta'){let el=state.items.get(p.itemId);if(!el){upsertItem({id:p.itemId,type:'agentMessage',text:''},p.turnId);el=state.items.get(p.itemId)}const body=el.querySelector('.message-text');body.dataset.raw=(body.dataset.raw||'')+p.delta;body.innerHTML=renderAssistantMarkdown(body.dataset.raw,{cwd:imageCwd()});scrollBottom()}
@@ -658,7 +701,7 @@ function approvalIcon(kind){return kind==='network'?codexIcon('globe'):kind==='p
 function approvalBody(model,p){if(model.kind==='exec'||model.kind==='network')return `<div class="approval-command"><code>${escapeHtml(p.command||model.title)}</code></div>`;if(model.kind==='patch'){const review=diffForTurn(p.turnId);return review?.hasChanges?`<button type="button" class="approval-review-link">${codexIcon('fileDiff')}<span>Review ${review.fileCount} changed file${review.fileCount===1?'':'s'}</span><span class="plus">+${review.linesAdded}</span><span class="minus">−${review.linesDeleted}</span></button>`:''}return permissionRows(p.permissions).map(row=>`<div class="permission-row"><span>${escapeHtml(row.label)}</span><code>${escapeHtml(shortPath(row.value))}</code></div>`).join('')}
 async function onServerRequest(req){
   const p=req.params||{};
-  if(p.threadId && p.threadId!==state.active?.id)return;
+  if(p.threadId && p.threadId!==state.active?.id){refreshAttention();return}
   if(state.requestCards.get(req.id)?.card.isConnected)return;
   if(req.method==='item/tool/requestUserInput'){
     const card=userQuestions(p.questions,answer=>respondToCodex(req.id,answer));
@@ -752,6 +795,66 @@ let activeUploadController = null;
 
 let annotationNumber=0;
 const markedImages = new Map();
+const drafts=draftStore(preferences,message=>toast(message,6500));
+let draftKey=null,checkingDraftFiles=false;
+const projectDraft=()=>projectDraftKey(currentSidebarProjectKey());
+function saveDraft(){
+  drafts.write(draftKey,{text:$('#prompt').value,attachments:state.attachments,images:[...markedImages]});
+}
+function restoreDraft(key,view){
+  draftKey=key;
+  let saved=drafts.read(key);
+  if(view&&(view.draft||view.attachments?.length)){
+    const incoming=normalizedDraft({...view,text:view.draft});
+    if(!saved.text&&!saved.attachments.length){
+      saved=incoming;
+      drafts.write(key,saved);
+    }else if(saved.text!==incoming.text||JSON.stringify(saved.attachments)!==JSON.stringify(incoming.attachments)){
+      toast('已恢复当前账号的草稿，原草稿仍在上一个账号中。',5500);
+    }
+  }
+  $('#prompt').value=saved.text;
+  state.attachments=saved.attachments;
+  markedImages.clear();
+  for(const [label,path] of saved.images){
+    markedImages.set(label,path);
+    annotationNumber=Math.max(annotationNumber,Number(label.match(/\d+/)[0]));
+  }
+  renderContextTray();resizePrompt(false);
+  if(saved.attachments.length){
+    const generation=composerDraftId;
+    checkingDraftFiles=true;
+    syncAttachmentUploadControls();
+    void verifyDraftFiles(generation,saved.attachments.slice()).finally(()=>{
+      if(generation!==composerDraftId)return;
+      checkingDraftFiles=false;
+      syncAttachmentUploadControls();
+    });
+  }
+}
+async function verifyDraftFiles(generation,files){
+  const missing=new Set();
+  let uncertain=false;
+  for(const path of files){
+    if(generation!==composerDraftId)return;
+    try{
+      const result=await apiFetch('/api/files/download?'+new URLSearchParams({path}),{
+        method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(6000)
+      });
+      if(result.status===404)missing.add(path);
+      else if(!result.ok)uncertain=true;
+    }catch{uncertain=true}
+  }
+  if(generation!==composerDraftId)return;
+  const lost=state.attachments.filter(path=>missing.has(path));
+  if(lost.length){
+    state.attachments=state.attachments.filter(path=>!missing.has(path));
+    for(const [label,path] of markedImages)if(missing.has(path))markedImages.delete(label);
+    renderContextTray();resizePrompt();
+    toast('草稿附件已失效，请重新上传：'+lost.map(path=>path.split('/').at(-1)).join('、'),8000);
+  }else if(uncertain)toast('暂时无法确认草稿附件是否可用，发送前请检查。',5500);
+}
+
 const clearAnnotations = installAnnotations({
   open:openBrowserPanel, toast, navigate:navigateBrowser,
   remoteUrl(){
@@ -870,12 +973,14 @@ function messageInput(text){
 }
 
 function beginComposerDraft() {
+  $('#sharedHistoryNotice').hidden=true;
+  draftKey=null;checkingDraftFiles=false;$('#prompt').value='';
   state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
   composerDraftId++;
   activeUploadController?.abort();
 }
 function syncAttachmentUploadControls() {
-  const uploading = pendingAttachmentUploads > 0;
+  const uploading = pendingAttachmentUploads > 0 || checkingDraftFiles;
   attachmentButton.disabled = uploading;
   const stopAvailable = Boolean(activeTurnId()) && !draftText();
   $('#sendButton').disabled = uploading && !stopAvailable;
@@ -998,6 +1103,7 @@ async function sendShared(text){
   const thread=state.active;
   if(sendingShared)return;
   if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
+  if(thread.cageHistoryBytes>thread.cageHistoryLimit)return toast('请切回 '+accountName(thread.cageOwner)+' 继续此长会话。');
   if(!thread.cageDigest||!thread.cageCount)return toast('未能读取共享会话，请刷新后重试。');
   sendingShared=true;
   const input=messageInput(text);
@@ -1020,13 +1126,21 @@ async function sendShared(text){
   finally{pending.remove();sendingShared=false;}
 }
 
-async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt'),text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if(pendingAttachmentUploads&&!(turnId&&!text))return;if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{input.value=original;if(!originChanged())state.attachments=[...files,...state.attachments];state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await rpc('turn/steer',{threadId:originThreadId,expectedTurnId:id,input:parts});forgetSentImages(parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup'});state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};rememberActiveThread(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
-function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status]))}
+async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt'),text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if((checkingDraftFiles||pendingAttachmentUploads)&&!(turnId&&!text))return;if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const generation=composerDraftId,originalKey=draftKey,originalImages=[...markedImages],mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{
+  if(generation!==composerDraftId||originChanged()){
+    if(originalKey){
+      const existing=drafts.read(originalKey);
+      if(!existing.text&&!existing.attachments.length)drafts.write(originalKey,{text:original,attachments:files,images:originalImages});
+    }
+    return;
+  }
+  input.value=original+(input.value?'\n'+input.value:'');if(!originChanged())state.attachments=[...files,...state.attachments];state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await rpc('turn/steer',{threadId:originThreadId,expectedTurnId:id,input:parts});forgetSentImages(parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup'});if(generation!==composerDraftId){restoreInput();return}state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};draftKey=threadDraftKey(state.active);rememberActiveThread(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
+function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status,thread.name,thread.gitInfo?.branch]))}
 function applyThreadSummaries(threads){const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus}=state.active;state.active={...state.active,...summary,turns};
     if(foreignThread(summary)&&previousStatus?.type==='active')state.active.cageWasRunning=true;
     if(previousStatus?.type==='notLoaded')void subscribeToLoadedThread(summary);if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
 function scheduleThreadListRefresh(delay=THREAD_LIST_POLL_MS){clearTimeout(threadListTimer);threadListTimer=setTimeout(refreshThreadList,document.visibilityState==='hidden'?Math.max(delay,8000):delay)}
-async function refreshThreadList(){if(threadListInFlight){scheduleThreadListRefresh(1000);return}threadListInFlight=true;try{const result=await listThreads();applyThreadSummaries(result.data||[])}catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}}
+async function refreshThreadList(){if(threadListInFlight){scheduleThreadListRefresh(1000);return}threadListInFlight=true;try{const result=await listThreads();historyPages.accept(result,state.threads)}catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}}
 function refreshThreadsSoon(){scheduleThreadListRefresh(600)}
 function resetActiveThreadSync(){activeThreadSyncGeneration++;clearTimeout(activeThreadSyncTimer);activeThreadSyncTimer=null;activeThreadSyncSignature=''}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
@@ -1086,7 +1200,7 @@ function renderQueue({threadId,items,error,revision}){
 }
 $('#enqueue').onclick=async()=>{
   const threadId=state.active?.id,turnId=activeTurnId(),prompt=$('#prompt'),text=draftText();
-  if(!threadId||!turnId||!text||pendingAttachmentUploads)return;
+  if(!threadId||!turnId||!text||pendingAttachmentUploads||checkingDraftFiles)return;
   const parts=messageInput(text),draft=composerDraftId;
   $('#enqueue').disabled=true;
   try{
@@ -1102,16 +1216,22 @@ $('#enqueue').onclick=async()=>{
 
 function syncComposerSubmitState(){
   $('#enqueue').hidden=!activeTurnId()||!draftText();const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?(draftText()?'steer':'stop'):'send',label=mode==='stop'?'Stop':mode==='steer'?'Steer':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('steer',mode==='steer');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=t(label);button.setAttribute('aria-label',t(label));syncAttachmentUploadControls()}
-function syncTurnWorkingIndicator(){
+function syncTurnWorkingIndicator(snapshot){
   const root=$('#conversation'),current=root.querySelector('.turn-working');
   const turnId=state.connected?activeTurnId():'';
   const previousTurn=current?.closest('[data-turn-id]');
-  if(current&&previousTurn?.dataset.turnId===turnId)return;
+  // Only a pending send (outside a timeline) can supply a provisional start.
+  const pendingStart=current&&!previousTurn?current.startedAtMs:undefined;
+  const start=turnId?workingClock.start(state.active?.id,snapshot||{id:turnId},pendingStart):null;
+  if(current&&previousTurn?.dataset.turnId===turnId){
+    updateWorkingTime(current,start);
+    return;
+  }
   current?.remove();
   if(previousTurn&&!previousTurn.querySelector('.turn-event-stream > *, .turn-final-slot > *'))previousTurn.remove();
   if(!turnId)return;
   const turn=ensureTurnTimeline(turnId,root);
-  turn.append(createWorkingIndicator());
+  turn.append(createWorkingIndicator(start));
 }
 async function startTurnWithIndicator(params){
   const pending=createWorkingIndicator();
@@ -1119,24 +1239,32 @@ async function startTurnWithIndicator(params){
   scrollBottom();
   try{
     const result=await rpc('turn/start',params);
-    // A notification or thread re-render may already have replaced this placeholder.
-    if(pending.isConnected&&state.active?.id===params.threadId&&result?.turn?.status==='inProgress'){
-      syncTurnRuntime(result.turn);
+    // A start notification may beat the RPC reply. Accept a more precise
+    // timestamp for that same turn without reviving a completed turn.
+    const turn=result?.turn;
+    if(state.active?.id===params.threadId&&turn?.status==='inProgress'
+      &&(pending.isConnected||activeTurnId()===turn.id)){
+      syncTurnRuntime(turn);
     }
   }finally{
     pending.remove();
   }
 }
-function createWorkingIndicator(){
+function updateWorkingTime(indicator,start){
+  indicator.startedAtMs=start;
+  const text=elapsedSeconds(start)+'s';
+  if(indicator.dataset.elapsed!==text)indicator.dataset.elapsed=text;
+}
+function createWorkingIndicator(start=Date.now()){
   const indicator=document.createElement('div');
   indicator.className='turn-working';
-  const started=Date.now();
+  updateWorkingTime(indicator,start);
   const timer=setInterval(()=>{
     if(!indicator.isConnected){clearInterval(timer);return}
-    indicator.dataset.elapsed=Math.floor((Date.now()-started)/1000)+'s';
+    updateWorkingTime(indicator,indicator.startedAtMs);
   },1000);
   indicator.setAttribute('role','status');
-  indicator.innerHTML='<span class="turn-working-spinner" aria-hidden="true"></span><span data-i18n-ui>Thinking...</span>';
+  indicator.innerHTML='<span class="turn-working-spinner" aria-hidden="true"></span><span data-i18n-ui>Working...</span>';
   return indicator;
 }
 // Editing changes conversation history only. Files on disk are not restored.
@@ -1217,8 +1345,14 @@ async function openUserMessageEditor(el,item,turnId){
   area.focus();
   area.setSelectionRange(area.value.length,area.value.length);
 }
-function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncTurnWorkingIndicator()}
-function syncTurnRuntime(turn){const active=turn?.status==='inProgress';if(active)setActiveTurnId(turn.id);else if(activeTurnId()===turn?.id)setActiveTurnId('')}
+function setActiveTurnId(turnId='',snapshot){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncTurnWorkingIndicator(snapshot)}
+function syncTurnRuntime(turn){
+  if(turn?.status==='inProgress')setActiveTurnId(turn.id,turn);
+  else if(turn?.id){
+    workingClock.finish(state.active?.id,turn.id);
+    if(activeTurnId()===turn.id)setActiveTurnId('');
+  }
+}
 function syncTurnSnapshot(turn,threadId=state.active?.id){if(!turn||!threadId||threadId!==state.active?.id)return false;const root=$('#conversation'),turns=state.active.turns||[],index=turns.findIndex(existing=>existing.id===turn.id);if(index<0)turns.push(turn);else turns[index]=turn;state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());renderTurn(turn,root);syncTurnRuntime(turn);scrollBottom();return true}
 function syncActiveThread(){
   if(!state.connected)return Promise.resolve();
@@ -1245,6 +1379,7 @@ async function runActiveThreadSync(){
         const {thread}=await rpc('cage/read',{threadId,owner:state.active.cageOwner});
         if(current()&&thread.id===threadId && thread.cageDigest!==state.active.cageDigest){
           state.active=thread;
+          renderSharedHistory(thread);
           renderThread(thread);
         }
         if(current())state.active.cageWasRunning=thread.status.type==='active';
@@ -1268,7 +1403,7 @@ async function runActiveThreadSync(){
     if(current())scheduleActiveThreadSync(nextDelay);
   }
 }
-function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
+function resizePrompt(persist=true){if(persist)saveDraft();const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
 const conversationViewport=conversationScroll($('#conversation'),$('#backToLatest'));
 function scrollBottom(){conversationViewport.update()}
 function scrollOpenedThreadToBottom(){conversationViewport.latest()}
@@ -1475,10 +1610,10 @@ function setMobileSidebarOpen(open){
 }
 $('#toggleSidebar').onclick=()=>setMobileSidebarOpen($('#toggleSidebar').getAttribute('aria-expanded')==='false');
 $('#sidebarBackdrop').onclick=()=>setMobileSidebarOpen(false);
-function setSidebarSearchOpen(open){const panel=$('#sidebarSearchPanel'),input=$('#threadSearch');panel.hidden=!open;$('#sidebarSearchButton').setAttribute('aria-expanded',String(open));if(open){setMobileSidebarOpen(true);requestAnimationFrame(()=>input.focus());return}if(input.value){input.value='';renderThreads()}}
+function setSidebarSearchOpen(open){const panel=$('#sidebarSearchPanel'),input=$('#threadSearch');panel.hidden=!open;$('#sidebarSearchButton').setAttribute('aria-expanded',String(open));if(open){setMobileSidebarOpen(true);requestAnimationFrame(()=>input.focus());return}if(input.value){input.value='';historyPages.change('')}}
 function setSidebarHelpOpen(open){$('#sidebarHelpMenu').hidden=!open;$('#sidebarHelpButton').setAttribute('aria-expanded',String(open))}
 
-$('#newTab').onclick=()=>setSidePanelView('launcher','New tab');$('#reviewTab').onclick=()=>openReviewPanel(state.activeReview);$('#utilityTab').onclick=()=>setSidePanelView($('#utilityTab').dataset.sidePanelTab,$('#utilityTab').textContent);$('#openSidePanelTab').onclick=()=>setSidePanelView('launcher','New tab');for(const action of document.querySelectorAll('[data-side-panel-action]'))action.onclick=()=>action.dataset.sidePanelAction==='review'?openReviewPanel():openUtilityPanel(action.dataset.sidePanelAction);$('#browserAddressForm').onsubmit=event=>{event.preventDefault();navigateBrowser($('#browserUrl').value)};$('#browserBack').onclick=()=>moveBrowserHistory(-1);$('#browserForward').onclick=()=>moveBrowserHistory(1);$('#browserRefresh').onclick=()=>browserState.index>=0&&navigateBrowser(browserState.history[browserState.index],{push:false});$('#bottomPanelTab').onclick=()=>setBottomPanelView();for(const action of document.querySelectorAll('[data-bottom-panel-action]'))action.onclick=()=>setBottomPanelView(action.dataset.bottomPanelAction);$('#reviewMode').onclick=()=>{reviewPreferences.mode=reviewPreferences.mode==='unified'?'split':'unified';saveReviewPreferences();renderChanges()};$('#reviewWrap').onclick=()=>{reviewPreferences.wrap=!reviewPreferences.wrap;saveReviewPreferences();renderChanges()};$('#reviewExpand').onclick=()=>{reviewPreferences.expanded=!reviewPreferences.expanded;saveReviewPreferences();renderChanges()};$('#reviewPatch').onclick=applyActiveReviewPatch;$('#composer').addEventListener('submit',submitPrompt);$('#prompt').addEventListener('input',handlePromptInput);$('#prompt').addEventListener('keydown',handlePromptKeydown);$('#threadSearch').addEventListener('input',renderThreads);$('#modelButton').addEventListener('click',toggleModelMenu);$('#modeButton').onclick=togglePermissionMenu;$('#confirmFullAccess').onclick=()=>{const action=pendingFullAccessAction;$('#fullAccessDialog').close();if(action==='enable')setPermissionVisibility('fullAccess',true);else setPermissionMode('full-access');pendingFullAccessAction='select'};$('#fullAccessDialog').addEventListener('close',()=>{pendingFullAccessAction='select';syncPermissionSettings()});document.querySelector('[data-composer-control="dictation"]').onclick=()=>toast('Dictation requires the native desktop audio bridge.');$('#newTask').onclick=startNewTask;$('#projectButton').onclick=openFolderPicker;$('#composerProjectButton').onclick=openFolderPicker;$('#projectlessOption').onclick=useProjectless;$('#accountButton').onclick=e=>{e.stopPropagation();if(state.account?.type==='chatgpt')toggleAccountMenu();else openSettings('general')};$('#folderGo').onclick=()=>loadFolders($('#folderPathInput').value);$('#folderPathInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();loadFolders(e.currentTarget.value)}};$('#folderUp').onclick=()=>folderBrowse.parent&&loadFolders(folderBrowse.parent);$('#folderConfirm').onclick=useSelectedFolder;$('#toggleSummaryPanel').onclick=()=>setSummaryPanelOpen($('#summaryPanel').hidden);$('#closeImageViewer').onclick=closeImageViewer;$('#imageViewerImage').onload=()=>{$('#imageViewerImage').hidden=false;$('#imageViewerError').hidden=true};$('#imageViewerImage').onerror=()=>{$('#imageViewerImage').hidden=true;$('#imageViewerError').hidden=false};$('#imageViewer').addEventListener('click',event=>{if(event.target===event.currentTarget)closeImageViewer()});$('#imageViewer').addEventListener('close',()=>{const image=$('#imageViewerImage');image.removeAttribute('src');if(imageViewerReturnFocus?.isConnected)imageViewerReturnFocus.focus();imageViewerReturnFocus=null});
+$('#newTab').onclick=()=>setSidePanelView('launcher','New tab');$('#reviewTab').onclick=()=>openReviewPanel(state.activeReview);$('#utilityTab').onclick=()=>setSidePanelView($('#utilityTab').dataset.sidePanelTab,$('#utilityTab').textContent);$('#openSidePanelTab').onclick=()=>setSidePanelView('launcher','New tab');for(const action of document.querySelectorAll('[data-side-panel-action]'))action.onclick=()=>action.dataset.sidePanelAction==='review'?openReviewPanel():openUtilityPanel(action.dataset.sidePanelAction);$('#browserAddressForm').onsubmit=event=>{event.preventDefault();navigateBrowser($('#browserUrl').value)};$('#browserBack').onclick=()=>moveBrowserHistory(-1);$('#browserForward').onclick=()=>moveBrowserHistory(1);$('#browserRefresh').onclick=()=>browserState.index>=0&&navigateBrowser(browserState.history[browserState.index],{push:false});$('#bottomPanelTab').onclick=()=>setBottomPanelView();for(const action of document.querySelectorAll('[data-bottom-panel-action]'))action.onclick=()=>setBottomPanelView(action.dataset.bottomPanelAction);$('#reviewMode').onclick=()=>{reviewPreferences.mode=reviewPreferences.mode==='unified'?'split':'unified';saveReviewPreferences();renderChanges()};$('#reviewWrap').onclick=()=>{reviewPreferences.wrap=!reviewPreferences.wrap;saveReviewPreferences();renderChanges()};$('#reviewExpand').onclick=()=>{reviewPreferences.expanded=!reviewPreferences.expanded;saveReviewPreferences();renderChanges()};$('#reviewPatch').onclick=applyActiveReviewPatch;$('#composer').addEventListener('submit',submitPrompt);$('#prompt').addEventListener('input',handlePromptInput);$('#prompt').addEventListener('keydown',handlePromptKeydown);$('#threadSearch').addEventListener('input',event=>historyPages.change(event.target.value));$('#modelButton').addEventListener('click',toggleModelMenu);$('#modeButton').onclick=togglePermissionMenu;$('#confirmFullAccess').onclick=()=>{const action=pendingFullAccessAction;$('#fullAccessDialog').close();if(action==='enable')setPermissionVisibility('fullAccess',true);else setPermissionMode('full-access');pendingFullAccessAction='select'};$('#fullAccessDialog').addEventListener('close',()=>{pendingFullAccessAction='select';syncPermissionSettings()});document.querySelector('[data-composer-control="dictation"]').onclick=()=>toast('Dictation requires the native desktop audio bridge.');$('#newTask').onclick=startNewTask;$('#projectButton').onclick=openFolderPicker;$('#composerProjectButton').onclick=openFolderPicker;$('#projectlessOption').onclick=useProjectless;$('#accountButton').onclick=e=>{e.stopPropagation();if(state.account?.type==='chatgpt')toggleAccountMenu();else openSettings('general')};$('#folderGo').onclick=()=>loadFolders($('#folderPathInput').value);$('#folderPathInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();loadFolders(e.currentTarget.value)}};$('#folderUp').onclick=()=>folderBrowse.parent&&loadFolders(folderBrowse.parent);$('#folderConfirm').onclick=useSelectedFolder;$('#toggleSummaryPanel').onclick=()=>setSummaryPanelOpen($('#summaryPanel').hidden);$('#closeImageViewer').onclick=closeImageViewer;$('#imageViewerImage').onload=()=>{$('#imageViewerImage').hidden=false;$('#imageViewerError').hidden=true};$('#imageViewerImage').onerror=()=>{$('#imageViewerImage').hidden=true;$('#imageViewerError').hidden=false};$('#imageViewer').addEventListener('click',event=>{if(event.target===event.currentTarget)closeImageViewer()});$('#imageViewer').addEventListener('close',()=>{const image=$('#imageViewerImage');image.removeAttribute('src');if(imageViewerReturnFocus?.isConnected)imageViewerReturnFocus.focus();imageViewerReturnFocus=null});
 $('#productModeButton').onclick=()=>toast('Codex mode');$('#sidebarSearchButton').onclick=event=>{event.stopPropagation();setSidebarSearchOpen($('#sidebarSearchPanel').hidden)};$('#sidebarSearchClose').onclick=()=>setSidebarSearchOpen(false);$('#sidebarHelpButton').onclick=event=>{event.stopPropagation();setSidebarHelpOpen($('#sidebarHelpMenu').hidden)};$('#sidebarHelpSettings').onclick=()=>{setSidebarHelpOpen(false);openSettings('general-settings')};$('#sidebarHelpShortcuts').onclick=()=>{setSidebarHelpOpen(false);openSettings('keyboard-shortcuts')};$('#accountSettings').onclick=()=>openSettings('general-settings');$('#accountProfile').onclick=()=>openSettings('profile');$('#accountUsage').onclick=()=>openSettings('profile');$('#accountShortcuts').onclick=()=>openSettings('keyboard-shortcuts');for(const button of document.querySelectorAll('[data-settings-page]'))button.onclick=()=>setSettingsPage(button.dataset.settingsPage);$('#settingsAutoReviewToggle').onchange=event=>setPermissionVisibility('autoReview',event.currentTarget.checked);$('#settingsTaskNotifyToggle').onchange=event=>setTaskNotifyEnabled(event.currentTarget.checked);$('#settingsFullAccessToggle').onchange=event=>{if(!event.currentTarget.checked){setPermissionVisibility('fullAccess',false);return}event.currentTarget.checked=false;pendingFullAccessAction='enable';const dialog=$('#fullAccessDialog');if(!dialog.open)dialog.showModal()};$('#accountLogout').onclick=async()=>{if(!confirm('Log out?'))return;try{await rpc('account/logout');toggleAccountMenu(false);await loadAccount(true)}catch(error){toast(error.message)}};$('#settingsDialog').addEventListener('cancel',event=>{event.preventDefault();closeSettings()});
 $('#languageSelect').value=i18n.preference;
 $('#languageSelect').onchange=event=>i18n.setPreference(event.currentTarget.value);
@@ -1528,7 +1663,7 @@ async function boot(){const savedProject=preferences.getItem('codex-webui-projec
   if(response.ok)state.config=await response.json();
 }catch{}
 if(!state.config){toast(accounts?'当前工作站离线，请从左下角切换账号。':'工作站连接失败，请刷新页面。',6500);return}
-if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
-const switcher=accounts?installAccountSwitcher({state,toast,resizePrompt,loadInitial,openThread}):null;
+if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');if(!preferences.getItem(ACTIVE_THREAD_STORAGE_KEY))restoreDraft(projectDraft());refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
+const switcher=accounts?installAccountSwitcher({state,toast,resizePrompt,loadInitial,openThread,markedImages}):null;
 installPanelResize();
 boot();

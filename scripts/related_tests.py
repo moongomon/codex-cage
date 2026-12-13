@@ -1,0 +1,318 @@
+"""Select small, offline test sets for the current Codex Cage change."""
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "webui"
+DEPLOY = "ops/codex-cage-deploy"
+# Keys are feature scopes. Values are unit test stems, never integration suites.
+UNITS = {
+    "working": "turn-clock working-indicator live-session-service i18n",
+    "accounts": "account-hub profile-security profile-service",
+    "history": "shared-conversations turn-working",
+    "queue": "turn-queue turn-working",
+    "drafts": "turn-working",
+    "files": "file-search file-service folders image-service",
+    "git": "project-service review-service review-state workspace-context",
+    "schedules": "schedules",
+    "ui": "ui-core codex-surfaces",
+    "auth": "server-security password-store",
+    "bridge": "server-security bridge-errors",
+    "browser": "browser-panel",
+    "terminal": "terminal-service",
+    "tools": "",
+}
+# Only standalone fixtures which do not send prompts to real accounts.
+BROWSERS = {
+    "working": "working-indicator",
+    "accounts": "enroll",
+    "history": "history-drafts",
+    "drafts": "history-drafts file-download",
+    "queue": "history-drafts",
+    "files": "file-download",
+}
+EXTRA = {
+    "turn-clock": "working",
+    "live-session-service": "working",
+    "account-hub": "accounts",
+    "account-routing": "accounts history",
+    "account-switcher": "accounts",
+    "auth-bootstrap": "accounts auth",
+    "profile-service": "accounts",
+    "provision": "accounts",
+    "attention": "queue",
+    "account-state": "queue schedules",
+    "turn-queue": "queue",
+    "edit-service": "drafts",
+    "shared-conversations": "history",
+    "thread-history": "history",
+    "drafts": "drafts",
+    "attachments": "drafts",
+    "conversation-scroll": "drafts",
+    "folder-service": "files git",
+    "preview": "files",
+    "project-service": "git",
+    "review-service": "git",
+    "terminal-worker": "terminal",
+    "annotations": "browser",
+    "panel-resize": "ui",
+    "codex-brand": "ui",
+    "desktop": "ui git schedules",
+    "server": "bridge",
+    "app": "ui",
+    "style": "ui",
+    "index": "ui",
+    "schedules": "schedules",
+}
+PYTHON = {
+    "accounts": ("scripts", "test_accounts.py"),
+    "account_broker": ("scripts", "test_account_broker.py"),
+    "account_update": ("scripts", "test_account_update.py"),
+    "deploy": (DEPLOY, "test_deploy.py"),
+    "continuation": (DEPLOY, "test_continuation.py"),
+    "related_tests": ("scripts", "test_related_tests.py"),
+}
+# The two monolithic entrypoints contain several independent features.
+HINTS = {
+    "working": (
+        "turnworkingindicator",
+        "workingindicator",
+        "workingclock",
+        "turnruntime",
+        "activeturnid",
+        "turn-clock",
+    ),
+    "accounts": ("profile", "accountswitcher", "account-hub"),
+    "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
+    "history": ("historypages", "threadsearch", "cage/", "openthread", "thread/list"),
+    "queue": ("queue", "attention", "serverrequest"),
+    "git": ("review", "projectaction", "worktree"),
+    "files": ("/api/files", "uploadroot", "filetree"),
+    "schedules": ("schedules",),
+    "terminal": ("terminal",),
+    "browser": ("browserpanel", "browserurl"),
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT).decode(
+        errors="surrogateescape"
+    )
+
+
+def changes(base, staged=False):
+    flags = ["--cached"] if staged else []
+    if base == "new-branch":
+        # A newly pushed branch has an all-zero 'before' SHA. Use the
+        # merge base with the default branch when available.
+        default = os.environ.get("CAGE_DEFAULT_BRANCH", "main")
+        ref = "refs/remotes/origin/" + default
+        if (
+            subprocess.run(
+                ["git", "show-ref", "--verify", "--quiet", ref], check=False, cwd=ROOT
+            ).returncode
+            == 0
+        ):
+            base = git("merge-base", ref, "HEAD").strip()
+        else:
+            base = "HEAD"
+        if base in ("HEAD", git("rev-parse", "HEAD").strip()):
+            parents = git("rev-list", "--parents", "-n", "1", "HEAD").split()
+            if len(parents) == 1:
+                return set(git("ls-files", "-z").split("\0")) - {""}, set()
+            base = parents[1]
+    if base:
+        base = git(
+            "rev-parse", "--verify", "--end-of-options", base + "^{commit}"
+        ).strip()
+        flags.append(base)
+    elif not staged:
+        flags.append("HEAD")
+    paths = set(
+        git("diff", "--name-only", "--no-renames", "-z", *flags, "--").split("\0")
+    )
+    if not staged:
+        paths.update(
+            git("ls-files", "-z", "--others", "--exclude-standard").split("\0")
+        )
+    paths.discard("")
+    hints = set()
+    for path in paths & {"webui/public/app.js", "webui/server.ts"}:
+        diff = git("diff", "--no-ext-diff", "--unified=0", *flags, "--", path)
+        lines = "\n".join(
+            s for s in diff.lower().splitlines() if s.startswith(("+", "-", "@@"))
+        )
+        hints.update(
+            scope for scope, words in HINTS.items() if any(w in lines for w in words)
+        )
+    return paths, hints
+
+
+def plan(paths, scopes, level="related"):
+    scopes = set(scopes)
+    units, browser, python, checks = set(), set(), set(), set()
+    unit_files = {
+        p.name.split(".")[0]: p.name
+        for p in (WEB / "tests").glob("*.test.*")
+        if p.suffix in (".js", ".ts")
+        and p.name not in ("app-server.integration.test.ts", "review-api.test.ts")
+    }
+    for path in paths:
+        name = Path(path).stem
+        if path.endswith(".md") or path.startswith("docs/"):
+            continue
+        if path in ("cage", "scripts/start.sh", "scripts/fetch-vendor.sh"):
+            checks.add(("bash" if path != "scripts/start.sh" else "sh", "-n", path))
+        if path in (
+            "cage",
+            "docker-compose.yml",
+            ".env.example",
+            "Dockerfile",
+            "scripts/start.sh",
+        ):
+            checks.add(("docker", "compose", "config", "-q"))
+            python.add(PYTHON["accounts"])
+        if path.startswith(("scripts/", DEPLOY + "/")) and path.endswith(".py"):
+            target = name.removeprefix("test_")
+            if target in PYTHON:
+                python.add(PYTHON[target])
+            elif name.startswith("test_") and (ROOT / path).is_file():
+                python.add((str(Path(path).parent), Path(path).name))
+            else:
+                raise ValueError(
+                    "Map the new Python module in PYTHON or pass --scope: " + path
+                )
+        if path in ("scripts/accounts.py", "scripts/account_broker.py"):
+            python.update((PYTHON["accounts"], PYTHON["account_broker"]))
+        if path == "scripts/account_update.py":
+            python.add(PYTHON["continuation"])
+        if path.startswith("webui/tests/"):
+            file = Path(path).name
+            if file in unit_files.values():
+                units.add(file.split(".")[0])
+            elif (
+                file.endswith(".e2e.mjs")
+                and file.removesuffix(".e2e.mjs") in " ".join(BROWSERS.values()).split()
+            ):
+                browser.add(file.removesuffix(".e2e.mjs"))
+            elif file.endswith((".js", ".ts", ".mjs")) and (ROOT / path).exists():
+                print("Separate integration fixture, not executed:", path)
+            continue
+        if path.startswith("webui/"):
+            if name in unit_files:
+                units.add(name)
+            scopes.update(EXTRA.get(name, "").split())
+            if path in (
+                "webui/server.ts",
+                "webui/public/app.js",
+                "webui/package.json",
+                "webui/bun.lock",
+            ) or (
+                name not in unit_files
+                and name not in EXTRA
+                and path.endswith((".js", ".ts"))
+            ):
+                checks.add(("bun", "run", "check"))
+    if ".github/workflows/checks.yml" in paths:
+        scopes.add("tools")
+    if "tools" in scopes:
+        python.add(PYTHON["related_tests"])
+    for scope in scopes:
+        units.update(UNITS[scope].split())
+        browser.update(BROWSERS.get(scope, "").split())
+    if level == "browser":
+        if not browser:
+            raise ValueError(
+                "No standalone browser fixture matched. Choose a feature with a browser fixture."
+            )
+        return [
+            (
+                WEB,
+                (
+                    "bun",
+                    "build",
+                    "public/app.js",
+                    "--target=browser",
+                    "--outfile=public/app.bundle.js",
+                ),
+            )
+        ] + [(WEB, ("bun", f"tests/{name}.e2e.mjs")) for name in sorted(browser)]
+    result = [(WEB if cmd[0] == "bun" else ROOT, cmd) for cmd in sorted(checks)]
+    for folder, file in sorted(python):
+        result.append(
+            (ROOT, ("python3", "-m", "unittest", "discover", "-s", folder, "-p", file))
+        )
+    if level == "fast":
+        units.difference_update({"working-indicator", "turn-working"})
+        if not units and not result and scopes:
+            raise ValueError("This feature needs the related layer. Omit --level fast.")
+    if units:
+        result.append(
+            (
+                WEB,
+                (
+                    "bun",
+                    "test",
+                    *("./tests/" + unit_files[name] for name in sorted(units)),
+                ),
+            )
+        )
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--scope", action="append", choices=sorted(UNITS))
+    source.add_argument("--base", help="Compare the checkout with a Git commit")
+    source.add_argument("--staged", action="store_true")
+    source.add_argument(
+        "--path", action="append", help="Repository-relative changed path, repeatable"
+    )
+    parser.add_argument(
+        "--level", choices=["fast", "related", "browser"], default="related"
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="Install frozen Bun dependencies only when the plan uses Bun",
+    )
+    args = parser.parse_args()
+    paths, scopes = (
+        (args.path or [], args.scope or [])
+        if args.scope or args.path
+        else changes(args.base, args.staged)
+    )
+    try:
+        commands = plan(paths, scopes, args.level)
+    except ValueError as error:
+        parser.error(str(error))
+    if not commands:
+        print(
+            "No matching offline tests at this level. Use --scope to select a feature."
+        )
+    if args.ci and any(cwd == WEB for cwd, _ in commands):
+        commands.insert(0, (WEB, ("bun", "install", "--frozen-lockfile")))
+    for cwd, cmd in commands:
+        print(f"[{cwd.relative_to(ROOT)}] {shlex.join(cmd)}", flush=True)
+        if not args.dry_run:
+            env = os.environ.copy()
+            if cmd[:2] == ("bun", "test") or cmd[0] == "python3":
+                # Git fixtures create synthetic identities in disposable repos.
+                env["GIT_CONFIG_GLOBAL"] = os.devnull
+            if cmd[0] == "docker":
+                env.update(WEBUI_PASSWORD="fixture", BROWSER_PASSWORD="fixture")
+            subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

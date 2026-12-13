@@ -2,14 +2,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpath, mkdtemp } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { resolveBrowsePath } from './folder-service.js';
+import { projectDirectory, resolveBrowsePath } from './folder-service.js';
 
 const run=promisify(execFile);
 const identities=(process.env.CODEX_GIT_IDENTITIES||'').split(',').filter(id=>/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(id));
 const locks=new Set();
 export async function projectAction({cwd,action,branch,identity,message,path},roots){
   const allowed=async dir=>resolveBrowsePath(await realpath(dir),roots);
-  const options={cwd:await allowed(cwd),timeout:30000,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};
+  const options={cwd:await allowed(projectDirectory(cwd,roots[0])),timeout:30000,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};
   const git=async(...args)=>(await run('git',args,options)).stdout.trimEnd();
   const root=await allowed(await git('rev-parse','--show-toplevel'));
   options.cwd=root;

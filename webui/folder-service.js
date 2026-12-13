@@ -39,3 +39,18 @@ export function defaultBrowseRoots(home = homedir()) {
 export function isDirectory(path) {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
+
+// Docker bind mounts do not resolve through realpath like symlinks do.
+// Only map the configured alias when both directory pairs identify the same objects.
+export function projectDirectory(input, root, home = homedir()) {
+  const alias = resolve(home, 'projects');
+  const path = resolve(input);
+  if (!inside(path, alias)) return input;
+  const target = resolve(root, path.slice(alias.length + 1));
+  const same = (left, right) => {
+    const a = statSync(left, {bigint:true}), b = statSync(right, {bigint:true});
+    return a.isDirectory() && a.dev === b.dev && a.ino === b.ino;
+  };
+  if (same(alias,root) && same(path,target)) return target;
+  return input;
+}

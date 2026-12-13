@@ -1,28 +1,26 @@
-import {mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, realpathSync} from 'node:fs';
-import {dirname} from 'node:path';
-import {resolveBrowsePath} from './folder-service.js';
+import {readFileSync, existsSync, realpathSync} from 'node:fs';
+import {saveState} from './account-state.js';
+import {projectDirectory,resolveBrowsePath} from './folder-service.js';
 
 export class Schedules {
   constructor(file,roots,request){
     this.file=file;this.roots=roots;this.request=request;
-    this.jobs=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
+    this.jobs=file&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
   }
-  save(){
-    mkdirSync(dirname(this.file),{recursive:true,mode:0o700});
-    const tmp=this.file+'.'+crypto.randomUUID();
-    writeFileSync(tmp,JSON.stringify(this.jobs),{flag:'wx',mode:0o600});
-    renameSync(tmp,this.file);
+  save(){ saveState(this.file,this.jobs); }
+  directory(path){
+    return resolveBrowsePath(realpathSync(projectDirectory(path,this.roots[0])),this.roots);
   }
   change({action,id,cwd,text,time}){
     if(action==='add'){
       if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!text?.trim()||text.length>8000||this.jobs.length>=30)
         throw Error('请检查任务内容、时间和数量。');
-      this.jobs.push({id:crypto.randomUUID(),cwd:resolveBrowsePath(realpathSync(cwd),this.roots),time,text,enabled:true,runs:[]});
+      this.jobs.push({id:crypto.randomUUID(),cwd:this.directory(cwd),time,text,enabled:true,runs:[]});
     }else if(action!=='list'){
       const job=this.jobs.find(j=>j.id===id);
       if(!job)throw Error('找不到任务');
       if(action==='remove')this.jobs.splice(this.jobs.indexOf(job),1);
-      else if(action==='toggle')job.enabled=!job.enabled;
+      else if(action==='toggle'){job.enabled=!job.enabled;delete job.needsOwner;}
       else throw Error('未知操作');
     }
     if(action!=='list')this.save();
@@ -36,7 +34,7 @@ export class Schedules {
       job.runs.unshift(run);job.runs.length=Math.min(job.runs.length,10);
       this.save();
       try{
-        const cwd=resolveBrowsePath(realpathSync(job.cwd),this.roots);
+        const cwd=this.directory(job.cwd);
         const {thread}=await this.request('thread/start',{cwd,sandbox:'read-only',approvalPolicy:'never'});
         run.threadId=thread.id;run.status='已启动';
         await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}]});

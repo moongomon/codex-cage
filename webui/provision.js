@@ -15,12 +15,18 @@ export async function brokerRequest(path, endpoint, body) {
 }
 
 export function createRegistry(profiles, path) {
-  const fixed=new Map(profiles);
+  let fixed=new Map(profiles);
   let syncing;
   async function refresh(){
     const rows=await brokerRequest(path,'routes');
     if(!Array.isArray(rows)) throw Error('Invalid profile registry');
     const extra=rows.length?readProfiles(JSON.stringify(rows)):new Map();
+    // Compose returns all enabled accounts, starting with default. Older
+    // enrollment-only controllers send additions without the primary.
+    if(extra.has('default')){
+      if(rows[0].id!=='default')throw Error('Invalid primary profile');
+      fixed=extra;
+    }
     const combined=new Map(fixed);
     for(const [id,p] of extra) if(!fixed.has(id)) combined.set(id,p);
     const primary=fixed.get('default');

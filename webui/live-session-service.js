@@ -115,12 +115,14 @@ export function applyRolloutEvent(state, event) {
     state.userSequence = 0;
     state.patchSequence = 0;
     state.compactionSequence = 0;
+    const startedAt=Number.isFinite(payload.started_at)&&payload.started_at>0
+      ? payload.started_at : Date.parse(event.timestamp)/1000;
     state.turn = {
       id: payload.turn_id,
       status: "inProgress",
       itemsView: "full",
       items: [],
-      ...(Number.isFinite(payload.started_at) ? { startedAt: payload.started_at } : {}),
+      ...(Number.isFinite(startedAt)&&startedAt>0 ? {startedAt} : {}),
     };
     return state;
   }

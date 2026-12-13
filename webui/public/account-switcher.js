@@ -39,7 +39,7 @@ export function usageText(usage) {
     }).join('\n');
 }
 
-export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
+export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages}) {
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
   const trigger = document.getElementById('switchAccount');
@@ -66,10 +66,10 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
       sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
         id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,
         bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=2,
-        draft:prompt.value,attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
+        draft:prompt.value,images:[...markedImages],attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
       }));
-    } else if ((prompt.value.trim() || state.attachments?.length) && !confirm('切换会丢弃当前未发送的草稿。仍要切换吗？')) return;
+    } else if ((prompt.value.trim() || state.attachments?.length) && !confirm('草稿仅保存在当前浏览器的原账号中，继续切换吗？')) return;
     const address = new URL('/',location.origin);
     address.searchParams.set('account',target.id);
     if (thread) address.searchParams.set('thread',thread);
@@ -132,7 +132,6 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
         for (const t of threads.data) {
           recent.append(button((t.status?.type==='active'?'● ':'')+attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
             if(!active)return visit(profile,t.id);
-            if(prompt.value.trim()&&!confirm('打开会话会丢弃当前草稿。继续吗？'))return;
             dialog.close();void openThread(t.id,t);
           }));
         }
@@ -206,12 +205,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
     return data;
   }
   async function updateProfiles(){
-    const response=await fetch('/api/profiles',{cache:'no-store'});
+    const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(9000)});
     if(!response.ok)throw Error('无法刷新账号列表。');
     const next=await response.json();
     if(!Array.isArray(next))throw Error('账号列表不可用。');
     const fresh=next.find(p=>p.id===current.id);
-    if(fresh)Object.assign(current,fresh);
+    if(fresh){Object.assign(current,fresh);label.textContent=current.name;}
     profiles.splice(0,profiles.length,...next.map(p=>p.id===current.id?current:p));
   }
   function addForm({nextPort,limits}){
@@ -231,8 +230,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
     const sharing=node('label','', 'enroll-check');
     const shared=Object.assign(node('input'),{type:'checkbox',name:'shared',checked:true});
     sharing.append(shared,'共享项目和会话列表');
-    const hint=node('small','登录环境独立。跨账号第一次发送消息前会再次确认。');
-    shared.onchange=()=>{hint.textContent=shared.checked?'登录环境独立。跨账号第一次发送消息前会再次确认。':'使用独立项目目录和会话列表。';};
+    const hint=node('small','登录环境独立。首次发送时会自动携带共享会话的文字历史。');
+    shared.onchange=()=>{hint.textContent=shared.checked?'登录环境独立。首次发送时会自动携带共享会话的文字历史。':'使用独立项目目录和会话列表。';};
     const error=node('p');error.setAttribute('role','alert');
     const add=button('创建并获取授权链接',null);add.type='submit';add.disabled=!nextPort;
     const footer=node('footer');footer.append(button('返回',show),add);
@@ -366,7 +365,20 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread}) {
     policies.append(node('summary','政策提醒'),option,results);
     dialog.append(policies);render();
   }
-  trigger.onclick=show;
+  trigger.onclick=async()=>{
+    page('账号工作站');
+    const version=generation;
+    dialog.append(node('p','正在刷新账号列表…'));
+    try{
+      await updateProfiles();
+      if(version===generation)show();
+    }catch{
+      if(version===generation){
+        show();
+        dialog.prepend(node('p','刷新失败，当前显示上次获取的账号。'));
+      }
+    }
+  };
   let checked=false, wasSignedIn=false;
   return {
     takeView(id){

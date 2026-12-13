@@ -156,7 +156,62 @@ test('attachment references are opt-in and contain only recognized upload locati
 test('reject oversize history rather than silently truncating it',async()=>{
   const {service,threads,calls}=fixture();
   threads.get('a:one').turns=[turn('t3','文'.repeat(61000))];
-  const result=await send(service,b,await read(service));
+  const thread=await read(service);
+  expect(thread.cageHistoryLimit).toBe(180000);
+  expect(thread.cageHistoryBytes).toBeGreaterThan(183000);
+  const result=await send(service,b,thread);
   expect(result.error).toContain('过长');
   expect(calls.some(x=>x.method==='thread/start')).toBe(false);
+});
+
+test('history pages and searches retain separate worker cursors and filter other private threads',async()=>{
+  const calls=[];
+  let offline=true;
+  const service=new Conversations(profiles,async(p,method,params)=>{
+    calls.push([p.id,method,params.cursor]);
+    if(p.id==='b'&&offline)throw Error('offline');
+    const t={...root(),id:p.id+(params.cursor||'first'),gitInfo:{branch:'branch',repositoryUrl:'private'}};
+    if(p.id==='b'&&!params.cursor)t.originator='other';
+    return {data:[method==='thread/search'?{thread:t,snippet:'needle'}:t],
+      nextCursor:p.id==='b'&&!params.cursor?'second':null};
+  },':memory:');
+  try{
+    const first=await service.list(a);
+    expect(first.nextCursor).toEqual({b:null});
+    expect(first.unavailable).toEqual(['b']);
+    offline=false;
+    const second=await service.list(a,{cursor:first.nextCursor});
+    expect(second.data).toEqual([]);
+    expect(second.nextCursor).toEqual({b:'second'});
+    const last=await service.list(a,{cursor:second.nextCursor});
+    expect(last.nextCursor).toBeNull();
+    expect(last.data[0].gitInfo).toEqual({branch:'branch'});
+    expect(calls).toEqual([['a','thread/list',null],['b','thread/list',null],['b','thread/list',null],['b','thread/list','second']]);
+    const result=await service.dispatch(a,{method:'cage/list',params:{searchTerm:'needle'}});
+    expect(result.result.data.map(t=>t.id)).toEqual(['afirst']);
+    expect(result.result.data[0].searchSnippet).toBe('needle');
+    expect(calls.at(-1)[1]).toBe('thread/search');
+    await expect(service.list(a,{cursor:{b:[]}})).rejects.toThrow();
+  }finally{service.db.close()}
+});
+
+test('searching pre-switch messages opens the current writer and skips archived successors',async()=>{
+  const {service,worker}=fixture();
+  const {result}=await send(service,b,await read(service));
+  expect(result.threadId).toBe('one');
+  let archived=false;
+  service.call=async(p,method,params)=>{
+    if(method==='thread/search')return {data:p.id==='a'?[{thread:root(),snippet:'first'}]:[]};
+    expect(method).toBe('thread/list');
+    expect(params.includedThreadIds).toEqual(['thread1']);
+    expect(params.archived).toBe(false);
+    return archived?{data:[]}:worker(p,method,params);
+  };
+  try{
+    const result=await service.list(a,{searchTerm:'first'});
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0]).toMatchObject({id:'thread1',cageRoot:'one',cageOwner:'b',searchSnippet:'first'});
+    archived=true;
+    expect((await service.list(a,{searchTerm:'first'})).data).toEqual([]);
+  }finally{service.db.close()}
 });

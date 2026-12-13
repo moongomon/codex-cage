@@ -1,6 +1,6 @@
 # <img src="webui/public/favicon.svg" width="32" alt=""> Codex Cage
 
-[English](README.en.md) · [配置](.env.example) · [贡献指南](CONTRIBUTING.md) · [多账号（实验）](docs/accounts.md) · [GPL-3.0-only](LICENSE)
+[English](README.en.md) · [路线图](docs/roadmap.md) · [配置](.env.example) · [贡献指南](CONTRIBUTING.md) · [多账号（实验）](docs/accounts.md) · [GPL-3.0-only](LICENSE)
 
 自托管的 Codex 网页工作站
 

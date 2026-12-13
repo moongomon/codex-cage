@@ -1,0 +1,82 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import related_tests as selector
+
+
+class Selection(unittest.TestCase):
+    def commands(self, *paths, scopes=(), level="related"):
+        return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
+
+    def test_docs_do_not_launch_anything(self):
+        self.assertEqual(self.commands("docs/accounts.md", "README.md"), [])
+
+    def test_working_layers(self):
+        fast = self.commands("webui/public/turn-clock.js", level="fast")
+        self.assertEqual(len(fast), 1)
+        self.assertIn("turn-clock.test.js", fast[0])
+        self.assertNotIn("working-indicator.test.js", fast[0])
+        related = self.commands(scopes=["working"])
+        self.assertIn("working-indicator.test.js", related[0])
+        self.assertNotIn("turn-working.test.js", related[0])
+        self.assertNotIn("test:unit", related[0])
+        browser = self.commands(scopes=["working"], level="browser")
+        self.assertTrue(browser[0].startswith("bun build public/app.js"))
+        self.assertEqual(browser[1:], ["bun tests/working-indicator.e2e.mjs"])
+
+    def test_direct_unit_and_mixed_changes_are_deduplicated(self):
+        plan = self.commands(
+            "webui/tests/i18n.test.ts",
+            "webui/public/i18n.js",
+            "scripts/account_update.py",
+        )
+        self.assertEqual(sum("i18n.test.ts" in cmd for cmd in plan), 1)
+        self.assertEqual(len(plan), 3)
+        self.assertTrue(any("test_continuation.py" in cmd for cmd in plan))
+
+    def test_real_account_fixtures_are_never_inferred(self):
+        self.assertEqual(
+            self.commands(
+                "webui/tests/app-server.integration.test.ts",
+                "webui/tests/review-api.test.ts",
+            ),
+            [],
+        )
+        with self.assertRaises(ValueError):
+            self.commands("webui/tests/shared-conversations.e2e.mjs", level="browser")
+
+    def test_git_scope_includes_untracked_and_deletions_but_staged_is_precise(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(selector, "ROOT", Path(tmp)),
+        ):
+
+            def git(*args):
+                subprocess.run(
+                    ["git", *args], cwd=tmp, check=True, stdout=subprocess.DEVNULL
+                )
+
+            git("init", "-b", "main")
+            app = Path(tmp, "webui/public/app.js")
+            app.parent.mkdir(parents=True)
+            app.write_text("const workingClock=1;\n")
+            git("add", ".")
+            git(
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "base",
+            )
+            app.unlink()
+            git("add", "-u")
+            Path(tmp, "new.js").write_text("")
+            staged, hints = selector.changes(None, True)
+            self.assertEqual(staged, {"webui/public/app.js"})
+            self.assertEqual(hints, {"working"})
+            self.assertEqual(selector.changes("HEAD")[0], staged | {"new.js"})

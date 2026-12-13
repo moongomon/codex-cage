@@ -47,7 +47,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,state,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,state,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -92,7 +92,7 @@ export function threadActions({rpc,state,renderThreads,renderHeader,refreshThrea
         close();await openThread(result.thread.id,result.thread);await refreshThreadList();
       }),
       button('归档',async()=>{
-        await rpc('thread/archive',{threadId});close();
+        await rpc('thread/archive',{threadId});close();removeThread(thread);
         if(state.active?.id===threadId)startNewTask();
         await refreshThreadList();
       }),
@@ -204,7 +204,7 @@ export async function renderSchedules(rows,rpc,cwd,open){
     if(!list.isConnected)return;
     list.replaceChildren();
     const title=document.createElement('strong');
-    title.textContent='每天运行 · '+zone+' · 只读检查';
+    title.textContent='每天运行 · '+zone+' · 只读检查'+(accounts?' · '+accounts.current.name:'');
     const time=document.createElement('input');time.type='time';time.value='09:00';
     const text=document.createElement('textarea');text.placeholder='例如，整理昨天的代码变更';
     list.append(title,cwd,text,time,button('创建任务',()=>{
@@ -214,7 +214,11 @@ export async function renderSchedules(rows,rpc,cwd,open){
     for(const job of jobs){
       const row=document.createElement('div');
       row.textContent=job.time+' · '+job.cwd+'\n'+job.text+'\n';
-      row.append(button(job.enabled?'暂停':'恢复',()=>update({action:'toggle',id:job.id})),
+      if(job.needsOwner)row.append('旧版任务已暂停。请只在一个账号中启用。');
+      row.append(button(job.enabled?'暂停':'恢复',()=>{
+        if(job.needsOwner&&!confirm('确定由当前账号每天执行？请先确认其他账号未启用同一任务。'))return;
+        return update({action:'toggle',id:job.id});
+      }),
         button('删除',()=>{if(confirm('删除此定时任务？'))return update({action:'remove',id:job.id});}));
       for(const run of job.runs){
         const label=run.day+' · '+run.status;

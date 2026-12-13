@@ -36,3 +36,33 @@ test('schedules pause after account authorization is lost',async()=>{
     expect(s.jobs[0].runs[0].status).toContain('Sign in required');
   }finally{rmSync(cwd,{recursive:true,force:true});}
 });
+
+import {accountState} from '../account-state.js';
+test('shared HOME has private worker schedules and legacy jobs require an explicit owner',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'shared-daily-'));
+  try{
+    const sent=[];
+    const schedules=(name,worker=true)=>{
+      const {daily}=accountState(home,join(home,name),worker);
+      return new Schedules(daily,[home],async method=>{
+        if(method==='turn/start')sent.push(name);
+        return {thread:{id:name}};
+      });
+    };
+    const add={action:'add',cwd:home,time:'12:34',text:'check'};
+    const day=new Date(2026,1,1,12,34);
+    schedules('single',false).change(add);
+    const a=schedules('a'),b=schedules('b');
+    expect(a.jobs[0].needsOwner).toBe(true);
+    expect(b.jobs[0].enabled).toBe(false);
+    a.change({action:'toggle',id:a.jobs[0].id});
+    await Promise.all([a.tick(day),b.tick(day)]);
+    expect(sent).toEqual(['a']);
+    expect(schedules('single',false).jobs[0].runs).toEqual([]);
+    b.change({...add,text:'second'});
+    await Promise.all([schedules('a').tick(day),schedules('b').tick(day)]);
+    expect(sent).toEqual(['a','b']);
+    expect(schedules('a').jobs).toHaveLength(1);
+    expect(schedules('b').jobs).toHaveLength(2);
+  }finally{rmSync(home,{recursive:true,force:true});}
+});

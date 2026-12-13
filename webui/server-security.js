@@ -7,7 +7,7 @@ const BROWSER_RPC_METHODS = new Set([
   "permissionProfile/list",
   "account/logout",
   "account/rateLimits/read",
-  "thread/list",
+  "thread/list", "thread/search",
   "thread/read",
   "thread/delete",
   "thread/fork",

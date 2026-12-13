@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { sharedDirectory } from './public/account-routing.js';
 import { rpcErrorPayload } from './public/bridge-errors.js';
 
+const historyLimit=180000;
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
 const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start',
@@ -77,24 +78,72 @@ export class Conversations {
     return other;
   }
 
-  async list(profile) {
-    const pages = await Promise.all([...this.profiles.values()].filter(p=>p.shared).map(async p=>{
-      try {
-        const {data} = await this.call(p,'thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'});
-        return data.filter(t=>(p===profile || shareable(t)) && !this.successor(t.id)).map(t=>{
-          const link=this.db.query('SELECT title,root FROM links WHERE target=?').get(t.id);
-          const base=p===profile?t:{id:t.id,cwd:t.cwd,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
-            name:t.name,preview:t.preview,status:t.status,model:t.model};
-          return {...base,name:t.name||link?.title||null,cageOwner:p.id,cageRoot:link?.root||t.id};
-        });
-      } catch(error) {
-        if (p===profile) throw error;
-        return [];
+  // A text match may belong to an older native thread. Return only the
+  // current, non-archived conversation and never reopen its previous writer.
+  async searchHeads(profile,entries){
+    const moved=new Map(),hits=[];
+    for(const {thread, snippet} of entries){
+      if(!shareable(thread)&&this.successor(thread.id))continue;
+      let id=thread.id,owner=profile.id;
+      const visited=new Set();
+      for(let next;(next=this.successor(id));){
+        if(visited.has(id))throw Error(stale);
+        visited.add(id);
+        id=next.target;
+        owner=next.next;
       }
-    }));
-    return {data:pages.flat().sort((a,b)=>(b.recencyAt||b.updatedAt)-(a.recencyAt||a.updatedAt))};
+      if(!visited.size){hits.push({thread,snippet,owner:profile});continue}
+      if(!this.profiles.get(owner)?.shared)continue;
+      if(!moved.has(owner))moved.set(owner,new Map());
+      moved.get(owner).set(id,snippet);
+    }
+    for(const [id,matches] of moved){
+      const owner=this.source(profile,id);
+      const {data}=await this.call(owner,'thread/list',{includedThreadIds:[...matches.keys()],limit:50,archived:false});
+      for(const thread of data){
+        if(matches.has(thread.id)&&shareable(thread))hits.push({thread,owner,snippet:matches.get(thread.id)});
+      }
+    }
+    return hits;
   }
 
+  async list(profile,{cursor=null,searchTerm=''}={}) {
+    if(typeof searchTerm!=='string'||searchTerm.length>4096)throw Error('搜索词过长。');
+    const query=searchTerm.trim();
+    if(cursor!==null&&(!cursor||typeof cursor!=='object'||Array.isArray(cursor)))throw Error('分页参数无效。');
+    // Every worker has its own opaque cursor. Missing keys are exhausted workers.
+    const workers=[...this.profiles.values()].filter(p=>p.shared&&(!cursor||Object.hasOwn(cursor,p.id)));
+    const pages=await Promise.all(workers.map(async p=>{
+      const position=cursor?.[p.id]??null;
+      if(position!==null&&(typeof position!=='string'||position.length>65536))throw Error('分页参数无效。');
+      try {
+        const result=await this.call(p,query?'thread/search':'thread/list',{
+          limit:50,sortKey:'recency_at',sortDirection:'desc',cursor:position,...(query?{searchTerm:query}:{})
+        });
+        const data=[];
+        const entries=query?await this.searchHeads(p,result.data):result.data.map(thread=>({thread,owner:p}));
+        for(const {thread:t,owner,snippet} of entries){
+          if((owner.id!==profile.id&&!shareable(t))||this.successor(t.id))continue;
+          const link=this.db.query('SELECT title,root FROM links WHERE target=?').get(t.id);
+          const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
+            name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
+          data.push({...base,name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
+            ...(query?{searchSnippet:snippet}:{})});
+        }
+        const next=result.nextCursor;
+        return {id:p.id,data,next:next&&next!==position?next:null};
+      }catch(error){
+        if(p.id===profile.id)throw error;
+        return {id:p.id,data:[],failed:true,next:position};
+      }
+    }));
+    const next=pages.filter(page=>page.next||page.failed);
+    return {
+      data:[...new Map(pages.flatMap(page=>page.data).map(t=>[t.cageRoot,t])).values()].sort((a,b)=>(b.recencyAt||b.updatedAt)-(a.recencyAt||a.updatedAt)),
+      nextCursor:next.length?Object.fromEntries(next.map(page=>[page.id,page.next])):null,
+      unavailable:pages.filter(page=>page.failed).map(page=>page.id)
+    };
+  }
   async read(profile,{threadId,owner}) {
     let id=threadId, sourceId=owner||profile.id;
     const visited=new Set();
@@ -106,18 +155,18 @@ export class Conversations {
     }
     const source=this.source(profile,sourceId);
     const {thread:t}=await this.call(source,'thread/read',{threadId:id,includeTurns:true});
-    if(t.id!==id || (source!==profile && !shareable(t))) throw Error('此会话不在共享工作区。');
+    if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
     const link=this.previous(id);
     const prior=link ? JSON.parse(link.history) : [];
     if(link?.pending && t.turns.length) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
-    const base=source===profile?t:{id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,
+    const base=source.id===profile.id?t:{id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
-    const turns=prior.concat(source===profile?t.turns:transcript(t.turns,source.id));
+    const turns=prior.concat(source.id===profile.id?t.turns:transcript(t.turns,source.id));
     const thread={...base,turns,name:t.name||link?.title||null,cageOwner:source.id,
       cageRoot:link?.root||id,cageShared:shareable(t)};
-    if(source!==profile) {
-      const {digest,count}=context(turns);
-      Object.assign(thread,{cageDigest:digest,cageCount:count});
+    if(source.id!==profile.id) {
+      const {digest,count,value}=context(turns);
+      Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:Buffer.byteLength(value),cageHistoryLimit:historyLimit});
     }
     return {thread};
   }
@@ -132,13 +181,13 @@ export class Conversations {
   async startSharedTurn(target,p) {
     const source=this.source(target,p.owner);
     const id=p.threadId;
-    if(source===target || !p.digest) throw Error('缺少有效的会话版本。');
+    if(source.id===target.id || !p.digest) throw Error('缺少有效的会话版本。');
     if(this.successor(id)) throw Error(stale);
     await this.idle(source,id);
     const {thread}=await this.read(target,p);
     const history=context(thread.turns);
     if(thread.cageRoot!==p.root || !history.count || history.digest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
-    if(Buffer.byteLength(history.value)>180000) throw Error('会话历史过长，请切回上次发送消息的账号。');
+    if(Buffer.byteLength(history.value)>historyLimit) throw Error('会话历史过长，请切回上次发送消息的账号。');
     const {model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions}=p.turn;
     if(!input?.length || !model || (collaborationMode && collaborationMode.settings?.model!==model))
       throw Error('请选择目标账号可用的模型。');
@@ -174,7 +223,7 @@ export class Conversations {
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
       if(method.startsWith('cage/') && !profile.shared)throw Error('该账号使用独立工作区。');
-      if(method==='cage/list')result=await this.list(profile);
+      if(method==='cage/list')result=await this.list(profile,params);
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='turn/start' && params.sharedConversation){
         const {sharedConversation:{owner,revision,digest},...turn}=params;

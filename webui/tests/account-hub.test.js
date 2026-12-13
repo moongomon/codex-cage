@@ -100,3 +100,36 @@ test('account selection persists across new tabs without an old tab reload reset
   expect(await load('?account=a','reload','b','a')).toEqual(['a','b']);
   expect(await load('','navigate','b')).toEqual(['b','b']);
 });
+
+test('a complete controller snapshot retires stale startup routes, even after later additions',async()=>{
+  const {createRegistry}=await import('../provision.js');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(tmpdir()+'/cage-snapshot-');
+  const primary={...profiles.get('personal'),id:'default'};
+  const work=profiles.get('work');
+  const startup=JSON.stringify([primary,work]);
+  let rows=[{...primary,name:'Updated'}];
+  const service=Bun.serve({unix:dir+'/socket',fetch:()=>Response.json(rows)});
+  try{
+    for(let restart=0;restart<2;restart++){
+      const registry=readProfiles(startup);
+      const manager=createRegistry(registry,dir+'/socket');
+      await manager.refresh();
+      expect([...registry.keys()]).toEqual(['default']);
+      expect(registry.get('default').name).toBe('Updated');
+      expect(profileRoute(registry,new URL('http://test/_profiles/work/ws'),true)).toBeUndefined();
+      const snapshot=rows;
+      rows=[{...work,id:'third'}];
+      await manager.refresh();
+      expect([...registry.keys()]).toEqual(['default','third']);
+      rows=[primary,primary];
+      await expect(manager.refresh()).rejects.toThrow();
+      expect([...registry.keys()]).toEqual(['default','third']);
+      rows=[primary,work];
+      await manager.refresh();
+      expect(registry.has('work')).toBe(true);
+      rows=snapshot;
+    }
+  }finally{await service.stop(true);rmSync(dir,{recursive:true,force:true})}
+});

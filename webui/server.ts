@@ -1,8 +1,10 @@
+import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
 import {Conversations} from "./shared-conversations.js";
 import {createMessageEditor} from './edit-service.js';
 import {workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
+import { accountState } from "./account-state.js";
 import { Schedules } from "./schedules.js";
 import { projectAction } from "./project-service.js";
 import { TurnQueue } from "./turn-queue.js";
@@ -13,7 +15,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
+import { projectDirectory, defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
 import { applyReviewPatch } from "./review-service.js";
 import { ReviewDiffStore, parseReviewPatchRequest } from "./review-state.js";
 import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
@@ -91,11 +93,13 @@ const clients = new Set<WebSocket>();
 const sseClients = new Set<ServerResponse>();
 const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+const attention=new Attention();
 const reviewDiffs = new ReviewDiffStore();
 const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
-let codexSessionsRoot = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"), "sessions");
+const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+let codexSessionsRoot = resolve(codexHome, "sessions");
 let seq = 1;
 let codex: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = "";
@@ -138,12 +142,13 @@ function startCodex() {
   child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
     connected = false;
-    if (worker) turnQueue.disconnected();
+    if (!hub) turnQueue.disconnected();
     accountLoader.invalidate();
     reviewDiffs.clear();
     broadcast({ type: "bridge/status", status: "disconnected", code, signal });
     for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
     pending.clear();
+    attention.pending.clear();
     if (codex === child) codex = null;
     if (shuttingDown) maybeFinishShutdown();
     else restartTimer = setTimeout(startCodex, 1000);
@@ -211,14 +216,17 @@ async function initialize() {
   broadcast({ type: "bridge/status", status: "connected", info: result });
 }
 
-const schedules = new Schedules(join(homeDir,".config","codex-webui","daily.json"),reviewRoots,request);
-setInterval(()=>{if(connected) void schedules.tick().catch(console.error);},15000).unref();
+const storage = hub ? null : accountState(homeDir,codexHome,worker);
+const schedules = new Schedules(storage?.daily,reviewRoots,request);
+setInterval(()=>{if(storage && connected) void schedules.tick().catch(console.error);},15000).unref();
 const turnQueue = new TurnQueue(
   (params:any) => request("turn/start",params),
-  (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} })
+  (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} }),
+  storage?.queue
 );
 const editMessage = createMessageEditor(request,turnQueue);
 function handleCodex(message: any) {
+  attention.observe(message);
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
     if (item) {
@@ -330,6 +338,14 @@ async function dispatchBrowserMessage(message: any) {
         for (const key of Object.keys(params)) if (key !== "threadId") throw Error("Invalid fork option");
       }
       if(worker && message.method==="host/edit" && !(await request("account/read")).account)throw Error("请先登录当前账号。");
+      if(message.method==='host/queue' && params.action==='retry'){
+        const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:true});
+        if(thread.turns.some((turn:any)=>turn.items.some((item:any)=>item.type==='userMessage'&&item.clientId===params.id))){
+          throw Error('这条消息已发送，请删除重复的待发记录。');
+        }
+        if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
+        else if(thread.status.type!=='idle')throw Error('请先等待当前任务结束。');
+      }
       const result = message.method === "host/edit" ? await editMessage(params)
         : message.method === "host/schedules" ? schedules.change(params)
         : message.method === "host/project" ? await projectAction(params,reviewRoots)
@@ -348,11 +364,13 @@ async function dispatchBrowserMessage(message: any) {
   if (message?.type === "codex/response") {
     if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
     sendRaw({ id: message.requestId, result: message.result });
+    attention.pending.delete(message.requestId);
     return { type: "ack" };
   }
   if (message?.type === "codex/error") {
     if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
     sendRaw({ id: message.requestId, error: message.error });
+    attention.pending.delete(message.requestId);
     return { type: "ack" };
   }
   if (message?.type === "ping") return { type: "pong" };
@@ -577,6 +595,11 @@ const server = createServer(async (req, res) => {
       res.writeHead(404); res.end(); return;
     }
   }
+  if (url.pathname === "/api/attention" && req.method === "GET") {
+    res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
+    res.end(JSON.stringify(attention.snapshot(url.searchParams.get("threadId"))));
+    return;
+  }
   if (worker && url.pathname === "/api/profile/activity" && req.method === "GET") {
     res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
     res.end(JSON.stringify({connected, ...turnQueue.activity()}));
@@ -721,8 +744,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === "/api/files/download") {
-    if (req.method !== "GET") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET, HEAD", "cache-control": "no-store" });
       res.end(JSON.stringify({ error: "Method not allowed" }));
       return;
     }
@@ -740,6 +763,7 @@ const server = createServer(async (req, res) => {
         "cross-origin-resource-policy": "same-origin",
         "x-content-type-options": "nosniff",
       });
+      if (req.method === "HEAD") { res.end(); return; }
       const stream = createReadStream(file.path);
       stream.on("error", () => res.destroy());
       req.on("aborted", () => stream.destroy());
@@ -855,7 +879,8 @@ const server = createServer(async (req, res) => {
         const stored = reviewDiffs.begin(requestPayload.threadId, requestPayload.turnId, requestPayload.action);
         operationStarted = true;
         const threadResult = await request("thread/read", { threadId: requestPayload.threadId, includeTurns: false });
-        const cwd = threadResult?.thread?.cwd;
+        const rawCwd = threadResult?.thread?.cwd;
+        const cwd = rawCwd && projectDirectory(rawCwd,reviewRoots[0],homeDir);
         if (typeof cwd !== "string" || !cwd) throw new Error("Thread working directory is unavailable");
         const result = await applyReviewPatch({ cwd, diff: stored.diff, action: requestPayload.action }, reviewRoots);
         success = true;
@@ -999,6 +1024,10 @@ const frontendBuild = await Bun.build({
 });
 if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBuild.logs.join("\n")}`);
 
+// Reconcile before accepting restored tabs that reconnect directly to a worker.
+if (registry && existsSync(brokerSocket)) await registry.refresh().catch(()=>{
+  console.warn("Account controller unavailable at startup, using configured profiles");
+});
 if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);

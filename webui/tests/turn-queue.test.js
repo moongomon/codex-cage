@@ -77,3 +77,54 @@ test('background status is scoped and contains no message text',async()=>{
   a.disconnected();
   expect(a.hasWork()).toBe(false);
 });
+
+import {mkdtempSync,rmSync,statSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('durable queue restores order and in-flight items paused, drops acknowledged messages',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cage-queue-'));
+  try{
+    const file=join(dir,'jobs.json'),threadId='t',turnId='a';
+    let resolve;
+    const calls=[];
+    const load=()=>new TurnQueue(p=>{calls.push(p);return new Promise(done=>resolve=done)},()=>{},file);
+    const q=load();
+    q.started({threadId,turn:{id:turnId}});
+    const add=text=>q.change({action:'add',threadId,turnId,input:[{type:'text',text}],settings:{model:'m'}});
+    add('one');
+    const {items:[one,two]}=add('two');
+    q.change({threadId,action:'up',id:two.id});
+    q.change({threadId,action:'edit',id:two.id,text:'changed'});
+    expect(statSync(file).mode&0o777).toBe(0o600);
+    expect(load().list(threadId).items).toEqual([{...two,text:'changed'},one]);
+    const started=q.completed({threadId,turn:{id:turnId,status:'completed'}});
+    const afterCrash=load().list(threadId);
+    expect(afterCrash.error).toBeTruthy();
+    expect(afterCrash.items[0].id).toBe(two.id);
+    expect(calls).toHaveLength(1);
+    q.accepted({threadId,turnId:'next',item:{type:'userMessage',clientId:two.id}});
+    resolve({turn:{id:'next'}});await started;
+    const restored=load();
+    expect(restored.list(threadId).items).toEqual([one]);
+    restored.change({threadId,id:one.id,action:'remove'});
+    expect(load().hasWork()).toBe(false);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+import {Attention} from '../attention.js';
+test('pending requests are scoped to the active thread and clear on resolution or completion',()=>{
+  const state=new Attention();
+  const request=(id,method,threadId)=>state.observe({id,method,params:{threadId,turnId:'t',text:'private details'}});
+  request(1,'item/tool/requestUserInput','a');
+  request(2,'item/commandExecution/requestApproval','b');
+  request(3,'unsupported','a');
+  expect(JSON.stringify(state.snapshot(null))).not.toContain('private details');
+  expect(state.snapshot('a').requests.map(r=>r.id)).toEqual([1]);
+  expect(state.snapshot('a').waiting).toEqual([{threadId:'b',kind:'approval'}]);
+  state.observe({method:'serverRequest/resolved',params:{requestId:1}});
+  expect(state.snapshot('a').requests).toEqual([]);
+  state.observe({method:'turn/completed',params:{threadId:'b',turn:{id:'t',status:'completed',items:['private']}}});
+  expect(state.snapshot(null)).toEqual({requests:[],waiting:[],finished:[{threadId:'b',turnId:'t',status:'completed'}]});
+  state.observe({method:'turn/started',params:{threadId:'b'}});
+  expect(state.snapshot(null).finished).toEqual([]);
+});

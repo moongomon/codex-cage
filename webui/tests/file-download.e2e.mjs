@@ -15,7 +15,7 @@ const body='downloaded from the Codex conversation\n';
 writeFileSync(fixture,body);
 writeFileSync(join(fixtureRoot,'preview.md'),'# Preview heading\n\n**Bold text**\n\n<img src="https://preview.invalid/image.png">\n<script>window.previewScriptRan=true</script>');
 writeFileSync(join(fixtureRoot,'large.log'),'first line\nsecond line\nthird line\n'+'a'.repeat(512*1024));
-const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
+const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,CAGE_ACCOUNT_WORKER:'false',CODEX_HOME:join(fixtureRoot,'codex'),HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
 let browser;
 let uploadedDirectory;
 const pastedFiles=[];
@@ -40,6 +40,10 @@ try{
   const {path:uploadedPath}=await upload.json();
   uploadedDirectory=dirname(uploadedPath);
   if(dirname(uploadedDirectory)!==join(root,'tmp')||basename(uploadedPath)!=='attachment.txt'||readFileSync(uploadedPath,'utf8')!==body)throw new Error('Upload did not save the fixture under the local tmp directory');
+  const check=await fetch(base+'/api/files/download?'+new URLSearchParams({path:uploadedPath}),{method:'HEAD'});
+  if(check.status!==200||await check.text()||Number(check.headers.get('content-length'))!==body.length)throw Error('HEAD did not return upload metadata');
+  const absent=await fetch(base+'/api/files/download?'+new URLSearchParams({path:uploadedPath+'.gone'}),{method:'HEAD'});
+  if(absent.status!==404)throw Error('Missing draft file did not return 404');
   const rejectedUpload=await fetch(`${base}/api/files/upload?name=..%2F..`,{method:'POST',headers:uploadHeaders,body});
   if(rejectedUpload.status!==400)throw new Error('Upload accepted an invalid basename');
 

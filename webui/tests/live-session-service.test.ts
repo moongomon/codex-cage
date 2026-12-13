@@ -170,3 +170,11 @@ test("record compaction markers without exposing summaries or replacement histor
   expect(state.turn.items.map(item=>item.type)).toEqual(["contextCompaction","contextCompaction"]);
   expect(JSON.stringify(state.turn.items)).not.toContain("private");
 });
+
+test('the task start event timestamp backs up missing started_at, never later activity',()=>{
+  const event=(started_at?:number)=>parseRollout(
+    line('event_msg',{type:'task_started',turn_id:'clock',started_at},'2026-01-01T00:00:00.000Z')+
+    line('event_msg',{type:'user_message',message:'follow up'},'2026-01-01T00:03:00.000Z'));
+  expect(event(100).turn.startedAt).toBe(100);
+  expect(event().turn.startedAt).toBe(Date.parse('2026-01-01T00:00:00.000Z')/1000);
+});

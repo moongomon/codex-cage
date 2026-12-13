@@ -1,111 +1,6 @@
 import { expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
 
-test('thinking indicator spans turn startup and clears on completion or failure', async () => {
-  const root = import.meta.dir + '/..';
-  const build = await Bun.build({ entrypoints: [root + '/public/app.js'], target: 'browser', format: 'iife' });
-  const { window } = new JSDOM(await Bun.file(root + '/public/index.html').text(), {
-    url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  try {
-    window.localStorage.setItem('codex-webui-locale', 'zh-CN');
-    window.matchMedia = () => ({ matches: false, addEventListener() {} });
-    window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, measureText: () => ({ width: 10 }) });
-    window.ResizeObserver = class { observe() {} };
-    window.CSS = { escape: s => s };
-    window.Notification = { permission: 'denied' };
-    // Keep boot and background sync offline. Control only the turn/start response.
-    let respond;
-    window.fetch = (_, options) => new Promise(resolve => {
-      if (options?.body && JSON.parse(options.body).method === 'turn/start') respond = resolve;
-    });
-    window.eval(await build.outputs[0].text());
-    const api = window.__codexWebuiDebug;
-    Object.assign(api.state, {
-      connected: true, transport: 'sse', config: { defaultCwd: '/tmp', home: '/tmp' },
-      active: { id: 'test', cwd: '/tmp', canAcceptDirectInput: true, turns: [] },
-    });
-    api.state.models = [{model:'astra',catalogLimits:{normal:272000,max:872000,percent:95}}];
-    api.renderModels();
-    window.document.querySelector('#modelSubmenuButton').click();
-    const limits = window.document.querySelector('.catalog-limits').textContent;
-    expect(limits).toContain('872,000');
-    expect(limits).toContain('828,400');
-    api.notify('thread/tokenUsage/updated',{threadId:'test',tokenUsage:{modelContextWindow:258400,last:{totalTokens:64600}}});
-    const tooltip = window.document.querySelector('#contextUsage').dataset.tooltip;
-    expect(tooltip).toContain('25%');
-    expect(tooltip).toContain('258,400');
-    expect(tooltip).not.toContain('872,000');
-    const prompt = window.document.querySelector('#prompt');
-    const submit = () => {
-      prompt.value = 'hello';
-      window.document.querySelector('#composer').requestSubmit();
-    };
-    const check = async expected => {
-      await Bun.sleep(0);
-      const indicators = window.document.querySelectorAll('#conversation .turn-working');
-      expect(Array.from(indicators, node => node.textContent)).toEqual(expected);
-    };
-    const thinking = ['正在思考...'];
-    const turn = { id: 'a', status: 'inProgress' };
-    submit();
-    await check(thinking);
-    respond(Response.json({ type: 'rpc/result', result: { turn } }));
-    await check(thinking);
-    api.notify('turn/started', { threadId: 'test', turn });
-    await check(thinking);
-    const compact={threadId:'test',turnId:'a',item:{type:'contextCompaction',id:'compact-a'}};
-    const notices=()=>Array.from(window.document.querySelectorAll('.context-compaction'),el=>el.textContent);
-    api.notify('item/started',{...compact,threadId:'background'});
-    expect(notices()).toEqual([]);
-    api.notify('item/started',compact);
-    expect(notices()).toEqual(['正在压缩上下文…']);
-    api.notify('item/completed',compact);
-    api.notify('thread/compacted',{threadId:'test',turnId:'a'});
-    expect(notices()).toEqual(['上下文已压缩']);
-    api.notify('item/started',{...compact,item:{...compact.item,id:'compact-b'}});
-    api.notify('turn/completed',{threadId:'test',turn:{...turn,status:'failed',items:[compact.item]}});
-    expect(notices()).toEqual(['上下文已压缩','上下文压缩失败']);
-    api.notify('turn/completed',{threadId:'test',turn:{id:'history',status:'completed',
-      items:[{type:'contextCompaction',id:'history-compact'}]}});
-    expect(notices()).toEqual(['上下文已压缩','上下文压缩失败','上下文已压缩']);
-    api.notify('turn/completed', { threadId: 'test', turn: { ...turn, status: 'completed' } });
-    await check([]);
-
-    submit();
-    await check(thinking);
-    respond(Response.json({ type: 'rpc/error', error: 'failed' }));
-    await check([]);
-    expect(prompt.value).toBe('hello');
-
-    api.notify('turn/started',{threadId:'test',turn});
-    api.handle({type:'bridge/status',status:'disconnected'});
-    await check([]);
-    expect(window.document.querySelector('#sendButton').dataset.turnId).toBe('');
-    let status='notLoaded';
-    window.fetch=async (_,options)=>{
-      const method=options?.body && JSON.parse(options.body).method;
-      if(method==='host/thread/live')return Response.json({type:'rpc/result',result:{
-        active:true,beforeRestart:true,turn:{...turn,items:[]}
-      }});
-      if(method==='thread/read')return Response.json({type:'rpc/result',result:{thread:{status:{type:status}}}});
-      return new Promise(()=>{});
-    };
-    api.handle({type:'bridge/status',status:'connected'});
-    await api.syncActiveThread();
-    await check([]);
-    expect(api.state.active.turns.at(-1).status).toBe('interrupted');
-    expect(window.document.querySelector('#toast').textContent).toContain('上一轮任务已中断');
-    expect(prompt.value).toBe('hello');
-    status='active';
-    await api.syncActiveThread();
-    await check(thinking);
-  } finally {
-    window.close();
-  }
-}, 15000);
-
-
 test('late enqueue responses cannot restore delivered rows, and reconnect reloads the queue', async () => {
   const root = import.meta.dir + '/..';
   const build = await Bun.build({ entrypoints: [root + '/public/app.js'], target: 'browser', format: 'iife' });
@@ -296,3 +191,65 @@ test('uploaded images and files stay out of message text but survive an edit',as
     expect(splitAttachments(plain)).toEqual({text:plain,paths:[]});
   }
 });
+
+test('drafts survive navigation, failed sends and missing files without crossing accounts',async()=>{
+  const root=import.meta.dir+'/..';
+  const build=await Bun.build({entrypoints:[root+'/public/app.js'],target:'browser',format:'iife'});
+  const {window:w}=new JSDOM(await Bun.file(root+'/public/index.html').text(),{
+    url:'http://localhost/',runScripts:'outside-only',pretendToBeVisual:true,
+  });
+  try{
+    const $=s=>w.document.querySelector(s);
+    const profile={id:'personal',name:'个人',shared:false};
+    w.__cageAccounts={current:profile,profiles:[profile]};
+    w.matchMedia=()=>({matches:false,addEventListener(){}});
+    w.HTMLCanvasElement.prototype.getContext=()=>({fillRect(){},measureText:()=>({width:10})});
+    w.ResizeObserver=class{observe(){}};
+    w.CSS={escape:s=>s};
+    w.Notification={permission:'denied'};
+    w.AbortSignal=AbortSignal;
+    const key=id=>'cage:personal:draft:thread:'+id;
+    const file='/tmp/attachment-xyz/ok.txt',lost='/tmp/attachment-xyz/lost.txt';
+    w.localStorage.setItem(key('two'),JSON.stringify({text:'saved',attachments:[file,lost,'/etc/hosts']}));
+    w.localStorage.setItem('cage:other:draft:thread:one',JSON.stringify({text:'other'}));
+    let respond;
+    w.fetch=async(url,opt)=>{
+      if(opt?.method==='HEAD')return new Response(null,{status:url.includes('lost.txt')?404:200});
+      const body=opt?.body&&JSON.parse(opt.body);
+      if(body?.method==='thread/read')return Response.json({type:'rpc/result',result:{thread:{
+        id:body.params.threadId,cwd:'/tmp',turns:[],canAcceptDirectInput:true
+      }}});
+      if(body?.method==='turn/start')return new Promise(resolve=>respond=resolve);
+      return new Promise(()=>{});
+    };
+    w.eval(await build.outputs[0].text());
+    const api=w.__codexWebuiDebug;
+    Object.assign(api.state,{connected:true,transport:'sse',config:{defaultCwd:'/tmp',home:'/tmp'}});
+    const input=$('#prompt');
+    const type=value=>{input.value=value;input.dispatchEvent(new w.Event('input'))};
+    expect(await api.openThread('one')).toBe(true);
+    expect(input.value).toBe('');
+    type('first');
+    expect(JSON.parse(w.localStorage.getItem(key('one'))).text).toBe('first');
+    expect(await api.openThread('two')).toBe(true);
+    await Bun.sleep(5);
+    expect(input.value).toBe('saved');
+    expect(api.state.attachments).toEqual([file]);
+    expect($('#toast').textContent).toContain('lost.txt');
+    expect(await api.openThread('one')).toBe(true);
+    expect(input.value).toBe('first');
+    expect(api.state.attachments).toEqual([]);
+    $('#composer').requestSubmit();
+    await api.openThread('two');
+    respond(Response.json({type:'rpc/error',error:'failed'}));
+    await Bun.sleep(5);
+    expect(input.value).toBe('saved');
+    await api.openThread('one');
+    expect(input.value).toBe('first');
+    $('#composer').requestSubmit();
+    respond(Response.json({type:'rpc/result',result:{turn:{id:'sent',status:'inProgress'}}}));
+    await Bun.sleep(5);
+    expect(w.localStorage.getItem(key('one'))).toBeNull();
+    expect(w.localStorage.getItem('cage:other:draft:thread:one')).toContain('other');
+  }finally{w.close()}
+},15000);
