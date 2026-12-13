@@ -827,3 +827,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .model-menu:has(.catalog-limits){width:min(315px,calc(100vw - 36px))}
 .model-list .model-option:has(.catalog-limits){flex:none;height:auto;text-align:left}
 .model-option small.catalog-limits{display:block;white-space:normal;line-height:1.45;margin-top:3px;color:var(--app-text-secondary);font-size:11px}
+
+.context-compaction{display:flex;align-items:center;gap:10px;margin:12px 0;font-size:12px;color:var(--app-text-secondary)}
+.context-compaction::before,.context-compaction::after{content:'';flex:1;height:1px;background:var(--app-border-default)}
+.context-compaction[data-status="failed"]{color:var(--app-text-danger,#c34837)}

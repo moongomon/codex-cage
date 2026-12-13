@@ -58,6 +58,7 @@ function clearWsFallbackTimer(){clearTimeout(state.wsFallbackTimer);state.wsFall
 function rejectWebSocketPending(){for(const pending of state.pending.values())pending.reject(transportSwitchError());state.pending.clear()}
 async function postBridge(path,payload){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),cache:'no-store'}),data=await response.json().catch(()=>({}));if(!response.ok)throw createBridgeError(data.error||'Codex bridge request failed',data.code);return data}
 function bridgeDisconnected(){
+  for(const row of document.querySelectorAll('.context-compaction[data-status="inProgress"]'))setCompactionStatus(row,'unknown',false);
   state.connected=false;
   resetActiveThreadSync();
   activeThreadSyncPromise=null;
@@ -241,9 +242,9 @@ function renderContextUsage(){const indicator=$('#contextUsage'),usage=state.act
 function menuTitle(text,back=false){return `<div class="model-menu-title-row">${back?`<button type="button" class="model-menu-back" id="modelMenuBack" aria-label="Back">${codexIcon('chevronLeft')}</button>`:''}<div class="model-menu-title">${escapeHtml(text)}</div></div>`}
 function renderModelMenuMain(){const menu=$('#modelMenu'),model=selectedModel(),effort=$('#effortSelect');menu.innerHTML=`<div class="model-menu-view model-menu-view-main">${menuTitle('Reasoning')}<div class="model-menu-list" data-model-menu-efforts></div><div class="model-menu-separator"></div><button type="button" class="model-submenu-button" id="modelSubmenuButton"><span>Model</span><span class="model-submenu-value">${escapeHtml(modelDisplay(model))}</span>${codexIcon('chevronRight')}</button></div>`;const list=menu.querySelector('[data-model-menu-efforts]');for(const option of effort.options){const button=document.createElement('button');button.type='button';button.className='model-effort-row';button.dataset.value=option.value;button.setAttribute('aria-checked',String(option.selected));button.innerHTML=`<span>${escapeHtml(reasoningLabel(option.value))}</span><span class="model-check">${option.selected?codexIcon('check'):''}</span>`;button.onclick=()=>chooseEffort(option.value);list.append(button)}menu.querySelector('#modelSubmenuButton').onclick=renderModelSubmenu}
 function catalogLabel({normal,max,percent}){
-  const parts=['默认 '+normal.toLocaleString('en-US')];
-  if(percent)parts.push('按 '+percent+'% 计算可用 '+Math.floor(normal*percent/100).toLocaleString('en-US'));
-  if(max)parts.push('目录上限 '+max.toLocaleString('en-US'));
+  const parts=[(max?'最大窗口 ':'默认窗口 ')+(max||normal).toLocaleString('en-US')];
+  if(percent)parts.push('按 '+percent+'% 计算可用 '+Math.floor((max||normal)*percent/100).toLocaleString('en-US'));
+  if(max&&max!==normal)parts.push('原默认值 '+normal.toLocaleString('en-US'));
   return parts.join(' · ');
 }
 function renderModelSubmenu(){const menu=$('#modelMenu');menu.innerHTML=`<div class="model-menu-view model-menu-view-models">${menuTitle('Model',true)}<div class="model-menu-list model-list"></div></div>`;menu.querySelector('#modelMenuBack').onclick=renderModelMenuMain;const list=menu.querySelector('.model-list');for(const model of state.models){const button=document.createElement('button');button.type='button';button.className='model-option';button.role='menuitemradio';button.dataset.model=model.model;button.setAttribute('aria-checked',String(model.model===state.selectedModel));button.innerHTML=`<span class="model-option-copy"><strong>${escapeHtml(modelDisplay(model))}</strong>${model.catalogLimits?`<small class="catalog-limits">${escapeHtml(catalogLabel(model.catalogLimits))}</small>`:''}${model.description?`<small>${escapeHtml(model.description)}</small>`:''}</span><span class="model-check">${model.model===state.selectedModel?codexIcon('check'):''}</span>`;button.onclick=()=>chooseModel(model.model);list.append(button)}}
@@ -393,7 +394,59 @@ function ensureTurnTimeline(turnId,root=$('#conversation')){let turn=state.turns
 function formatWorkedDuration(durationMs){if(!Number.isFinite(durationMs)||durationMs<1000)return null;const seconds=Math.max(1,Math.round(durationMs/1000));if(seconds<60)return`${seconds}s`;const minutes=Math.floor(seconds/60),rest=seconds%60;return rest?`${minutes}m ${rest}s`:`${minutes}m`}
 function turnDurationMs(turn={}){if(Number.isFinite(turn.durationMs))return turn.durationMs;if(Number.isFinite(turn.startedAt)&&Number.isFinite(turn.completedAt))return Math.max(0,(turn.completedAt-turn.startedAt)*1000);if(Number.isFinite(turn.startedAtMs)&&Number.isFinite(turn.completedAtMs))return Math.max(0,turn.completedAtMs-turn.startedAtMs);return undefined}
 function syncWorkedForDivider(turnId,durationMs){const turn=state.turns.get(turnId),divider=state.dividers.get(turnId);if(!turn||!divider)return;if(Number.isFinite(durationMs))turn.dataset.durationMs=String(durationMs);const hasActivity=Boolean(turn.querySelector('[data-agent-activity-group]')),hasFinal=Boolean(turn.querySelector('[data-local-conversation-final-assistant]'));divider.hidden=!(hasActivity&&hasFinal);const duration=formatWorkedDuration(Number(turn.dataset.durationMs));divider.querySelector('span').textContent=duration?`Worked for ${duration}`:'Worked'}
-function renderTurn(turn,root=$('#conversation')){for(const item of turn.items||[])upsertItem(item,turn.id,root,false);syncWorkedForDivider(turn.id,turnDurationMs(turn))}
+const compactionLabels={
+  inProgress:'正在压缩上下文…',
+  completed:'上下文已压缩',
+  failed:'上下文压缩失败',
+  interrupted:'上下文压缩已中断',
+  unknown:'正在确认上下文压缩状态…'
+};
+function setCompactionStatus(row,status,live){
+  if(row.dataset.status===status)return;
+  row.dataset.status=status;
+  row.textContent=compactionLabels[status];
+  if(live){toast(row.textContent);scrollBottom()}
+}
+function renderCompaction(item,turnId,root,live,ordinal){
+  if(!turnId)return;
+  root.querySelector('#emptyState')?.remove();
+  const stream=ensureTurnTimeline(turnId,root).querySelector('.turn-event-stream');
+  const rows=Array.from(stream.querySelectorAll('.context-compaction'));
+  const status=['inProgress','failed','interrupted'].includes(item.status)?item.status:'completed';
+  // Rollout snapshots use positional IDs. The app-server uses its own item IDs.
+  let row=rows.find(el=>el.dataset.compactionId===item.id);
+  if(!row&&ordinal!=null)row=rows[ordinal];
+  if(!row&&!item.id)row=rows.at(-1);
+  if(!row&&status!=='inProgress'&&['inProgress','unknown'].includes(rows.at(-1)?.dataset.status))row=rows.at(-1);
+  if(!row){
+    row=document.createElement('div');
+    row.className='context-compaction';
+    row.setAttribute('role','status');
+    stream.append(row);
+  }
+  if(item.id&&(live||!row.dataset.compactionId))row.dataset.compactionId=item.id;
+  if(row.dataset.status==='completed'&&(status==='inProgress'||!live))return;
+  setCompactionStatus(row,status,live);
+}
+function finishCompactions(turn,live){
+  if(!turn?.id||turn.status==='inProgress')return;
+  const status=turn.status==='completed'?'completed':turn.status==='failed'?'failed':'interrupted';
+  for(const row of state.turns.get(turn.id)?.querySelectorAll('.context-compaction')||[]){
+    if(['inProgress','unknown'].includes(row.dataset.status))setCompactionStatus(row,status,live);
+  }
+}
+function renderTurn(turn,root=$('#conversation'),live=false){
+  let ordinal=0;
+  for(const item of turn.items||[]){
+    if(item.type==='contextCompaction'){
+      const status=item.status||(['failed','interrupted'].includes(turn.status)?turn.status:'completed');
+      renderCompaction({...item,status},turn.id,root,false,ordinal++);
+    }else upsertItem(item,turn.id,root,false);
+  }
+  finishCompactions(turn,live);
+  syncWorkedForDivider(turn.id,turnDurationMs(turn));
+}
+
 function textFromInput(content=[]){return content.filter(x=>x.type==='text').map(x=>x.text).join('\n')}
 function claimOptimisticUser(item,root){if(String(item.id).startsWith('local-'))return null;const text=textFromInput(item.content),candidates=[...root.querySelectorAll('.user-turn[data-optimistic-user="true"]')];const el=candidates.find(node=>node.querySelector('.user-message')?.textContent===text);if(!el)return null;for(const[id,node]of state.items)if(node===el)state.items.delete(id);delete el.dataset.optimisticUser;state.items.set(item.id,el);return el}
 function agentMessageIdFamily(id){const value=String(id||'');return /^item[-_]/.test(value)?'app':/^(?:msg_|host-message-)/.test(value)?'rollout':''}
@@ -476,6 +529,12 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 function applyTerminalInteraction(p){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId);if(current?.type!=='commandExecution')return;let buffer=current.terminalInputBuffer||'',commands=[];for(const char of String(p.stdin||'')){if(char==='\r'||char==='\n'){const command=buffer.trim();if(command)commands.push(command);buffer='';continue}if(char==='\u0003'){buffer='';continue}if(char==='\b'||char==='\u007f'){buffer=buffer.slice(0,-1);continue}buffer+=char}const actions=[...(current.commandActions||[]),...commands.map(command=>({type:'unknown',command}))];upsertItem({...current,status:'inProgress',terminalInputBuffer:buffer,commandActions:actions},p.turnId)}
 
 function onNotification(method,p){
+  if(method==='thread/compacted'||(p.item?.type==='contextCompaction'&&['item/started','item/completed'].includes(method))){
+    if(!state.active||p.threadId!==state.active.id)return;
+    const status=method==='item/started'?'inProgress':p.item?.status||'completed';
+    renderCompaction({...p.item,status},p.turnId,$('#conversation'),true);
+    return;
+  }
   if(method==='host/queue'){renderQueue(p);return;}
   if(method==='thread/status/changed'||method==='turn/started'||method==='turn/completed')updateSidebarThreadActivity(method,p);
   if (p.threadId && p.threadId !== state.active?.id) {
@@ -511,7 +570,7 @@ function onNotification(method,p){
   else if(method==='item/fileChange/outputDelta'){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId),item=current?.type==='fileChange'?{...current,status:'inProgress'}:{id:itemId,type:'fileChange',status:'inProgress',changes:[]};item.aggregatedOutput=(item.aggregatedOutput||'')+(p.delta||'');upsertItem(item,p.turnId)}
   else if(method==='item/fileChange/patchUpdated'){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId),item=current?.type==='fileChange'?{...current,status:'inProgress',changes:p.changes||[]}:{id:itemId,type:'fileChange',status:'inProgress',changes:p.changes||[]};upsertItem(item,p.turnId)}
   else if(method==='turn/diff/updated'){if(p.threadId&&state.active?.id&&p.threadId!==state.active.id)return;recordTurnReview(p.turnId,p.diff||'','native')}
-  else if(method==='turn/completed'){resetActiveThreadSync();if((!p.threadId||p.threadId===state.active?.id)&&(!p.turn?.id||activeTurnId()===p.turn.id))setActiveTurnId('');if(p.turn?.items)for(const i of p.turn.items)upsertItem(i,p.turn.id);if(p.turn?.id)syncWorkedForDivider(p.turn.id,turnDurationMs(p.turn));maybeNotifyTaskCompleted(p);scheduleActiveThreadSync(0);refreshThreadsSoon()}
+  else if(method==='turn/completed'){resetActiveThreadSync();if((!p.threadId||p.threadId===state.active?.id)&&(!p.turn?.id||activeTurnId()===p.turn.id))setActiveTurnId('');if(p.turn?.id)renderTurn(p.turn,$('#conversation'),true);maybeNotifyTaskCompleted(p);scheduleActiveThreadSync(0);refreshThreadsSoon()}
   else if(method==='thread/tokenUsage/updated'){const threadId=p.threadId||state.active?.id;if(threadId&&p.tokenUsage)state.tokenUsage.set(threadId,p.tokenUsage);if(threadId===state.active?.id)renderContextUsage()}
   else if(method==='thread/status/changed'){
     if(p.threadId===state.active?.id){
@@ -566,7 +625,7 @@ function collaborationSettings(){
 function setPlanMode(active){state.planMode=Boolean(active);refreshComposerPlaceholder();syncPermissionControl()}
 function applyAutocompleteToken(match,replacement){const input=$('#prompt'),result=applyComposerSuggestion(input.value,match,replacement);input.value=result.text;input.setSelectionRange(result.cursor,result.cursor);resizePrompt()}
 function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML='';for(const mention of state.composerMentions){const chip=document.createElement('div');chip.className='composer-context-chip';chip.dataset.contextId=mention.id;chip.innerHTML=`${codexIcon(mention.icon||'file')}<span>${escapeHtml(mention.title)}</span><button type="button" aria-label="Remove ${escapeHtml(mention.title)}">${codexIcon('x')}</button>`;chip.querySelector('button').onclick=()=>{state.composerMentions=state.composerMentions.filter(item=>item.id!==mention.id);renderContextTray()};tray.append(chip)}tray.hidden=!state.composerMentions.length}
-function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();showSettings('connections')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();if(state.active)rpc('thread/compact/start',{threadId:state.active.id}).then(()=>toast('正在压缩上下文')).catch(e=>toast(e.message));else toast('请先打开会话')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
+function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();showSettings('connections')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();if(state.active){toast('已请求压缩上下文');rpc('thread/compact/start',{threadId:state.active.id}).catch(e=>toast('无法压缩上下文：'+e.message))}else toast('请先打开会话')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
 function handlePromptInput(){resizePrompt();updateComposerAutocomplete()}
 function handlePromptKeydown(event) {
   // Some browsers report an IME key as 229 at the composition boundary.

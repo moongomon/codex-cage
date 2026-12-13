@@ -27,7 +27,13 @@ case "${1:-help}" in
     [[ "$cmd" != login ]] || set -- login "$@"
     opts=()
     if [[ ! -t 0 || ! -t 1 ]]; then opts+=(-T); fi
-    compose exec "${opts[@]}" -w /workspace codex-workstation codex "$@" ;;
+    compose exec "${opts[@]}" -w /workspace codex-workstation bash -ec '
+      args=()
+      while IFS= read -r setting; do args+=(-c "$setting"); done < <(
+        bun /app/model-limits.js "${CODEX_HOME:-$HOME/.codex}/models_cache.json"
+      )
+      exec codex "${args[@]}" "$@"
+    ' cage "$@" ;;
   doctor)
     docker compose version
     compose config -q

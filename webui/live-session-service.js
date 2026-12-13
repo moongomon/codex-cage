@@ -114,6 +114,7 @@ export function applyRolloutEvent(state, event) {
     state.activeCommandId = null;
     state.userSequence = 0;
     state.patchSequence = 0;
+    state.compactionSequence = 0;
     state.turn = {
       id: payload.turn_id,
       status: "inProgress",
@@ -124,6 +125,14 @@ export function applyRolloutEvent(state, event) {
     return state;
   }
   if (!state.turn) return state;
+  if (event.type === "compacted") {
+    upsertItem(state, {
+      id: `host-compaction-${state.turn.id}-${++state.compactionSequence}`,
+      type: "contextCompaction",
+      status: "completed",
+    });
+    return state;
+  }
   if (event.type === "event_msg" && payload.type === "task_complete" && payload.turn_id === state.turn.id) {
     state.active = false;
     state.turn.status = "completed";

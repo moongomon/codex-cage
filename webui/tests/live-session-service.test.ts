@@ -160,3 +160,13 @@ test("only flags unfinished WebUI logs predating the current server", () => {
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("record compaction markers without exposing summaries or replacement history", () => {
+  const state = parseRollout([
+    line("event_msg", {type:"task_started",turn_id:"demo"}),
+    line("compacted", {message:"private", replacement_history:["private"]}),
+    line("compacted", {message:"private"}),
+  ].join(""));
+  expect(state.turn.items.map(item=>item.type)).toEqual(["contextCompaction","contextCompaction"]);
+  expect(JSON.stringify(state.turn.items)).not.toContain("private");
+});

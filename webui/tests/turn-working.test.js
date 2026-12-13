@@ -30,7 +30,7 @@ test('thinking indicator spans turn startup and clears on completion or failure'
     window.document.querySelector('#modelSubmenuButton').click();
     const limits = window.document.querySelector('.catalog-limits').textContent;
     expect(limits).toContain('872,000');
-    expect(limits).toContain('258,400');
+    expect(limits).toContain('828,400');
     api.notify('thread/tokenUsage/updated',{threadId:'test',tokenUsage:{modelContextWindow:258400,last:{totalTokens:64600}}});
     const tooltip = window.document.querySelector('#contextUsage').dataset.tooltip;
     expect(tooltip).toContain('25%');
@@ -54,6 +54,21 @@ test('thinking indicator spans turn startup and clears on completion or failure'
     await check(thinking);
     api.notify('turn/started', { threadId: 'test', turn });
     await check(thinking);
+    const compact={threadId:'test',turnId:'a',item:{type:'contextCompaction',id:'compact-a'}};
+    const notices=()=>Array.from(window.document.querySelectorAll('.context-compaction'),el=>el.textContent);
+    api.notify('item/started',{...compact,threadId:'background'});
+    expect(notices()).toEqual([]);
+    api.notify('item/started',compact);
+    expect(notices()).toEqual(['正在压缩上下文…']);
+    api.notify('item/completed',compact);
+    api.notify('thread/compacted',{threadId:'test',turnId:'a'});
+    expect(notices()).toEqual(['上下文已压缩']);
+    api.notify('item/started',{...compact,item:{...compact.item,id:'compact-b'}});
+    api.notify('turn/completed',{threadId:'test',turn:{...turn,status:'failed',items:[compact.item]}});
+    expect(notices()).toEqual(['上下文已压缩','上下文压缩失败']);
+    api.notify('turn/completed',{threadId:'test',turn:{id:'history',status:'completed',
+      items:[{type:'contextCompaction',id:'history-compact'}]}});
+    expect(notices()).toEqual(['上下文已压缩','上下文压缩失败','上下文已压缩']);
     api.notify('turn/completed', { threadId: 'test', turn: { ...turn, status: 'completed' } });
     await check([]);
 

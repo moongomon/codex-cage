@@ -1,4 +1,4 @@
-import { addModelLimits } from "./model-limits.js";
+import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { Schedules } from "./schedules.js";
 import { projectAction } from "./project-service.js";
 import { TurnQueue } from "./turn-queue.js";
@@ -83,7 +83,7 @@ const reviewDiffs = new ReviewDiffStore();
 const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
-let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
+let codexSessionsRoot = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"), "sessions");
 let seq = 1;
 let codex: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = "";
@@ -161,7 +161,11 @@ function sendRaw(message: any) {
   codex!.stdin.write(JSON.stringify(message) + "\n");
 }
 
-function request(method: string, params: any = {}) {
+async function request(method: string, params: any = {}) {
+  if (["thread/start", "thread/resume", "thread/fork"].includes(method) && !params.experimentalPredictionMode) {
+    const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
+    if (limits.model_context_window) params = { ...params, config: { ...params.config, ...limits } };
+  }
   const id = seq++;
   sendRaw({ id, method, params });
   return new Promise<any>((resolvePromise, reject) => {

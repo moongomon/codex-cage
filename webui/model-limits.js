@@ -23,3 +23,30 @@ export async function addModelLimits(models, cachePath) {
     model.catalogLimits = limits;
   }
 }
+
+// The CLI clamps model_context_window to each model's own max_context_window,
+// including when switching models within an already loaded thread.
+export function contextConfig(models) {
+  if (!Array.isArray(models)) return {};
+  let window = 0;
+  for (const entry of models) {
+    const max = entry?.max_context_window ?? entry?.maxContextWindow;
+    if (positive(max)) window = Math.max(window, max);
+  }
+  return window ? {
+    model_context_window: window,
+  } : {};
+}
+
+export async function contextConfigFromCache(path) {
+  try {
+    return contextConfig(JSON.parse(await readFile(path, 'utf8')).models);
+  } catch {
+    return {};
+  }
+}
+
+if (import.meta.main) {
+  const config = await contextConfigFromCache(process.argv[2]);
+  for (const [key, value] of Object.entries(config)) console.log(key + '=' + JSON.stringify(value));
+}
