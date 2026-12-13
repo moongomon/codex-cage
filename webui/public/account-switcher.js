@@ -58,7 +58,19 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
     history.replaceState(history.state,'',address);
   }
   const visit = (target, thread, draft) => {
-    if (prompt.value.trim() && !confirm('切换会丢弃当前未发送的草稿。仍要切换吗？')) return;
+    const currentThread=state.active;
+    const keep=!thread && !draft && current.shared && target.shared && currentThread?.cageShared;
+    if (keep) {
+      thread=currentThread.id;
+      const scroll=document.getElementById('conversation');
+      if (prompt.value && !confirm('切换后会保留文字草稿。附件仍属于原工作站，需在目标账号重新选择。继续吗？'))return;
+      sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
+        id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,
+        bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<48,
+        draft:prompt.value,plan:state.planMode,model:state.selectedModel,
+        effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
+      }));
+    } else if (prompt.value.trim() && !confirm('切换会丢弃当前未发送的草稿。仍要切换吗？')) return;
     const address = new URL('/',location.origin);
     address.searchParams.set('account',target.id);
     if (thread) address.searchParams.set('thread',thread);
@@ -114,7 +126,10 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
     const detail=node('p','正在读取账号…');
     const actions=node('footer');
     card.append(detail,actions);
-    if (!active) actions.append(button('切换',()=>visit(profile)));
+    if (!active) {
+      const keep=current.shared && profile.shared && state.active?.cageShared;
+      actions.append(button(keep?'切换并保留对话':'切换',()=>visit(profile)));
+    }
     try {
       const [identity,threads]=await Promise.all([
         profileData(profile,'/api/account'),
@@ -171,7 +186,7 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
         } catch { /* An offline account must not disrupt the selected account. */ }
       }));
       trigger.lastElementChild.textContent=running?running+' 运行中 ⇄':'⇄';
-      if(conflict&&!sharingWarning)completed.push('其他账号正在使用共享工作区，请避免同时修改同一文件。');
+      if(conflict&&!sharingWarning)completed.push('其他账号正在使用共享工作区。并行修改同一项目时，建议在设置中创建独立 Worktree。');
       sharingWarning=conflict;
       if(completed.length)toast(completed.join(' · '),6000);
     } finally {checking=false;}
@@ -209,7 +224,7 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
       void populate(profile,card);
     }
     const more=node('details');
-    more.append(node('summary','添加账号'),node('p','在宿主机仓库中为新账号分配独立工作站，然后刷新页面并切换登录。请选择空闲的浏览器端口。'),
+    more.append(node('summary','添加账号'),node('p','在宿主机仓库中为新账号分配工作站。默认共享项目和会话，独立使用请加 --isolated。请选择空闲的浏览器端口。'),
       node('code','./cage accounts add work 工作 --port 3002\n./cage accounts apply'));
     dialog.append(more);
     const policies=node('details'),option=node('label'),checkbox=node('input');
@@ -237,6 +252,16 @@ export function installAccountSwitcher({state,toast,resizePrompt,loadInitial,ope
   trigger.onclick=show;
   let checked=false, wasSignedIn=false;
   return {
+    takeView(id){
+      const key='cage:view:'+current.id;
+      const raw=sessionStorage.getItem(key);
+      if(!raw)return;
+      sessionStorage.removeItem(key);
+      try {
+        const data=JSON.parse(raw);
+        if(data.id===id && data.expires>Date.now())return data;
+      }catch{}
+    },
     takeThread(){
       if(!draftChecked) {
         incoming=sessionDraft(sessionStorage,current.id);

@@ -136,9 +136,13 @@ function setStatus(kind,text){
   $('#statusDot').className='status-dot'+(kind==='connected'?' connected':kind==='error'?' error':'');
   $('#statusText').textContent=t(text||kind);
 }
+const sharedMode=accounts?.current.shared;
+const foreignThread=thread=>sharedMode && thread?.cageOwner && thread.cageOwner!==accounts.current.id;
+const accountName=id=>accounts?.profiles.find(p=>p.id===id)?.name||id;
+const listThreads=()=>rpc(sharedMode?'cage/list':'thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'});
 async function loadInitial(refreshAccount=false){
   loadAccount(refreshAccount);
-  try{const [models,threads,profiles]=await Promise.all([rpc('model/list',{limit:200}),rpc('thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'}),rpc('permissionProfile/list',{cwd:permissionProfileCwd(),limit:100}).catch(()=>({data:[]}))]);
+  try{const [models,threads,profiles]=await Promise.all([rpc('model/list',{limit:200}),listThreads(),rpc('permissionProfile/list',{cwd:permissionProfileCwd(),limit:100}).catch(()=>({data:[]}))]);
     state.models=filterAppModels(models.data||[]);renderModels();switcher?.checkModel(state.selectedModel);applyThreadSummaries(threads.data||[]);setPermissionProfiles(profiles.data||[]);scheduleThreadListRefresh();const rememberedThread=switcher?.takeThread()??preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);if(!state.active&&rememberedThread)await openThread(rememberedThread);
   }catch(e){if(!e?.silentTransportSwitch)toast(e.message);}
 }
@@ -376,14 +380,17 @@ function renderThreads(){
   for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=document.createElement('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=group.key==='__tasks__'?t('Tasks'):shortPath(group.key);heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.id))-Number(actions.pins.has(a.id)))){const row=document.createElement('div');row.className='thread-item'+(state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;row.title=[titleOf(thread),shortPath(thread.cwd)].filter(Boolean).join(' — ');row.setAttribute('role','button');row.tabIndex=0;const name=document.createElement('span');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const time=document.createElement('time');time.textContent=formatAge(thread.recencyAt||thread.updatedAt);meta.append(time);const remove=document.createElement('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=document.createElement('button');
     more.type='button';more.className='thread-delete';more.textContent='⋯';more.setAttribute('aria-label','会话选项');
     more.onclick=e=>{e.stopPropagation();actions.menu(thread)};
-    row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
+    if(foreignThread(thread)){
+      more.hidden=true;remove.hidden=true;
+      name.textContent=accountName(thread.cageOwner)+' · '+name.textContent;
+    }else row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
     if(actions.pins.has(thread.id))name.prepend('↑ ');
     row.append(spinner,name,meta,more,remove);syncThreadWorkingRow(row,thread.status);const open=()=>{openThread(thread.id)};row.onclick=event=>{if(event.target.closest('.thread-delete'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
   if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
 }
 const pendingThreadSubscriptions = new Set();
 async function subscribeToLoadedThread(thread) {
-  if (!thread?.id || !['idle', 'active'].includes(thread.status?.type)
+  if (foreignThread(thread) || !thread?.id || !['idle', 'active'].includes(thread.status?.type)
       || pendingThreadSubscriptions.has(thread.id)) return;
   pendingThreadSubscriptions.add(thread.id);
   try {
@@ -400,10 +407,26 @@ async function openThread(id,fallbackSummary=null){
   setMobileSidebarOpen(false);
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
   if(!deferTransition){resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(id);if(summary){state.active=summary;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='<div class="list-state conversation-loading">Loading conversation…</div>'}}
-  try{const result=await rpc('thread/read',{threadId:id,includeTurns:true}),thread={...(summary||{}),...result.thread};resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');state.active=thread;rememberActiveThread(thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}syncTurnRuntime(thread.turns?.at(-1));scrollOpenedThreadToBottom();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
+  const view=switcher?.takeView(id),openingGeneration=composerDraftId;
+  try{const result=sharedMode
+    ? await rpc('cage/read',{threadId:id,owner:summary?.cageOwner||view?.owner||preferences.getItem('owner:'+id)||accounts.current.id})
+    : await rpc('thread/read',{threadId:id,includeTurns:true});
+    if(openingGeneration!==composerDraftId)return false;
+    if(sharedMode)preferences.setItem('owner:'+result.thread.id,result.thread.cageOwner);
+    const thread={...(summary||{}),...result.thread};resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');state.active=thread;rememberActiveThread(thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if((thread.turns||[]).length){for(const turn of thread.turns)renderTurn(turn)}else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread))syncTurnRuntime(thread.turns?.at(-1));
+    if(view){
+      if(state.models.some(m=>m.model===view.model)){
+        state.selectedModel=view.model;updateEfforts(view.effort);syncModelLabel();
+      }
+      setPlanMode(view.plan);
+      $('#prompt').value=view.draft;resizePrompt();
+    }
+    if(view&&!view.bottom)requestAnimationFrame(()=>{if(state.active?.id===thread.id)$('#conversation').scrollTop=view.top});
+    else scrollOpenedThreadToBottom();
+    scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
   catch(e){if(deferTransition){toast(e?.message||'Could not load side task');return false}if(!summary||state.active?.id!==id)return false;$('#conversation').innerHTML='<div class="list-state conversation-loading">Could not load history. Send a message to start fresh.</div>';return false}}
 
-function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=(foreignThread(t)?accountName(t.cageOwner)+' · ':'')+titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 function renderThread(thread,loadMore=0){
   if(!loadMore&&thread.id)refreshQueue();
   const root=$('#conversation'),turns=thread.turns||[];state.turnWindow=createTurnWindow(turns,DEFAULT_TURN_PAGE_SIZE,state.turnWindow?.threadId===thread.id?state.turnWindow.start:undefined,loadMore);state.turnWindow.threadId=thread.id;clearConversationRuntime();root.innerHTML='';if(state.turnWindow.hiddenCount){const more=document.createElement('button');more.className='load-older';more.textContent=`Load earlier messages (${state.turnWindow.hiddenCount})`;more.onclick=()=>renderThread(thread,DEFAULT_TURN_PAGE_SIZE);root.append(more)}for(const turn of state.turnWindow.visible)renderTurn(turn,root);syncTurnWorkingIndicator();if(!root.children.length)showEmpty();else if(!loadMore)scrollBottom()}
@@ -498,7 +521,10 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true){
     else return;
     if(item.type==='userMessage'||item.type==='agentMessage'||item.type==='imageGeneration')state.items.set(item.id,el);
   }
-  if(item.type==='userMessage'){el.querySelector('.user-message').textContent=textFromInput(item.content);attachUserMessageEditor(el,item,turnId)}
+  if(item.type==='userMessage'){el.querySelector('.user-message').textContent=textFromInput(item.content);if(item.sharedHistory){
+    el.querySelector('.user-edit')?.remove();
+    renderSharedAttachments(el,item);
+  }else attachUserMessageEditor(el,item,turnId)}
   if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});syncWorkedForDivider(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
   if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
@@ -648,7 +674,7 @@ function collaborationSettings(){
 function setPlanMode(active){state.planMode=Boolean(active);refreshComposerPlaceholder();syncPermissionControl()}
 function applyAutocompleteToken(match,replacement){const input=$('#prompt'),result=applyComposerSuggestion(input.value,match,replacement);input.value=result.text;input.setSelectionRange(result.cursor,result.cursor);resizePrompt()}
 function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML='';for(const mention of state.composerMentions){const chip=document.createElement('div');chip.className='composer-context-chip';chip.dataset.contextId=mention.id;chip.innerHTML=`${codexIcon(mention.icon||'file')}<span>${escapeHtml(mention.title)}</span><button type="button" aria-label="Remove ${escapeHtml(mention.title)}">${codexIcon('x')}</button>`;chip.querySelector('button').onclick=()=>{state.composerMentions=state.composerMentions.filter(item=>item.id!==mention.id);renderContextTray()};tray.append(chip)}tray.hidden=!state.composerMentions.length}
-function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();showSettings('connections')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();if(state.active){toast('已请求压缩上下文');rpc('thread/compact/start',{threadId:state.active.id}).catch(e=>toast('无法压缩上下文：'+e.message))}else toast('请先打开会话')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
+function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();showSettings('connections')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();if(foreignThread(state.active))toast('请在执行账号中压缩上下文。');else if(state.active){toast('已请求压缩上下文');rpc('thread/compact/start',{threadId:state.active.id}).catch(e=>toast('无法压缩上下文：'+e.message))}else toast('请先打开会话')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
 function handlePromptInput(){resizePrompt();updateComposerAutocomplete()}
 function handlePromptKeydown(event) {
   // Some browsers report an IME key as 229 at the composition boundary.
@@ -675,7 +701,16 @@ function handlePromptKeydown(event) {
     $('#composer').requestSubmit();
   }
 }
-async function resumeActiveThread(){if(!state.active)return null;const resumed=await rpc('thread/resume',{threadId:state.active.id});state.active={...state.active,...resumed.thread};renderHeader();return resumed}
+async function resumeActiveThread(){
+  const thread=state.active;
+  if(!thread||foreignThread(thread))return null;
+  const resumed=await rpc('thread/resume',{threadId:thread.id});
+  if(state.active?.id!==thread.id)return resumed;
+  const prior=thread.turns?.filter(t=>t.items?.some(item=>item.sharedHistory))||[];
+  state.active={...state.active,...resumed.thread};
+  if(prior.length)state.active.turns=prior.concat(resumed.thread.turns||[]);
+  renderHeader();return resumed;
+}
 const attachmentButton = document.querySelector('[data-composer-control="add"]');
 const attachmentInput = $('#composerFileInput');
 let attachmentUploadQueue = Promise.resolve();
@@ -723,10 +758,47 @@ function forgetSentImages(parts){
     if(parts.some(part=>part.type==='localImage'&&part.path===path))markedImages.delete(label);
   }
 }
+function renderSharedAttachments(el,item){
+  el.querySelector('.shared-files')?.remove();
+  if(!item.attachments?.length)return;
+  const row=document.createElement('div');row.className='shared-files';
+  for(const {path,owner} of item.attachments){
+    if(!accounts?.profiles.some(profile=>profile.id===owner&&profile.shared))continue;
+    const name=path.split('/').at(-1);
+    const button=document.createElement('button');
+    button.type='button';button.className='cage-action';button.textContent='附加 '+name;
+    button.onclick=async()=>{
+      const draft=composerDraftId;
+      if(!confirm('把 '+name+' 从 '+accountName(owner)+' 复制到 '+accounts.current.name+' 的当前草稿？'))return;
+      button.disabled=true;pendingAttachmentUploads++;syncAttachmentUploadControls();
+      try{
+        const data=await fetch(accountPath('/api/files/download?'+new URLSearchParams({path}),owner));
+        if(!data.ok || Number(data.headers.get('content-length'))>25*1024*1024)throw Error('原附件已失效或过大。');
+        const blob=await data.blob();
+        if(draft!==composerDraftId)return;
+        const response=await apiFetch('/api/files/upload?name='+encodeURIComponent(name),{
+          method:'POST',headers:{'content-type':'application/octet-stream'},body:blob});
+        const result=await response.json();
+        if(!response.ok||!result.path)throw Error('附件复制失败。');
+        if(draft!==composerDraftId)return;
+        const prompt=$('#prompt');
+        prompt.value+=(prompt.value?'\n':'')+'Attached file: '+JSON.stringify(result.path);
+        if(/\.(png|jpe?g|webp)$/i.test(name))markedImages.set(result.path,result.path);
+        resizePrompt();prompt.focus();
+      }catch(error){toast(error.message);}
+      finally{button.disabled=false;pendingAttachmentUploads--;syncAttachmentUploadControls();}
+    };
+    row.append(button);
+  }
+  el.querySelector('.user-bubble').append(row);
+}
 function messageInput(text){
   const parts=[{type:'text',text}];
   for(const [label,path] of markedImages){
-    if(text.includes(label))parts.push({type:'localImage',path});
+    if(text.includes(label)){
+      parts.push({type:'localImage',path});
+      if(sharedMode&&!text.includes(path))parts[0].text+='\nAttached file: '+JSON.stringify(path);
+    }
   }
   return parts;
 }
@@ -857,11 +929,41 @@ async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
   }
 }
 
-async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if(pendingAttachmentUploads&&!(turnId&&!text))return;if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const mentions=state.composerMentions;input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{input.value=text;state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await rpc('turn/steer',{threadId:originThreadId,expectedTurnId:id,input:parts});forgetSentImages(parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup'});state.active={...res.thread,projectless:startingProjectless};rememberActiveThread(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:[{type:'text',text}]};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
+let continuing=false;
+async function continueShared(text){
+  const thread=state.active;
+  if(continuing)return;
+  if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
+  if(!thread.cageDigest||!thread.cageCount)return toast('请重新打开对话确认历史，或使用手动交接。');
+  const description='将 '+accountName(thread.cageOwner)+' 的 '+thread.cageCount+' 条对话文字和本次消息发送到 '+accounts.current.name+
+    '（'+state.selectedModel+'）？不包含原附件、推理和工具日志。确认后由目标账号继续执行。';
+  if(!confirm(description))return;
+  continuing=true;
+  const input=messageInput(text);
+  const pending=createWorkingIndicator();
+  $('#conversation').append(pending);
+  try{
+    const result=await rpc('cage/continue',{
+      threadId:thread.id,owner:thread.cageOwner,digest:thread.cageDigest,confirmed:true,
+      turn:{input,model:state.selectedModel,effort:$('#effortSelect').value,
+        ...collaborationSettings(),...permissionTurnPolicy(thread.cwd)}
+    });
+    if(state.active?.id!==thread.id)return;
+    if($('#prompt').value.trim()===text)$('#prompt').value='';
+    forgetSentImages(input);resizePrompt();
+    await openThread(result.threadId,{id:result.threadId,cwd:thread.cwd,cageOwner:accounts.current.id});
+    refreshThreadsSoon();
+  }catch(e){toast(e.message,6500);}
+  finally{pending.remove();continuing=false;}
+}
+
+async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if(pendingAttachmentUploads&&!(turnId&&!text))return;if(foreignThread(state.active)){if(text)await continueShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const mentions=state.composerMentions;input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{input.value=text;state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await rpc('turn/steer',{threadId:originThreadId,expectedTurnId:id,input:parts});forgetSentImages(parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup'});state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&(cwd==='/workspace'||cwd.startsWith('/workspace/')),cageOwner:accounts?.current.id};rememberActiveThread(state.active.id);state.threads.unshift(state.active);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:[{type:'text',text}]};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status]))}
-function applyThreadSummaries(threads){const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus}=state.active;state.active={...state.active,...summary,turns};if(previousStatus?.type==='notLoaded')void subscribeToLoadedThread(summary);if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
+function applyThreadSummaries(threads){const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus}=state.active;state.active={...state.active,...summary,turns};
+    if(foreignThread(summary)&&previousStatus?.type==='active')state.active.cageWasRunning=true;
+    if(previousStatus?.type==='notLoaded')void subscribeToLoadedThread(summary);if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
 function scheduleThreadListRefresh(delay=THREAD_LIST_POLL_MS){clearTimeout(threadListTimer);threadListTimer=setTimeout(refreshThreadList,document.visibilityState==='hidden'?Math.max(delay,8000):delay)}
-async function refreshThreadList(){if(threadListInFlight){scheduleThreadListRefresh(1000);return}threadListInFlight=true;try{const result=await rpc('thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'});applyThreadSummaries(result.data||[])}catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}}
+async function refreshThreadList(){if(threadListInFlight){scheduleThreadListRefresh(1000);return}threadListInFlight=true;try{const result=await listThreads();applyThreadSummaries(result.data||[])}catch{}finally{threadListInFlight=false;scheduleThreadListRefresh()}}
 function refreshThreadsSoon(){scheduleThreadListRefresh(600)}
 function resetActiveThreadSync(){activeThreadSyncGeneration++;clearTimeout(activeThreadSyncTimer);activeThreadSyncTimer=null;activeThreadSyncSignature=''}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
@@ -887,7 +989,7 @@ async function queueRequest(params){
 }
 function refreshQueue(){
   const threadId=state.active?.id;
-  if(threadId&&state.connected)void queueRequest({threadId,action:'list'}).catch(()=>{});
+  if(threadId&&state.connected&&!foreignThread(state.active))void queueRequest({threadId,action:'list'}).catch(()=>{});
 }
 function renderQueue({threadId,items,error,revision}){
   if(threadId!==state.active?.id||!Array.isArray(items))return;
@@ -1059,6 +1161,17 @@ async function runActiveThreadSync(){
   let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;
   try{
     if(!$('#pendingTurns').hidden)refreshQueue();
+    if(foreignThread(state.active)){
+      if(state.active.status?.type==='active'||state.active.cageWasRunning){
+        const {thread}=await rpc('cage/read',{threadId,owner:state.active.cageOwner});
+        if(current()&&thread.id===threadId && thread.cageDigest!==state.active.cageDigest){
+          state.active=thread;
+          renderThread(thread);
+        }
+        if(current())state.active.cageWasRunning=thread.status.type==='active';
+      }
+      return;
+    }
     const turn=await latestThreadTurn(threadId);
     if(!current()||!turn)return;
     const signature=JSON.stringify(turn);
