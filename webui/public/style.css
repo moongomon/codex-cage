@@ -831,3 +831,20 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .context-compaction{display:flex;align-items:center;gap:10px;margin:12px 0;font-size:12px;color:var(--app-text-secondary)}
 .context-compaction::before,.context-compaction::after{content:'';flex:1;height:1px;background:var(--app-border-default)}
 .context-compaction[data-status="failed"]{color:var(--app-text-danger,#c34837)}
+
+.panel-resizer{display:none}
+@media(min-width:721px){
+  .sidebar,.side-panel,.summary-panel{position:relative}
+  .panel-resizer{display:block;position:absolute;inset:0 auto 0 0;width:7px;z-index:6;cursor:col-resize;touch-action:none;user-select:none}
+  .sidebar>.panel-resizer{left:auto;right:-3px}
+  .mobile-device .sidebar>.panel-resizer{display:none}
+  .panel-resizer::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:transparent;transition:background .12s}
+  .sidebar>.panel-resizer::before{left:3px}
+  .panel-resizer:is(:hover,:focus-visible,:active)::before{background:var(--app-text-secondary)}
+  .resizing-panel :is(.app-shell,.topbar,.sidebar){transition:none}
+  .resizing-panel,.resizing-panel *{cursor:col-resize!important;user-select:none!important}
+  .resizing-panel iframe{pointer-events:none}
+}
+@media(min-width:721px) and (max-width:1200px){
+  body.side-panel-open .side-panel,body.summary-panel-open .summary-panel{width:var(--overlay-width,560px)}
+}

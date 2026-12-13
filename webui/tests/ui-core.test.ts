@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { panelLayout } from "../public/panel-resize.js";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
@@ -95,5 +96,25 @@ describe("composer autocomplete", () => {
   test("adds a trailing space when completing at the end", () => {
     const slash = getComposerAutocomplete("/plan", 5)!;
     expect(applyComposerSuggestion("/plan", slash, "/plan")).toEqual({ text: "/plan ", cursor: 6 });
+  });
+});
+
+describe('resizable side panels', () => {
+  const desktop = {overlay:false, split:false, mobile:false, open:true};
+  test('keeps the chat readable when both panels request more space', () => {
+    const preferences = {left:480, right:810};
+    const small = panelLayout(1250, preferences, desktop);
+    expect(small.left.width + small.right.width).toBe(1250 - 440);
+    expect(panelLayout(1800, preferences, desktop).right.width).toBe(810);
+    expect(panelLayout(1440, {left:0,right:1}, desktop).left.width).toBe(200);
+    expect(panelLayout(1440, {left:0,right:1}, desktop).right.width).toBe(280);
+  });
+  test('preserves review defaults and handles overlays independently', () => {
+    expect(panelLayout(1440, {}, desktop).right.width).toBe(340);
+    expect(panelLayout(1440, {}, {...desktop,split:true}).right.width).toBe(560);
+    const overlay = panelLayout(900, {left:300,right:680}, {...desktop,overlay:true});
+    expect(overlay.right.width).toBe(680);
+    expect(overlay.left.width).toBe(300);
+    expect(panelLayout(900, {}, {...desktop,mobile:true,overlay:true}).left.width).toBe(0);
   });
 });
