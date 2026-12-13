@@ -1,8 +1,10 @@
+import {serveHistory,historyCall} from './history-mcp.js';
+import {historyTools} from './history-tools.js';
 import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
 import {Conversations} from "./shared-conversations.js";
 import {createMessageEditor} from './edit-service.js';
-import {workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
+import {sharedRpcLimit,workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { accountState } from "./account-state.js";
 import { Schedules } from "./schedules.js";
@@ -226,6 +228,14 @@ const turnQueue = new TurnQueue(
 );
 const editMessage = createMessageEditor(request,turnQueue);
 function handleCodex(message: any) {
+  if(worker && accessToken && message.id!==undefined && message.method==='item/tool/call'
+      && historyTools.some(t=>t.name===message.params?.tool) && !message.params.namespace){
+    const child=codex;
+    void historyCall(accessToken,message.params).then(result=>{
+      if(child && codex===child && !shuttingDown)sendRaw({id:message.id,result});
+    }).catch(()=>console.warn('History tool reply unavailable'));
+    return;
+  }
   attention.observe(message);
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
@@ -652,7 +662,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     try {
-      const payload = await readJsonBody(req);
+      const handoff=worker && url.pathname==='/api/rpc' && req.headers['x-cage-history']==='1';
+      const payload = await readJsonBody(req,handoff?sharedRpcLimit:undefined);
       const message = url.pathname === "/api/rpc"
         ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
         : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, result: payload.result, error: payload.error };
@@ -1028,6 +1039,7 @@ if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBu
 if (registry && existsSync(brokerSocket)) await registry.refresh().catch(()=>{
   console.warn("Account controller unavailable at startup, using configured profiles");
 });
+const historyServer=conversations ? serveHistory(conversations,host) : null;
 if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);
@@ -1044,6 +1056,7 @@ function shutdown() {
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = null;
+  historyServer?.stop(true);
   clearInterval(sseKeepalive);
   for (const item of pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
   pending.clear();

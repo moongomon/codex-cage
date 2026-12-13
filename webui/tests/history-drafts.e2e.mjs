@@ -26,7 +26,7 @@ try{
       }
       if(method==='cage/read'){
         const thread=[first,older,matched].find(t=>t.id===params.threadId);
-        result={thread:{...thread,cageHistoryLimit:180000,cageHistoryBytes:120,
+        result={thread:{...thread,cageHistoryLimit:180000,cageHistoryBytes:188876,
           turns:[{status:'completed',id:'turn1',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]}]}]}};
       }
       if(method==='host/queue')result={items:[]};
@@ -83,7 +83,7 @@ try{
   await page.fill('#threadSearch','needle');
   await row('match').click();
   await page.locator('.history-match').waitFor();
-  assert.match(await page.locator('#sharedHistoryNotice').innerText(),/180,?000/);
+  assert.match(await page.locator('#sharedHistoryNotice').innerText(),/188,?876.*仅发送最近.*180,?000.*按需检索/);
   assert.equal(await prompt.inputValue(),'');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');

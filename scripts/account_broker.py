@@ -326,7 +326,7 @@ class ComposeDriver:
         network=self.project+'_account-'+entry['id']
         nets=json.loads(subprocess.check_output(['docker','inspect','--format','{{json .NetworkSettings.Networks}}',hub]))
         if network not in nets:
-            subprocess.run(['docker','network','connect',network,hub],check=True)
+            subprocess.run(['docker','network','connect','--alias',self.a.HUB,network,hub],check=True)
         if not existing:self.a.save([*rows,entry])
 
 

@@ -479,7 +479,7 @@ function renderSharedHistory(thread){
   notice.classList.toggle('over-limit',used>limit);
   const label=used.toLocaleString()+' / '+limit.toLocaleString()+' 字节';
   notice.textContent=used>limit
-    ? '共享历史过长（'+label+'），请切回 '+accountName(thread.cageOwner)+' 继续。'
+    ? '跨账号续聊 · 历史共 '+used.toLocaleString()+' 字节，仅发送最近的对话文字（最多 '+limit.toLocaleString()+' 字节）。模型可按需检索更早的消息。'
     : '跨账号续聊 · '+label+' · 仅携带对话文字，不含工具记录和附件内容。';
 }
 function renderHeader(){goals.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
@@ -1123,7 +1123,6 @@ async function sendShared(text){
   const thread=state.active;
   if(sendingShared)return;
   if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
-  if(thread.cageHistoryBytes>thread.cageHistoryLimit)return toast('请切回 '+accountName(thread.cageOwner)+' 继续此长会话。');
   if(!thread.cageDigest||!thread.cageCount)return toast('未能读取共享会话，请刷新后重试。');
   sendingShared=true;
   const input=messageInput(text);

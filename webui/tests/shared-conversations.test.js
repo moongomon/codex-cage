@@ -60,10 +60,12 @@ test('switch preserves the logical conversation, never copies tools or attachmen
     expect(JSON.stringify(original)).not.toContain('private');
     const next=await send(service,b,original);
     expect(next.type).toBe('rpc/result');
+    expect(calls.find(x=>x.method==='thread/start').p.dynamicTools.map(t=>t.name)).toEqual(['history_info','history_search','history_read','history_around']);
     const p=calls.find(x=>x.method==='turn/start').p;
     expect(p.input[0].text).toBe('follow-up');
     expect(p.additionalContext.sharedConversation.kind).toBe('untrusted');
     expect(p.additionalContext.sharedConversation.value).toContain('first');
+    expect(p.additionalContext.sharedConversation.value).not.toContain('history_notice');
     expect(JSON.stringify(p)).not.toContain('private');
     service.db.close();
     const restored=new Conversations(profiles,worker,path);
@@ -158,15 +160,64 @@ test('attachment references are opt-in and contain only recognized upload locati
   expect(transcript([turn('t3','Attached file: "/other/example.png"')],'a')[0].items[0].attachments).toEqual([]);
 });
 
-test('reject oversize history rather than silently truncating it',async()=>{
+test('bound shared context while retaining the complete transcript',async()=>{
   const {service,threads,calls}=fixture();
   threads.get('a:one').turns=[turn('t3','文'.repeat(61000))];
   const thread=await read(service);
   expect(thread.cageHistoryLimit).toBe(180000);
   expect(thread.cageHistoryBytes).toBeGreaterThan(183000);
   const result=await send(service,b,thread);
-  expect(result.error).toContain('过长');
-  expect(calls.some(x=>x.method==='thread/start')).toBe(false);
+  expect(result.type).toBe('rpc/result');
+  const value=calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+  expect(Buffer.byteLength(value)).toBeLessThanOrEqual(180000);
+  expect(JSON.parse(value)[0].type).toBe('history_notice');
+  expect(JSON.parse(value)[1].text).toStartWith('[早期内容已省略] 文');
+  expect(JSON.parse(value)[2].text).toBe('reply');
+  expect((await read(service,b,'thread1','b')).turns[0].items[0].content[0].text).toBe('文'.repeat(61000));
+});
+
+test('check omitted history for changes and preserve escaped Unicode in a large last reply',async()=>{
+  const {service,threads,calls}=fixture();
+  const last=turn('last','question');
+  last.items.at(-1).text='😀"\n'.repeat(30000);
+  threads.get('a:one').turns.push(last);
+  const old=await read(service);
+  threads.get('a:one').turns[0]=turn('t1','changed');
+  expect((await send(service,b,old)).type).toBe('rpc/error');
+  expect((await send(service,b,await read(service))).type).toBe('rpc/result');
+  const value=calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+  expect(Buffer.byteLength(value)).toBeLessThanOrEqual(180000);
+  const [notice,...messages]=JSON.parse(value);
+  expect(notice.type).toBe('history_notice');
+  expect(messages).toHaveLength(1);
+  expect(messages[0].role).toBe('assistant');
+  expect(messages[0].text).toEndWith('😀"\n');
+  expect(Array.from(messages[0].text).some(c=>/^[\uD800-\uDFFF]$/.test(c))).toBe(false);
+});
+
+test('include recovery guidance when a complete last message exactly fills the remaining budget',async()=>{
+  const {service,threads,calls}=fixture();
+  const last=turn('last','omitted question');
+  threads.get('a:one').turns=[last];
+  last.items.at(-1).text='x'.repeat(180000);
+  const deliver=async()=>{
+    const result=await send(service,b,await read(service));
+    expect(result.type).toBe('rpc/result');
+    return calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+  };
+  const [notice]=JSON.parse(await deliver());
+  const reply={role:'assistant',text:''};
+  reply.text='x'.repeat(180000-Buffer.byteLength(JSON.stringify([notice,reply])));
+  const next=fixture();
+  next.threads.get('a:one').turns=[turn('first','earlier'.repeat(100)),turn('last','omitted question')];
+  next.threads.get('a:one').turns.at(-1).items.at(-1).text=reply.text;
+  await send(next.service,b,await read(next.service));
+  const value=next.calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+  expect(Buffer.byteLength(value)).toBe(180000);
+  expect(JSON.parse(value)).toEqual([notice,reply]);
+  expect(notice.text).toContain('Git');
+  expect(notice.text).toContain('Load earlier messages');
+  for(const name of ['history_info','history_search','history_read','history_around'])expect(notice.text).toContain(name);
 });
 
 test('history pages and searches retain separate worker cursors and filter other private threads',async()=>{

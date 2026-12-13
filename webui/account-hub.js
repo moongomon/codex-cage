@@ -1,3 +1,4 @@
+import {historyLimit} from './history-tools.js';
 import { request } from 'node:http';
 import { WebSocket } from 'ws';
 
@@ -66,11 +67,16 @@ export function forwardHttp(req, res, {profile,path}) {
   req.pipe(upstream);
 }
 
+// An already serialized history can double in size inside the RPC envelope.
+export const sharedRpcLimit=256000+2*historyLimit;
 export async function workerRpc(profile, method, params) {
   const body=JSON.stringify({id:1,method,params});
-  if(Buffer.byteLength(body)>256000)throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});
+  const shared=method==='turn/start'&&params?.additionalContext?.sharedConversation;
+  const headers={...internalHeaders(profile),'content-type':'application/json'};
+  if(shared)headers['x-cage-history']='1';
+  if(Buffer.byteLength(body)>(shared?sharedRpcLimit:256000))throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});
   const response=await fetch('http://'+profile.host+':'+profile.port+'/api/rpc',{
-    method:'POST',headers:{...internalHeaders(profile),'content-type':'application/json'},
+    method:'POST',headers,
     body,redirect:'error',signal:AbortSignal.timeout(35000),
   });
   if(!response.ok)throw Error('工作站不可用，请检查连接。');

@@ -216,6 +216,11 @@ export function summarizeActivity(item) {
   const status = item.status || "completed";
   const active = status === "inProgress" || status === "running" || status === "pendingInit";
   const failed = ["failed", "declined", "errored", "interrupted", "cancelled", "canceled"].includes(status);
+  if (item.type === "dynamicToolCall" && /^history_(info|read|search|around)$/.test(item.tool)) {
+    return {label:active?"正在检索早期对话":failed||item.success===false?"历史检索失败":"已检索早期对话",
+      detail:item.tool,category:"search",animation:"local-context",active,
+      tone:failed||item.success===false?"error":active?"active":"success"};
+  }
   if (item.type === "imageView") {
     const paths = item.imagePaths || [];
     const count = paths.length;

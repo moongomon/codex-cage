@@ -1,0 +1,77 @@
+import {test,expect} from 'bun:test';
+import {historyCall,historyClient,serveHistory} from '../history-mcp.js';
+import {queryHistory,historyTools} from '../history-tools.js';
+import {Conversations,transcript} from '../shared-conversations.js';
+
+function fixture(){
+  const profiles=new Map(['a','b','c'].map(id=>[id,{id,secret:id.repeat(64),shared:true}]));
+  const service=new Conversations(profiles,()=>{throw Error('unexpected worker RPC')},':memory:');
+  const turns=transcript([{id:'t',items:[
+    {type:'userMessage',content:[{type:'text',text:'第一条需求'},{type:'localImage',path:'private'}]},
+    {type:'commandExecution',aggregatedOutput:'private'},
+    {type:'reasoning',summary:'private'},
+    {type:'agentMessage',text:'第二条需求'},
+    {type:'agentMessage',text:'😀中文'.repeat(20000)}
+  ]}],'a');
+  service.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,0)').run('old','current','old','a','b','',JSON.stringify(turns));
+  const server=serveHistory(service,'127.0.0.1',0);
+  const url=server.url+'mcp';
+  const call=(tool,args={},threadId='current',id='b')=>historyCall(profiles.get(id).secret,{threadId,tool,arguments:args},url);
+  return {profiles,service,url,call,close(){server.stop(true);service.db.close()}};
+}
+const data=result=>{
+  expect(result.success).toBe(true);
+  const text=result.contentItems[0].text;
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(24000);
+  expect(text).not.toContain('private');
+  return JSON.parse(text);
+};
+
+test('MCP handshake, tool discovery, search cursors and text-only context',async()=>{
+  const f=fixture();
+  const {client,transport}=historyClient(f.profiles.get('b').secret,'current',f.url);
+  try{
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map(t=>t.name)).toEqual(historyTools.map(t=>t.name));
+    expect(data(await f.call('history_info'))).toMatchObject({count:3,truncated:true});
+    const page=data(await f.call('history_search',{query:'需求',limit:1}));
+    expect(page.hits[0].id).toBe(2);
+    expect(data(await f.call('history_search',{query:'需求',before:page.nextBefore})).hits[0].id).toBe(1);
+    expect(data(await f.call('history_around',{id:1,radius:1})).items.map(i=>i.role)).toEqual(['user','assistant']);
+    expect(data(await f.call('history_read',{limit:1})).next).toEqual({start:2});
+  }finally{await client.close();f.close()}
+});
+
+test('MCP denies unbound calls, other workers, revoked shares and deleted history',async()=>{
+  const f=fixture();
+  try{
+    expect((await fetch(f.url,{method:'POST',body:'{}'})).status).toBe(403);
+    for(const args of [['history_read',{threadId:'old'}],['history_read',{limit:99}],
+      ['history_search',{query:''}],['history_read',{},'old'],['history_info',{},'current','c'],
+      ['history_read',{start:3,offset:1}],['history_delete']]){
+      expect((await f.call(...args)).success).toBe(false);
+    }
+    f.profiles.get('a').shared=false;
+    expect((await f.call('history_info')).success).toBe(false);
+    f.profiles.get('a').shared=true;
+    f.service.db.query("UPDATE links SET history='[]'").run();
+    expect((await f.call('history_info')).success).toBe(false);
+  }finally{f.close()}
+});
+
+test('large escaped messages round-trip through byte-limited pages without splitting emoji',()=>{
+  const text='😀\n"\\中文'.repeat(9000);
+  const messages=[{text,role:'user'},{text:'target',role:'assistant'}];
+  let args={},actual='';
+  do{
+    const page=queryHistory(messages,'history_read',args);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(24000);
+    for(const item of page.items){
+      expect(item.text.isWellFormed()).toBe(true);
+      actual+=item.text;
+    }
+    args=page.next;
+  }while(args);
+  expect(actual).toBe(text+'target');
+  expect(queryHistory(messages,'history_around',{id:2}).items.some(i=>i.id===2)).toBe(true);
+});

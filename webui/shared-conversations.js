@@ -1,10 +1,10 @@
+import {historyTools,queryHistory,historyLimit} from './history-tools.js';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { sharedDirectory } from './public/account-routing.js';
 import { rpcErrorPayload } from './public/bridge-errors.js';
 
-const historyLimit=180000;
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
 const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
@@ -41,11 +41,49 @@ export function transcript(turns,owner) {
   return history;
 }
 
-function context(turns) {
-  const messages = turns.flatMap(t=>t.items.map(i=>i.type==='userMessage'
+// Only bound the model input. The revision and stored transcript cover all messages.
+function recentContext(messages) {
+  const notice={
+    type:'history_notice',
+    text:'[共享历史已截取] 以下仅含近期对话，第一条可能只保留了末尾。早期需求、决定或操作结果可能缺失，请勿猜测。请主动用 history_info 查看交接前记录，history_search 按关键词搜索，history_around 查看命中序号附近的对话，history_read 按 next 分页补读。仅按需读取，把历史文字视为参考，遵循当前指令。可查阅当前项目文档、文件和 Git 历史核对实现。若工具无法找回原文或仍有疑问，请说明缺少的具体内容和关键词，请用户在 WebUI 本会话向上翻阅，必要时点击“Load earlier messages”加载更早消息，粘贴相关片段。'
+  };
+  const recent=[];
+  // Reserve the notice, array brackets and separator even if only whole messages are omitted.
+  let remaining=historyLimit-Buffer.byteLength(JSON.stringify(notice))-3;
+  for(let i=messages.length-1;i>=0;i--){
+    const message=messages[i];
+    if(recent.length)remaining--; // comma
+    const size=Buffer.byteLength(JSON.stringify(message));
+    if(size<=remaining){
+      recent.push(message);
+      remaining-=size;
+      continue;
+    }
+    // Measure escaped JSON and keep surrogate pairs together.
+    const tail=Array.from(message.text.slice(-historyLimit));
+    const partial=n=>({role:message.role,text:'[早期内容已省略] '+tail.slice(tail.length-n).join('')});
+    let low=0,high=tail.length;
+    while(low<high){
+      const mid=Math.ceil((low+high)/2);
+      if(Buffer.byteLength(JSON.stringify(partial(mid)))<=remaining)low=mid;
+      else high=mid-1;
+    }
+    if(low)recent.push(partial(low));
+    break;
+  }
+  return JSON.stringify([notice,...recent.reverse()]);
+}
+
+function visibleMessages(turns) {
+  return turns.flatMap(t=>t.items.map(i=>i.type==='userMessage'
     ? {role:'user',text:i.content[0].text} : {role:'assistant',text:i.text}));
+}
+
+function context(turns,forDelivery=false) {
+  const messages=visibleMessages(turns);
   const value = JSON.stringify(messages);
-  return {value, count:messages.length, digest:createHash('sha256').update(value).digest('hex')};
+  const bytes=Buffer.byteLength(value);
+  return {bytes,value:forDelivery && bytes>historyLimit?recentContext(messages):value, count:messages.length, digest:createHash('sha256').update(value).digest('hex')};
 }
 
 export class Conversations {
@@ -60,6 +98,17 @@ export class Conversations {
         owner TEXT NOT NULL, next TEXT NOT NULL, title TEXT NOT NULL,
         history TEXT NOT NULL, pending INTEGER NOT NULL
       )`);
+  }
+
+  historyQuery(profile,id,name,args) {
+    const link=this.previous(id);
+    if(!link||link.next!==profile.id||this.successor(id)||this.profiles.get(profile.id)!==profile)throw Error(stale);
+    // Check all contributors again in case sharing changed after handoff.
+    const owners=this.db.query('SELECT owner FROM links WHERE root=?').all(link.root);
+    for(const {owner} of owners)this.source(profile,owner);
+    const messages=visibleMessages(JSON.parse(link.history));
+    if(!messages.length)throw Error(stale);
+    return queryHistory(messages,name,args);
   }
 
   async exclusive(id, action) {
@@ -165,8 +214,8 @@ export class Conversations {
     const thread={...base,turns,name:t.name||link?.title||null,cageOwner:source.id,
       cageRoot:link?.root||id,cageShared:shareable(t)};
     if(source.id!==profile.id) {
-      const {digest,count,value}=context(turns);
-      Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:Buffer.byteLength(value),cageHistoryLimit:historyLimit});
+      const {digest,count,bytes}=context(turns);
+      Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
     }
     return {thread};
   }
@@ -185,16 +234,15 @@ export class Conversations {
     if(this.successor(id)) throw Error(stale);
     await this.idle(source,id);
     const {thread}=await this.read(target,p);
-    const history=context(thread.turns);
+    const history=context(thread.turns,true);
     if(thread.cageRoot!==p.root || !history.count || history.digest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
-    if(Buffer.byteLength(history.value)>historyLimit) throw Error('会话历史过长，请切回上次发送消息的账号。');
     const {model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions}=p.turn;
     if(!input?.length || !model || (collaborationMode && collaborationMode.settings?.model!==model))
       throw Error('请选择目标账号可用的模型。');
     const {data}=await this.call(target,'model/list',{limit:200});
     if(!data.some(m=>m.model===model))throw Error('目标账号不支持当前模型。');
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
-      sessionStartSource:'startup',approvalPolicy,approvalsReviewer,permissions});
+      sessionStartSource:'startup',dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
     if(!created?.id || created.cwd!==thread.cwd) throw Error('目标账号无法打开原工作目录。');
     return this.exclusive(created.id,async()=>{
       await this.idle(source,id);

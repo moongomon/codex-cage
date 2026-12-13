@@ -156,3 +156,10 @@ describe("Codex motion constants", () => {
     expect(CODEX_MOTION.accordion).toEqual({ durationMs: 300, easing: "cubic-bezier(.19,1,.22,1)" });
   });
 });
+
+test("history activity reports progress and failure without showing query text", () => {
+  const call = {type:"dynamicToolCall",tool:"history_search",arguments:{query:"private"}};
+  expect(summarizeActivity({...call,status:"inProgress"}).label).toBe("正在检索早期对话");
+  expect(summarizeActivity({...call,status:"completed",success:false}).tone).toBe("error");
+  expect(summarizeActivity({...call,status:"completed"}).detail).toBe("history_search");
+});

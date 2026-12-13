@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {effectiveDate,readProfiles,publicProfiles,profileRoute} from '../account-hub.js';
+import {workerRpc,sharedRpcLimit,effectiveDate,readProfiles,publicProfiles,profileRoute} from '../account-hub.js';
 import {accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
 import {usageText} from '../public/account-switcher.js';
 const profiles=readProfiles(JSON.stringify(['personal','work'].map((id,i)=>({
@@ -132,4 +132,23 @@ test('a complete controller snapshot retires stale startup routes, even after la
       rows=snapshot;
     }
   }finally{await service.stop(true);rmSync(dir,{recursive:true,force:true})}
+});
+
+test('only handoff RPCs reserve space for re-escaped history',async()=>{
+  const value=JSON.stringify([{role:'user',text:'"'.repeat(89000)}]);
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+    const body=await req.text();
+    return Response.json({type:'rpc/result',result:{
+      bytes:Buffer.byteLength(body),flag:req.headers.get('x-cage-history'),
+      equal:JSON.parse(body).params.additionalContext.sharedConversation.value===value
+    }});
+  }});
+  const worker={host:'127.0.0.1',port:server.port,secret:'fixture'};
+  try{
+    const result=await workerRpc(worker,'turn/start',{additionalContext:{sharedConversation:{value}}});
+    expect(result).toMatchObject({equal:true,flag:'1'});
+    expect(result.bytes).toBeGreaterThan(256000);
+    expect(result.bytes).toBeLessThanOrEqual(sharedRpcLimit);
+    await expect(workerRpc(worker,'turn/start',{input:value})).rejects.toThrow('请求过大');
+  }finally{server.stop(true)}
 });
