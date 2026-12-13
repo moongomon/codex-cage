@@ -1,11 +1,23 @@
+# 根镜像只需要三个安装包和 WebUI 源码。代理与密码均在运行时挂载。
+**
+!vendor/
+!vendor/*.tar.gz
+!webui/
+!webui/**
+
 webui/.git
+webui/.github
+webui/.env
+webui/.env.*
 webui/tests
 webui/docs
-
 webui/node_modules
 webui/tmp
 webui/.artifacts
+webui/coverage
+webui/dist
 webui/public/*.bundle.js
+webui/**/*.log
 
 !scripts/
 !scripts/start.sh
