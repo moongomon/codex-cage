@@ -15,3 +15,53 @@ test('queue is scoped to the observed turn and advances once',async()=>{
   expect(q.list(threadId).error).toBeTruthy();
   expect(q.list(threadId).items[0].text).toBe('second');
 });
+
+test('remove the pending row before the start RPC returns and ignore a timeout after acceptance',async()=>{
+  const updates=[],calls=[];
+  let reject;
+  const q=new TurnQueue(p=>{calls.push(p);return new Promise((_,fail)=>{reject=fail})},s=>updates.push(s));
+  const threadId='one';
+  q.started({threadId,turn:{id:'a'}});
+  const add=()=>q.change({action:'add',threadId,turnId:'a',input:[{type:'text',text:'same'}]});
+  const first=add().items[0], both=add();
+  const starting=q.completed({threadId,turn:{id:'a',status:'completed'}});
+  expect(updates.at(-1).revision).toBeGreaterThan(both.revision);
+  expect(updates.at(-1).items).toEqual([both.items[1]]);
+  expect(calls[0].clientUserMessageId).toBe(first.id);
+  q.started({threadId,turn:{id:'b'}});
+  q.accepted({threadId,turnId:'b',item:{type:'userMessage',clientId:first.id}});
+  reject(Error('timeout'));
+  await starting;
+  expect(q.list(threadId).error).toBeFalsy();
+  expect(q.list(threadId).items).toEqual([both.items[1]]);
+});
+
+test('restore an unconfirmed start failure, reconcile late receipt only by exact ID',async()=>{
+  const q=new TurnQueue(async()=>{throw Error('timeout')},()=>{});
+  const threadId='one';
+  q.started({threadId,turn:{id:'a'}});
+  const {items}=q.change({threadId,turnId:'a',action:'add',input:[{type:'text',text:'hello'}]});
+  await q.completed({threadId,turn:{id:'a',status:'completed'}});
+  const failed=q.list(threadId);
+  expect(failed.items).toEqual(items);
+  expect(failed.error).toBe('timeout');
+  const ack=clientId=>q.accepted({threadId,turnId:'b',item:{type:'userMessage',clientId}});
+  ack('other');
+  expect(q.list(threadId)).toEqual(failed);
+  ack(items[0].id);
+  expect(q.list(threadId).items).toEqual([]);
+  expect(q.list(threadId).revision).toBeGreaterThan(failed.revision);
+});
+
+test('a failed retry retains the last queued message for another attempt',async()=>{
+  const q=new TurnQueue(async()=>{throw Error('not started')},()=>{});
+  const threadId='one';
+  q.started({threadId,turn:{id:'a'}});
+  const {items}=q.change({threadId,turnId:'a',action:'add',input:[{type:'text',text:'hello'}]});
+  await q.completed({threadId,turn:{id:'a',status:'interrupted'}});
+  const sending=q.change({threadId,action:'retry',id:items[0].id});
+  expect(sending.items).toEqual([]);
+  await Promise.resolve();
+  expect(q.list(threadId).items).toEqual(items);
+  expect(q.list(threadId).error).toBe('not started');
+});

@@ -2,10 +2,18 @@
 // the exact turn that the user saw when queuing a follow-up.
 export class TurnQueue {
   #threads=new Map();
+  // Keep the ordering even when the last item and its thread entry disappear.
+  #revision=0;
+  #publish(id){
+    this.#revision++;
+    const snapshot=this.list(id);
+    this.notify(snapshot);
+    return snapshot;
+  }
   constructor(start,notify){this.start=start;this.notify=notify;}
   list(id){
     const entry=this.#threads.get(id);
-    return {threadId:id,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
+    return {threadId:id,revision:this.#revision,error:entry?.error,items:(entry?.items||[]).map(({id,input})=>({id,text:input[0].text}))};
   }
   change({threadId,turnId,action,id,text,input,settings}){
     if(!threadId||typeof threadId!=='string')throw Error('缺少会话');
@@ -22,17 +30,34 @@ export class TurnQueue {
       if(action==='remove')queue.items.splice(i,1);
       else if(action==='edit'&&text?.trim())queue.items[i].input[0].text=text.trim();
       else if(action==='up'&&i>0)queue.items.splice(i-1,0,queue.items.splice(i,1)[0]);
-      else if(action==='retry'&&queue.error&&!queue.turn){void this.advance(threadId,queue);}
+      else if(action==='retry'&&i===0&&queue.error&&!queue.turn){
+        void this.advance(threadId,queue);
+        return this.list(threadId);
+      }
       else throw Error('无法更新队列。');
       if(!queue.items.length&&!queue.turn)this.#threads.delete(threadId);
     }
-    this.notify(this.list(threadId));return this.list(threadId);
+    return this.#publish(threadId);
   }
   started({threadId,turn}){
     if(!threadId||!turn?.id)return;
     const queue=this.#threads.get(threadId)||{items:[]};
     queue.turn=turn.id;
     this.#threads.set(threadId,queue);
+  }
+  accepted({threadId,turnId,item}){
+    if(item?.type!=='userMessage'||!item.clientId)return;
+    const queue=this.#threads.get(threadId);
+    if(!queue)return;
+    // An accepted message must not be restored by a late RPC timeout.
+    if(queue.busy===item.clientId){
+      queue.busy=null;
+      if(!queue.turn)queue.turn=turnId;
+    }else if(queue.error&&queue.items[0]?.id===item.clientId){
+      queue.items.shift();
+      queue.error=null;
+      this.#publish(threadId);
+    }
   }
   async completed({threadId,turn}){
     const queue=this.#threads.get(threadId);
@@ -41,17 +66,29 @@ export class TurnQueue {
     if(!queue.items.length){this.#threads.delete(threadId);return;}
     if(turn.status==='completed'&&!queue.error)return this.advance(threadId,queue);
     queue.error='上一轮没有正常完成，队列已暂停';
-    this.notify(this.list(threadId));
+    this.#publish(threadId);
   }
   async advance(threadId,queue){
     if(queue.busy||!queue.items.length)return;
-    queue.busy=true;queue.error=null;
     const item=queue.items.shift();
+    queue.busy=item.id;queue.error=null;
+    // Publish before awaiting the app-server. A turn can start before its RPC returns.
+    this.#publish(threadId);
     try{
       const {model,effort,collaborationMode}=item.settings||{};
-      const result=await this.start({threadId,input:item.input,model,effort,collaborationMode});
-      if(!queue.turn&&result?.turn?.id)queue.turn=result.turn.id;
-    }catch(e){queue.items.unshift(item);queue.error=e.message;}
-    finally{queue.busy=false;this.notify(this.list(threadId));}
+      const result=await this.start({threadId,clientUserMessageId:item.id,input:item.input,model,effort,collaborationMode});
+      if(queue.busy===item.id&&!queue.turn){
+        if(!result?.turn?.id)throw Error('未能确认任务是否已启动，请先检查对话。');
+        queue.turn=result.turn.id;
+      }
+    }catch(e){
+      if(queue.busy===item.id){
+        queue.items.unshift(item);
+        queue.error=e.message;
+        this.#publish(threadId);
+      }
+    }finally{
+      if(queue.busy===item.id)queue.busy=null;
+    }
   }
 }

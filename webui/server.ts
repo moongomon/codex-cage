@@ -219,6 +219,9 @@ function handleCodex(message: any) {
       recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
     }
     if (message.method === "turn/started") turnQueue.started(message.params);
+    if (message.method === "item/started" || message.method === "item/completed") {
+      turnQueue.accepted(message.params);
+    }
     if (message.method === "turn/completed") {
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }

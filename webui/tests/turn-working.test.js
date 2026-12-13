@@ -104,3 +104,58 @@ test('thinking indicator spans turn startup and clears on completion or failure'
     window.close();
   }
 }, 15000);
+
+
+test('late enqueue responses cannot restore delivered rows, and reconnect reloads the queue', async () => {
+  const root = import.meta.dir + '/..';
+  const build = await Bun.build({ entrypoints: [root + '/public/app.js'], target: 'browser', format: 'iife' });
+  const { window } = new JSDOM(await Bun.file(root + '/public/index.html').text(), {
+    url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  try {
+    window.localStorage.setItem('codex-webui-locale', 'zh-CN');
+    window.matchMedia = () => ({ matches: false, addEventListener() {} });
+    window.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, measureText: () => ({ width: 10 }) });
+    window.ResizeObserver = class { observe() {} };
+    window.CSS = { escape: s => s };
+    window.Notification = { permission: 'denied' };
+    let reply,listing;
+    window.fetch=(_,options)=>new Promise(resolve=>{
+      const message=options?.body&&JSON.parse(options.body);
+      if(message?.method!=='host/queue')return;
+      const respond=result=>resolve(Response.json({type:'rpc/result',result}));
+      if(message.params.action==='add')reply=respond;
+      else listing=respond;
+    });
+    window.eval(await build.outputs[0].text());
+    const api=window.__codexWebuiDebug;
+    Object.assign(api.state,{connected:true,transport:'sse',config:{defaultCwd:'/tmp',home:'/tmp'},
+      active:{id:'one',cwd:'/tmp',canAcceptDirectInput:true,turns:[]}});
+    const list=window.document.querySelector('#pendingTurns');
+    const pending={threadId:'one',revision:1,items:[{id:'a',text:'README'}]};
+    const empty={threadId:'one',revision:2,items:[]};
+    api.notify('turn/started',{threadId:'one',turn:{id:'first'}});
+    window.document.querySelector('#prompt').value='README';
+    const request=window.document.querySelector('#enqueue').onclick();
+    api.notify('host/queue',pending);
+    expect(list.textContent).toContain('README');
+    api.notify('host/queue',empty);
+    reply(pending);
+    await request;
+    expect(list.hidden).toBe(true);
+    expect(list.textContent).toBe('');
+    api.notify('host/queue',{...pending,revision:3});
+    api.notify('turn/started',{threadId:'one',turn:{id:'next'}});
+    listing({...empty,revision:4});
+    await Bun.sleep(10);
+    expect(list.hidden).toBe(true);
+    api.notify('host/queue',{...pending,revision:5});
+    api.handle({type:'bridge/status',status:'disconnected'});
+    expect(list.hidden).toBe(true);
+    api.handle({type:'bridge/status',status:'connected'});
+    listing({...pending,revision:1,items:[{id:'b',text:'new'}]});
+    await Bun.sleep(10);
+    expect(list.textContent).toContain('new');
+    expect(list.textContent).not.toContain('README');
+  } finally {window.close()}
+}, 15000);

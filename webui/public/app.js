@@ -57,7 +57,15 @@ function transportSwitchError(){const error=new Error('Bridge transport changed'
 function clearWsFallbackTimer(){clearTimeout(state.wsFallbackTimer);state.wsFallbackTimer=null}
 function rejectWebSocketPending(){for(const pending of state.pending.values())pending.reject(transportSwitchError());state.pending.clear()}
 async function postBridge(path,payload){const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),cache:'no-store'}),data=await response.json().catch(()=>({}));if(!response.ok)throw createBridgeError(data.error||'Codex bridge request failed',data.code);return data}
+let queueEpoch=0,queueRevision=-1;
+function resetQueueView(){
+  queueEpoch++;
+  queueRevision=-1;
+  const list=$('#pendingTurns');
+  list.hidden=true;list.replaceChildren();
+}
 function bridgeDisconnected(){
+  resetQueueView();
   for(const row of document.querySelectorAll('.context-compaction[data-status="inProgress"]'))setCompactionStatus(row,'unknown',false);
   state.connected=false;
   resetActiveThreadSync();
@@ -104,7 +112,7 @@ function respondToCodex(requestId,result,error){
 }
 function handle(message){
   if(message.type==='bridge/status'){
-    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){if(state.active){scheduleActiveThreadSync(0);void subscribeToLoadedThread(state.active)}loadInitial();requestTaskNotifyPermission()}}
+    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){if(state.active){refreshQueue();scheduleActiveThreadSync(0);void subscribeToLoadedThread(state.active)}loadInitial();requestTaskNotifyPermission()}}
     else bridgeDisconnected();
     return;
   }
@@ -387,7 +395,7 @@ async function openThread(id,fallbackSummary=null){
 
 function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 function renderThread(thread,loadMore=0){
-  if(!loadMore&&thread.id)rpc('host/queue',{action:'list',threadId:thread.id}).then(renderQueue).catch(()=>{});
+  if(!loadMore&&thread.id)refreshQueue();
   const root=$('#conversation'),turns=thread.turns||[];state.turnWindow=createTurnWindow(turns,DEFAULT_TURN_PAGE_SIZE,state.turnWindow?.threadId===thread.id?state.turnWindow.start:undefined,loadMore);state.turnWindow.threadId=thread.id;clearConversationRuntime();root.innerHTML='';if(state.turnWindow.hiddenCount){const more=document.createElement('button');more.className='load-older';more.textContent=`Load earlier messages (${state.turnWindow.hiddenCount})`;more.onclick=()=>renderThread(thread,DEFAULT_TURN_PAGE_SIZE);root.append(more)}for(const turn of state.turnWindow.visible)renderTurn(turn,root);syncTurnWorkingIndicator();if(!root.children.length)showEmpty();else if(!loadMore)scrollBottom()}
 function showEmpty(){const root=$('#conversation'),project=state.projectless?null:(state.workspaceContext?.project||$('#projectName').textContent?.trim());root.innerHTML=`<div class="empty-state" id="emptyState">${codexInterfaceMark('empty-codex-mark')}<h1>${project?`What can I help with in ${escapeHtml(project)}?`:'What can I help?'}</h1></div>`}
 function ensureTurnTimeline(turnId,root=$('#conversation')){let turn=state.turns.get(turnId);if(turn?.isConnected)return turn;turn=document.createElement('article');turn.className='turn assistant-turn native-turn-timeline';turn.dataset.turnId=turnId;turn.innerHTML='<div class="assistant-body"><div class="turn-event-stream"></div></div><div class="worked-for-divider" data-worked-for-divider hidden><span>Worked</span><div></div></div><div class="turn-final-slot"></div>';root.append(turn);state.turns.set(turnId,turn);state.dividers.set(turnId,turn.querySelector('[data-worked-for-divider]'));return turn}
@@ -545,6 +553,7 @@ function onNotification(method,p){
     }
     if (method.startsWith('item/') || method.startsWith('turn/') || method === 'serverRequest/resolved') return;
   }
+  if(method==='turn/started'||method==='turn/completed')refreshQueue();
   if(method==='serverRequest/resolved'){
     const request=state.requestCards.get(p.requestId);
     if(request){
@@ -709,7 +718,7 @@ function messageInput(text){
 }
 
 function beginComposerDraft() {
-  markedImages.clear(); clearAnnotations();$('#pendingTurns').hidden=true;
+  markedImages.clear(); clearAnnotations();resetQueueView();
   composerDraftId++;
   activeUploadController?.abort();
 }
@@ -857,8 +866,22 @@ async function latestThreadTurn(threadId){
   }
   try{const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}catch{const result=await rpc('thread/read',{threadId,includeTurns:true});return result.thread?.turns?.at(-1)||null}}
 function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
-function renderQueue({threadId,items,error}){
-  if(threadId!==state.active?.id||!items)return;
+async function queueRequest(params){
+  const epoch=queueEpoch;
+  const snapshot=await rpc('host/queue',params);
+  if(epoch===queueEpoch)renderQueue(snapshot);
+}
+function refreshQueue(){
+  const threadId=state.active?.id;
+  if(threadId&&state.connected)void queueRequest({threadId,action:'list'}).catch(()=>{});
+}
+function renderQueue({threadId,items,error,revision}){
+  if(threadId!==state.active?.id||!Array.isArray(items))return;
+  // HTTP replies and the event stream may arrive in either order.
+  if(Number.isSafeInteger(revision)){
+    if(revision<=queueRevision)return;
+    queueRevision=revision;
+  }
   const list=$('#pendingTurns');list.hidden=!items.length;list.replaceChildren();
   const action=(row,label,params)=>{
     const btn=document.createElement('button');btn.type='button';btn.className='cage-action';btn.textContent=label;
@@ -866,7 +889,7 @@ function renderQueue({threadId,items,error}){
       if(params.action==='edit'){
         const text=prompt('修改消息',params.text);if(!text?.trim())return;params.text=text;
       }
-      rpc('host/queue',{threadId,...params}).then(renderQueue).catch(e=>toast(e.message));
+      queueRequest({threadId,...params}).catch(e=>toast(e.message));
     };
     row.append(btn);
   };
@@ -881,13 +904,15 @@ function renderQueue({threadId,items,error}){
 $('#enqueue').onclick=async()=>{
   const threadId=state.active?.id,turnId=activeTurnId(),prompt=$('#prompt'),text=prompt.value.trim();
   if(!threadId||!turnId||!text||pendingAttachmentUploads)return;
+  const parts=messageInput(text),draft=composerDraftId;
   $('#enqueue').disabled=true;
   try{
-    const result=await rpc('host/queue',{threadId,turnId,action:'add',input:messageInput(text),settings:{
+    await queueRequest({threadId,turnId,action:'add',input:parts,settings:{
       model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings()
     }});
+    if(draft!==composerDraftId)return;
     if(state.active?.id===threadId&&prompt.value.trim()===text){prompt.value='';state.composerMentions=[];renderContextTray();resizePrompt();}
-    forgetSentImages(messageInput(text));renderQueue(result);
+    forgetSentImages(parts);
   }catch(e){toast(e.message);}
   finally{$('#enqueue').disabled=false;}
 };
@@ -1019,6 +1044,7 @@ async function runActiveThreadSync(){
   const current=()=>generation===activeThreadSyncGeneration&&threadId===state.active?.id;
   let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;
   try{
+    if(!$('#pendingTurns').hidden)refreshQueue();
     const turn=await latestThreadTurn(threadId);
     if(!current()||!turn)return;
     const signature=JSON.stringify(turn);
@@ -1262,7 +1288,7 @@ function refreshLocalizedRuntime(){
 i18n.subscribe(refreshLocalizedRuntime);
 i18n.subscribe(renderAccountUsage);
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible')scheduleAccountUsageRefresh();
+  if(document.visibilityState==='visible'){refreshQueue();scheduleAccountUsageRefresh();}
 });
 refreshLocalizedRuntime();
 $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#toggleBottomPanel').onclick=()=>setBottomPanelOpen($('#bottomPanel').hidden);$('#closeBottomPanel').onclick=()=>setBottomPanelOpen(false);$('#closeSidePanel').onclick=()=>setSidePanelOpen(false);$('#closeSummaryPanel').onclick=()=>setSummaryPanelOpen(false);document.addEventListener('click',event=>{
