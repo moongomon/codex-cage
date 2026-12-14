@@ -1,4 +1,4 @@
-import {createControl,controlModel} from './standard-controls.js';
+import {skeleton,createControl,controlModel} from './standard-controls.js';
 import {codexIcon} from './codex-icons.js';
 import {accounts,accountPath} from './account-routing.js';
 
@@ -122,6 +122,7 @@ export function installTaskCenter(openThread){
       line.append(button);
       fragment.append(line);
     }
+    if(!tree.length&&loading&&!hasData)fragment.append(skeleton('正在读取任务…','list'));
     if(!tree.length&&!loading)fragment.append(issues.length?'没有可显示的任务，请刷新重试。':'没有符合条件的任务');
     list.replaceChildren(fragment);
     updateTimes();

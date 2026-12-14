@@ -1,4 +1,4 @@
-import {button,field,node,row} from './panel-kit.js';
+import {skeleton,button,field,node,row} from './panel-kit.js';
 
 // Keep the choice local to Git views. Never change the conversation's cwd.
 const choices=new Map();
@@ -23,10 +23,11 @@ export function repositoryPicker(rpc,select,error){
   input.onkeydown=event=>{
     if(event.key==='Enter'&&!event.isComposing){event.preventDefault();open.click()}
   };
-  box.append(info,options,row(input,open));
+  const pending=skeleton('正在读取仓库…','compact');
+  box.append(info,pending,options,row(input,open));
   rpc('host/project',{action:'repositories'}).then(({root,paths})=>{
     info.textContent=[message,'请选择仓库，或输入 '+root+' 下的仓库路径。'].filter(Boolean).join(' ');
     for(const path of paths)options.append(button(path,()=>select(path)));
-  }).catch(()=>{info.textContent=message+' 请填写仓库完整路径。'});
+  }).catch(()=>{info.textContent=message+' 请填写仓库完整路径。'}).finally(()=>pending.remove());
   return box;
 }

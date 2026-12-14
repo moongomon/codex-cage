@@ -39,10 +39,22 @@ try{
     return route.fulfill({body:body||'',contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
   });
   await page.goto(base);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#switchAccount').waitFor();
+  const pending=Promise.withResolvers();
+  await page.route('**/api/profiles',async route=>{
+    await pending.promise;
+    return route.fulfill({json:profiles});
+  },{times:1});
   await page.click('#switchAccount');
+  const modal=page.locator('dialog.account-switcher');
+  await modal.locator('.skeleton-cards').waitFor();
+  const bounds=await modal.boundingBox();
+  pending.resolve();
   await page.click('.enroll-add');
   const form=page.locator('.enroll-form');
   await form.locator('[name=name]').fill('工作');
+  assert.deepEqual(await modal.boundingBox(),bounds);
   assert.match(await form.locator('[name=port]').getAttribute('placeholder'),/3002/);
   await form.locator('[type=submit]').click();
   await page.getByText('正在准备工作站和浏览器…').waitFor();

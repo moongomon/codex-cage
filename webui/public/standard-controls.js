@@ -97,12 +97,13 @@ export function resource(limit=12){
   return {state,load,publish,reset};
 }
 
-export function showState(el,{phase,error},empty='暂无数据'){
+export function showState(el,{phase,error},empty='暂无数据',shape='inline'){
   const text={idle:'',loading:'加载中…',refreshing:'更新中…',ready:'',empty,
     error:'加载失败',stale:'更新失败，显示上次结果'}[phase];
   el.dataset.state=phase;
   el.setAttribute('role','status');
   el.setAttribute('aria-busy',String(phase==='loading'||phase==='refreshing'));
+  if(phase==='loading'){el.replaceChildren(skeleton(text,shape));return}
   el.textContent=error?.message?text+' · '+error.message:text;
 }
 
@@ -185,4 +186,23 @@ export function setButtonAction(el,action){
     event.preventDefault();
     el.click();
   }:null;
+}
+
+// Keep the accessible label in the same subtree as the placeholder. Replacing
+// the contents on success, empty or error removes both in one operation.
+export function skeleton(label,shape='list'){
+  const view=document.createElement('span');
+  view.className='skeleton skeleton-'+shape;
+  view.setAttribute('role','status');
+  const text=document.createElement('span');
+  text.className='sr-only';
+  text.textContent=label;
+  view.append(text);
+  const count={inline:1,compact:3,list:6,cards:3,document:9,conversation:5,media:1}[shape];
+  for(let i=0;i<count;i++){
+    const row=document.createElement('span');
+    row.setAttribute('aria-hidden','true');
+    view.append(row);
+  }
+  return view;
 }

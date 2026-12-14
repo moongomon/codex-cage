@@ -1,6 +1,6 @@
 import {codexIcon} from './codex-icons.js';
 import {controlModel,createControl,setIconLabel} from './standard-controls.js';
-export {createControl,autoRefresh,bindControl,controlModel,model,resource,showState,valueState} from './standard-controls.js';
+export {skeleton,createControl,autoRefresh,bindControl,controlModel,model,resource,showState,valueState} from './standard-controls.js';
 export function node(tag,text,cls){
   const el=['button','input','select','textarea'].includes(tag)?createControl(tag):document.createElement(tag);
   if(text!=null)el.textContent=text;

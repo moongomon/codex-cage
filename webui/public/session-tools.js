@@ -1,4 +1,4 @@
-import {node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
+import {skeleton,node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
 import {accounts,preferenceKey} from './account-routing.js';
 import {agentMessageText} from './rendering.js';
 
@@ -168,7 +168,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       if(!turn||thread.id!==current.id||turn.status!=='completed')throw Error('请选择当前已完成的会话。');
       await resume(thread);
       if(prediction)clearTimeout(prediction.timer);
-      predicted.textContent='正在请求建议…';
+      predicted.replaceChildren(skeleton('正在请求建议…','inline'));
       prediction={id:current.id,turn:turn.id,output:predicted,timer:setTimeout(()=>{
         predicted.textContent='未收到预测，请检查模型是否支持。';prediction=null;
       },15000)};
@@ -270,6 +270,7 @@ export function textEditor(rpc){
     notice.textContent=unsaved()?'尚未保存 · Ctrl / ⌘ + S 保存':'没有未保存的修改';
     save.disabled=input.readOnly||!unsaved();
   };
+  dialog.addEventListener('close',()=>{requestId++;dialog.querySelector('.skeleton')?.remove();input.hidden=false});
   dialog.oncancel=event=>{if(input.readOnly||!leave())event.preventDefault()};
   dialog.querySelector('[data-close]').onclick=()=>{if(!input.readOnly&&leave())dialog.close()};
   save.onclick=async()=>{
@@ -291,12 +292,17 @@ export function textEditor(rpc){
     const ticket=++requestId;path=file;
     dialog.querySelector('strong').textContent=path;
     controlModel(input).value='';input.disabled=save.disabled=true;
-    notice.textContent='正在读取文件…';dialog.showModal();
+    const pending=skeleton('正在读取文件…','document');
+    input.before(pending);
+    input.hidden=true;
+    notice.textContent='';
+    dialog.showModal();
     try{
       const result=await rpc('host/text',{action:'read',path});
       if(requestId!==ticket)return;
       version=result.version;original=result.content;controlModel(input).value=original;
-      notice.textContent='Ctrl / ⌘ + S 保存';input.disabled=false;save.disabled=true;input.focus();
+      input.hidden=false;notice.textContent='Ctrl / ⌘ + S 保存';input.disabled=false;save.disabled=true;input.focus();
     }catch(e){if(ticket===requestId)notice.textContent=e.message}
+    finally{pending.remove();if(ticket===requestId)input.hidden=false}
   };
 }

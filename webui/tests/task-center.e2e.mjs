@@ -10,6 +10,7 @@ try{
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   let offline=true;
+  let pending=Promise.withResolvers();
   const base='http://localhost:8899';
   const profiles=[{id:'default',name:'主账号',shared:true},{id:'two',name:'第二账号',shared:true}];
   const summary=(id,owner='default')=>({id,cageRoot:id,cageOwner:owner,cageShared:true,cwd:'/workspace/demo',
@@ -40,6 +41,7 @@ try{
     if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
     if(path==='/api/profiles')return json(profiles);
     if(path.endsWith('/api/tasks')){
+      await pending.promise;
       if(path.includes('/two/')){
         if(offline)return route.fulfill({status:503});
         return json({rows:[{id:'remote',title:'整理部署文档',cwd:'/workspace/other',status:'completed',duration:3900}]});
@@ -59,8 +61,12 @@ try{
   });
   await page.goto(base);
   await page.locator('.thread-item[data-id="first"]').waitFor();
+  await page.emulateMedia({reducedMotion:'reduce'});
   await page.click('#taskCenterButton');
   const center=page.locator('#taskCenter');
+  await center.locator('.skeleton').waitFor();
+  const bounds=await center.boundingBox();
+  pending.resolve();
   const rows=center.locator('[data-task]');
   await center.getByText(/第二账号 连接失败/).waitFor();
   assert.equal(await rows.count(),2);
@@ -71,8 +77,13 @@ try{
   assert.equal(await rows.count(),1);
   await center.locator('[data-expand]').click();
   assert.equal(await rows.count(),2);
+  assert.deepEqual(await center.boundingBox(),bounds);
   offline=false;
+  pending=Promise.withResolvers();
   await center.locator('[data-refresh]').click();
+  assert.equal(await rows.count(),2);
+  assert.equal(await center.locator('.skeleton').count(),0);
+  pending.resolve();
   await center.getByText('整理部署文档').waitFor();
   assert.equal(await rows.count(),3);
   await center.screenshot({path:artifact('tasks-desktop.png')});

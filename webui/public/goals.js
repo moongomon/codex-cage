@@ -33,8 +33,9 @@ export function installGoals({rpc,state,foreignThread,toast}){
   message.after(feedback);
   data.state.subscribe(snapshot=>{
     if(snapshot.key!==id)return;
-    showState(feedback,snapshot,'');
+    showState(feedback,snapshot,'','list');
     feedback.hidden=!feedback.textContent;
+    form.classList.toggle('goal-pending',snapshot.phase==='loading');
     goal=snapshot.value??null;
     render();
     if(dialog.open)fill();
@@ -48,7 +49,7 @@ export function installGoals({rpc,state,foreignThread,toast}){
     toggle.textContent=goal?.status==='active'?'暂停目标':'恢复目标';
     clear.hidden=!goal;
     message.textContent=goal?goalSummary(goal):'保存后从下一条指令开始执行，不会自动发送消息。';
-    for(const control of [objective,budget,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy;
+    for(const control of [objective,budget,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy||form.classList.contains('goal-pending');
   }
   function fill(){
     if(!dirty.has(objective))objectiveModel.value=goal?.objective??'';
@@ -66,21 +67,21 @@ export function installGoals({rpc,state,foreignThread,toast}){
       if(!result||!Object.hasOwn(result,'goal'))throw Error('当前工作站不支持目标模式。');
       return result.goal;
     });
-    let presented=false;
-    function present(){
-      presented=true;
+    const waiting=open&&!data.state.value.hasValue;
+    if(open){
       dirty.clear();
       onSaved=saved;
       fill();
       if(seed){objectiveModel.value=seed;dirty.add(objective)}
       dialog.showModal();
-      objective.focus();
+      if(!objective.disabled)objective.focus();
     }
-    if(open&&data.state.value.hasValue)present();
     await request;
-    if(ticket!==version||!open)return;
-    if(!data.state.value.hasValue)toast(data.state.value.error?.message||'目标加载失败');
-    else if(!dialog.open&&!presented)present();
+    if(ticket!==version||!open||!dialog.open)return;
+    if(!data.state.value.hasValue){
+      dialog.close();
+      toast(data.state.value.error?.message||'目标加载失败');
+    }else if(waiting&&document.activeElement===dialog.querySelector('[data-close]'))objective.focus();
   }
   function select(){
     const next=foreignThread(state.active)?null:state.active?.id||null;

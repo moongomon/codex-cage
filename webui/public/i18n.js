@@ -320,6 +320,8 @@ Object.assign(ZH_CN, {
   "Back": "返回",
   "No matching tasks": "没有匹配的任务",
   "No subfolders": "没有子文件夹",
+  "Loading conversation…": "正在加载会话…",
+  "Searching files…": "正在搜索文件…",
   "Loading folders…": "正在加载文件夹…",
   "No folder selected": "尚未选择文件夹",
   "Change project": "更换项目",

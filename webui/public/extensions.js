@@ -1,4 +1,4 @@
-import {node,row,field,choice,button,group,link,labeled} from './panel-kit.js';
+import {skeleton,node,row,field,choice,button,group,link,labeled} from './panel-kit.js';
 function canReplace(editor){
   return !editor.querySelector('[data-unsaved]')||confirm('放弃尚未保存的修改？');
 }
@@ -158,11 +158,13 @@ async function plugins(list,rpc,cwd,reload){
 export async function renderIntegration(page,rows,rpc,cwd){
   if(!['plugins-settings','skills-settings','connections'].includes(page))return;
   const list=node('div',null,'tool-stack extension-list');
-  rows.replaceChildren(list);
+  const pending=skeleton('正在读取扩展…');
+  rows.replaceChildren(list,pending);
   const reload=()=>list.isConnected&&renderIntegration(page,rows,rpc,cwd);
   try{
     if(page==='skills-settings')await skills(list,rpc,cwd,reload);
     if(page==='connections')await mcp(list,rpc,reload);
     if(page==='plugins-settings')await plugins(list,rpc,cwd,reload);
   }catch(error){list.append(node('p',error.message,'tool-error'),button('重试',reload))}
+  finally{pending.remove()}
 }

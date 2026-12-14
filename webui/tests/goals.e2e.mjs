@@ -11,17 +11,18 @@ try{
   page.on('pageerror',e=>errors.push(e.message));
   const thread={id:'one',cwd:'/workspace',name:'Goal test',status:{type:'notLoaded'},turns:[]};
   let goal=null,rejectNext=false;
+  const firstRead=Promise.withResolvers();
   await page.addInitScript(()=>{
     if(window===window.top)localStorage.setItem('codex-webui-active-thread','one');
   });
   await page.routeWebSocket('**/ws',ws=>{
-    ws.onMessage(raw=>{
+    ws.onMessage(async raw=>{
       const {id,method,params}=JSON.parse(raw);
       let result={data:[]};
       if(method==='thread/list')result={data:[thread]};
       if(method==='thread/read')result={thread};
       if(method==='host/queue')result={items:[]};
-      if(method==='thread/goal/get')result={goal};
+      if(method==='thread/goal/get'){await firstRead.promise;result={goal}}
       if(method==='thread/goal/set'&&rejectNext){
         rejectNext=false;
         ws.send(JSON.stringify({type:'rpc/error',id,error:'测试保存失败'}));
@@ -51,7 +52,16 @@ try{
   await page.goto('http://cage-fixture.test/');
   const goalButton=page.locator('.top-actions').getByRole('button',{name:'目标',exact:true});
   await goalButton.locator('svg').waitFor();
+  await page.emulateMedia({reducedMotion:'reduce'});
   await goalButton.click();
+  const modal=page.locator('#goalDialog');
+  await modal.locator('.skeleton').waitFor();
+  assert.ok(await modal.locator('[type=submit]').isDisabled());
+  const bounds=await modal.boundingBox();
+  firstRead.resolve();
+  await modal.locator('textarea').waitFor();
+  assert.deepEqual(await modal.boundingBox(),bounds);
+  assert.equal(await modal.locator('.skeleton').count(),0);
   await page.locator('#goalDialog [data-close]').click();
   await page.fill('#prompt','/goal 完成自动化测试');
   await page.press('#prompt','Enter');

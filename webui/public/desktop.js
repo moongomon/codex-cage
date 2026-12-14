@@ -1,5 +1,5 @@
 import {button as actionButton,controlModel,dialogHeader} from './panel-kit.js';
-import {createControl,model} from './standard-controls.js';
+import {skeleton,createControl,model} from './standard-controls.js';
 import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
 import {preferenceKey,accounts} from './account-routing.js';
 function button(label,click){
@@ -86,16 +86,32 @@ export function threadActions({rpc,state,changeProject,removeThread,renderThread
   const dialog=document.createElement('dialog');dialog.className='cage-menu';
   document.body.append(dialog);
   const close=()=>dialog.close();
-  function show(title,items){
-    dialog.replaceChildren(dialogHeader(dialog,title),...items);
+  let viewVersion=0;
+  function show(title,items,archive=false){
+    viewVersion++;
+    dialog.classList.toggle('archive-list',archive);
+    const contents=document.createElement('div');
+    contents.className='menu-items';
+    contents.append(...items);
+    dialog.replaceChildren(dialogHeader(dialog,title),contents);
     if(!dialog.open)dialog.showModal();
   }
   async function archived(cursor=null,previous=[]){
-    const result=await rpc('thread/list',{archived:true,limit:50,cursor});
+    const pending=skeleton('读取归档会话…',cursor?'compact':'list');
+    const scroll=dialog.querySelector('.menu-items')?.scrollTop;
+    show('已归档',[...previous,pending],true);
+    if(cursor)pending.parentElement.scrollTop=scroll;
+    const ticket=viewVersion;
+    let result;
+    try{result=await rpc('thread/list',{archived:true,limit:50,cursor})}
+    catch(error){pending.textContent=error.message;pending.className='tool-error';return}
+    if(ticket!==viewVersion||!dialog.open)return;
     const items=[...previous,...result.data.map(thread=>button('恢复 · '+titleOf(thread),async()=>{
       await rpc('thread/unarchive',{threadId:thread.id});close();await refreshThreadList();
     }))];
-    show(items.length?'已归档':'没有已归档的会话',result.nextCursor?[...items,button('更多',()=>archived(result.nextCursor,items))]:items);
+    const top=pending.parentElement.scrollTop;
+    show(items.length?'已归档':'没有已归档的会话',result.nextCursor?[...items,button('更多',()=>archived(result.nextCursor,items))]:items,true);
+    dialog.querySelector('.menu-items').scrollTop=top;
   }
   document.querySelector('#threadList').after(button('已归档的会话',()=>archived()));
   function menu(thread){
@@ -132,14 +148,14 @@ export {renderIntegration} from './extensions.js';
 
 export async function renderProject(page,rows,rpc,cwd,open){
   if(!['git-settings','worktrees'].includes(page))return;
-  const list=document.createElement('div');list.className='cage-project';list.textContent='读取项目…';rows.replaceChildren(list);
+  const list=document.createElement('div');list.className='cage-project';list.replaceChildren(skeleton('读取项目…'));rows.replaceChildren(list);
   const origin=cwd;
   cwd=repositoryFor(origin);
   const choose=path=>{
     if(!list.isConnected)return;
     cwd=path;
     draft=author='';
-    list.textContent='读取项目…';
+    list.replaceChildren(skeleton('读取项目…'));
     return load();
   };
   let draft='',author='';

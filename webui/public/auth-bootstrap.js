@@ -1,4 +1,4 @@
-import {createControl,installControls} from './standard-controls.js';
+import {skeleton,createControl,installControls} from './standard-controls.js';
 import { codexInterfaceMark } from './codex-brand.js';
 import { createDomI18n, createI18n } from './i18n.js';
 
@@ -8,6 +8,10 @@ const i18n=globalThis.__codexWebuiI18n||createI18n();
 globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
 const t=message=>i18n.t(message);
+for(const el of document.querySelectorAll('[data-skeleton]')){
+  el.replaceChildren(skeleton(t(el.textContent.trim()),el.dataset.skeleton));
+  delete el.dataset.skeleton;
+}
 
 async function loadApp(multiAccount,remoteProjects){
   const remote=new URL(location.href).searchParams.get('remote');
@@ -100,7 +104,7 @@ async function start(){
     if(mode==='setup'&&input.value.length<12){error.textContent=t('Password must be at least 12 characters');error.hidden=false;input.focus();return}
     if(mode==='setup'&&input.value!==confirmInput.value){error.textContent=t('Passwords do not match');error.hidden=false;confirmInput.select();return}
     const endpoint=mode==='setup'?'/api/auth/setup':'/api/auth/login';
-    button.disabled=true;button.textContent=t(mode==='setup'?'Setting password…':'Logging in…');
+    button.disabled=true;button.setAttribute('aria-busy','true');button.textContent=t(mode==='setup'?'Setting password…':'Logging in…');
     try{
       const response=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:input.value})});
       const data=await response.json().catch(()=>({}));
@@ -111,7 +115,7 @@ async function start(){
       input.value='';confirmInput.value='';
       await loadApp(status.multiAccount,status.remoteProjects).catch(unavailable);
     }catch(reason){error.textContent=reason instanceof Error?reason.message:String(reason);error.hidden=false;input.select()}
-    finally{button.disabled=false;button.textContent=t(mode==='setup'?'Set password':'Log in')}
+    finally{button.disabled=false;button.removeAttribute('aria-busy');button.textContent=t(mode==='setup'?'Set password':'Log in')}
   };
 }
 

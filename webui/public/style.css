@@ -367,8 +367,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .browser-empty span:last-child{max-width:270px;font-size:11px;line-height:1.45}
 .browser-loading{gap:8px;background:color-mix(in srgb,var(--app-panel) 82%,transparent);color:var(--app-text-secondary);font-size:11px;backdrop-filter:blur(2px)}
 .browser-loading[hidden],.browser-empty[hidden]{display:none}
-.browser-loading .icon-slot{animation:browser-spin .85s linear infinite}
-@keyframes browser-spin{to{transform:rotate(360deg)}}
+
 .browser-notice{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:8px;padding:9px 10px;border-top:1px solid var(--app-border);background:var(--app-fog);color:var(--app-text-secondary)}
 .browser-notice[hidden]{display:none}
 .browser-notice>.icon-slot{width:16px;height:16px;color:var(--warning)}
@@ -1293,3 +1292,103 @@ button[aria-busy=true]{cursor:progress}
     dialog[open]::backdrop{opacity:0}
   }
 }
+
+/* Size the shell from the viewport, never from the number of results. */
+dialog.cage-menu{
+  width:min(380px,94vw);
+  height:min(320px,92dvh);
+  max-height:92dvh;
+  overflow-wrap:anywhere;
+  overscroll-behavior:contain;
+}
+.cage-menu>.dialog-header,.cage-menu>.dialog-actions,.cage-menu>.cage-action{flex:none}
+.cage-menu>.dialog-header strong{max-height:4.5em;overflow:auto}
+dialog.quick-actions{height:min(364px,92dvh)}
+dialog.archive-list{width:min(520px,94vw);max-width:94vw;height:min(580px,92dvh)}
+dialog.archive-list .cage-action{overflow-wrap:anywhere}
+dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:hidden}
+.menu-items,.account-pages{
+  flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;
+  overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:3px;
+}
+.menu-items>*,.account-pages>*{flex:none;min-width:0}
+.account-pages section{min-width:0}
+.account-pages section:has(>footer){min-height:124px}
+.account-pages footer{min-height:var(--control-height)}
+.account-pages section>p{min-height:1.6em}
+#folderDialog{height:min(560px,calc(100dvh - 28px));max-height:calc(100dvh - 28px);overflow:hidden}
+.folder-card{height:100%;max-height:none;min-height:0;overflow:auto}
+.folder-card>:not(.folder-list){flex:none}
+.folder-head>div>span{overflow-wrap:anywhere;max-height:5em;overflow:auto}
+.folder-list{min-height:72px;scrollbar-gutter:stable}
+.folder-actions{position:sticky;bottom:0;background:var(--app-panel)}
+.permission-confirm-dialog{height:min(404px,calc(100dvh - 28px))}
+.permission-confirm-card{height:100%;display:flex;flex-direction:column;gap:14px;overflow-wrap:anywhere}
+.permission-body,.goal-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.permission-risk-list{margin-bottom:0}
+.permission-confirm-actions{margin-top:auto}
+#goalDialog{height:min(476px,92dvh)}
+#goalDialog form{height:100%;display:flex;flex-direction:column;min-height:0}
+.goal-body{display:grid;align-content:start;gap:12px;padding:3px}
+#goalDialog .goal-pending .goal-body>:not(small[role=status]){display:none}
+@media(max-width:480px){
+  .permission-confirm-dialog{height:min(530px,calc(100dvh - 28px))}
+  #goalDialog{height:min(550px,92dvh)}
+}
+#goalDialog textarea{min-height:110px}
+#taskCenter{height:min(680px,85dvh)}
+#taskCenter [data-list]{flex:1;scrollbar-gutter:stable;overscroll-behavior:contain}
+#taskCenter>small[role=status]{min-height:1.5em;max-height:4.5em;overflow:auto;flex:none}
+#taskCenter .task-line{flex:none}
+#previewCompare,#previewDebug{height:min(660px,92dvh)}
+#previewDebug pre,#previewCompare .compare-images,#textEditor>.skeleton{flex:1;min-height:0;max-height:none;overflow:auto}
+#textEditor small{min-height:1.5em}
+#textEditor textarea[hidden],#imageViewerImage[hidden]{display:none}
+
+/* Shared placeholders use a bounded sample of rows. Extra rows are clipped
+   inside the placeholder instead of creating a temporary scrollbar. */
+.skeleton{
+  --bone:color-mix(in srgb,currentColor 13%,transparent);
+  display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;
+  max-height:100%;overflow:hidden;padding:10px 6px;pointer-events:none;
+  animation:skeleton-pulse 1.6s ease-in-out infinite alternate;
+}
+.skeleton>[aria-hidden]{display:block;flex:none;width:84%;height:10px;border-radius:6px;background:var(--bone)}
+.skeleton>[aria-hidden]:nth-child(3n){width:63%}
+.skeleton>[aria-hidden]:nth-child(3n+1){width:72%}
+.skeleton-inline{display:inline-flex;vertical-align:middle;width:min(100%,8em);min-width:3em;padding:0}
+.skeleton-inline>[aria-hidden]{height:.75em;width:100%}
+.skeleton-list,.skeleton-compact{gap:18px}
+:is(.skeleton-list,.skeleton-compact)>[aria-hidden]{position:relative;margin-left:26px;width:calc(90% - 26px)}
+:is(.skeleton-list,.skeleton-compact)>[aria-hidden]::before{
+  content:"";position:absolute;left:-26px;top:-3px;width:16px;height:16px;border-radius:5px;background:inherit;
+}
+#taskCenter .skeleton-list{gap:24px}
+#taskCenter .skeleton-list>[aria-hidden]{
+  height:36px;margin:0;border-radius:0;
+  background:linear-gradient(var(--bone) 0 0) left top/76% 12px no-repeat,
+    linear-gradient(var(--bone) 0 0) left bottom/56% 9px no-repeat;
+}
+#taskCenter .skeleton-list>[aria-hidden]::before{content:none}
+.skeleton.skeleton-cards>[aria-hidden]{
+  width:100%;height:124px;border-radius:12px;border:1px solid var(--bone);
+  background:linear-gradient(var(--bone) 0 0) 14px 18px/42% 12px no-repeat,
+    linear-gradient(var(--bone) 0 0) 14px 46px/70% 10px no-repeat,
+    linear-gradient(var(--bone) 0 0) 14px 78px/64px 28px no-repeat;
+}
+.skeleton-conversation{max-width:760px;margin-inline:auto;gap:22px}
+.skeleton-conversation>[aria-hidden]:nth-child(3n+2){width:42%;height:44px;align-self:flex-end;border-radius:18px}
+.skeleton-media{width:75%;height:75%;color:white}
+.skeleton-media>[aria-hidden]{width:100%;height:100%}
+.browser-loading .skeleton{width:min(85%,640px)}
+@keyframes skeleton-pulse{from{opacity:.62}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.skeleton{animation:none}}
+/* Keep action labels and cached results readable during background work. */
+:where(button,[role=status])[aria-busy=true]:not(:has(.skeleton)){
+  background-image:linear-gradient(currentColor,currentColor);
+  background-size:32% 2px;background-position:0 100%;background-repeat:no-repeat;
+}
+@media(prefers-reduced-motion:no-preference){
+  :where(button,[role=status])[aria-busy=true]:not(:has(.skeleton)){animation:busy-line 1.2s ease-in-out infinite alternate}
+}
+@keyframes busy-line{to{background-position:100% 100%}}

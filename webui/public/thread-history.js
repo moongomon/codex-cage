@@ -1,4 +1,4 @@
-import {createControl} from './standard-controls.js';
+import {skeleton,createControl} from './standard-controls.js';
 const identity=t=>t.cageRoot||t.id;
 const time=t=>Number(t.recencyAt||t.updatedAt)||0;
 export function mergeThreads(first,older){
@@ -70,7 +70,8 @@ export function threadHistory({rpc,shared,apply,render,toast}){
       const item=action?createControl('button'):document.createElement('div');
       if(action){item.type='button';item.onclick=event=>{event.stopPropagation();action()}}
       item.className=action?'cage-action history-more':'list-state';
-      item.textContent=label;
+      if(action)item.textContent=label;
+      else item.append(skeleton(label,'inline'));
       list.append(item);
     }
     if(search?.busy)add('正在搜索正文…');

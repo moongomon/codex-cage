@@ -1,5 +1,5 @@
 import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
-import {node,field,row,choice,button,group,link,labeled} from './panel-kit.js';
+import {skeleton,node,field,row,choice,button,group,link,labeled} from './panel-kit.js';
 
 export function reviewTarget(type,value){
   if(type==='uncommittedChanges')return {type};
@@ -46,6 +46,12 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     const choose=path=>render(true,path);
     if(!dir){panel.replaceChildren(repositoryPicker(rpc,choose));return}
     const act=(action,params={})=>rpc('host/project',{cwd:dir,action,...params});
+    async function readInto(container,action,params){
+      const pending=skeleton('正在读取 Git 数据…','compact');
+      if(!container.hasChildNodes())container.append(pending);
+      try{return await act(action,params)}
+      finally{pending.remove()}
+    }
     const fresh=()=>ticket===version&&cwd()===origin;
     const reload=()=>fresh()&&render(true,dir);
     const error=node('div',null,'tool-error');
@@ -56,7 +62,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       await act(action,data);
       await reload();
     };
-    panel.replaceChildren(node('small','正在读取 Git 状态…'));
+    panel.replaceChildren(skeleton('正在读取 Git 状态…'));
     let data;
     try{data=await act('overview',{offset})}
     catch(e){
@@ -131,7 +137,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
           const details=node('div');
           const name=btn(file[staged?0:1]+'  '+path,async()=>{
             if(details.childNodes.length){details.replaceChildren();return}
-            const diff=await act('diff',{path,staged});
+            const diff=await readInto(details,'diff',{path,staged});
             if(!diff.hunks.length){details.append(patchView(diff.patch,path));return}
             diff.hunks.forEach((text,index)=>{
               const hunk=discard=>change('hunk',{staged,path,revision:diff.revision,index,discard});
@@ -173,14 +179,14 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       const selector=choice('基准分支',bases);
       const diff=node('div');
       if(bases.length)body.append(row(selector,btn('比较至 HEAD',async()=>{
-        const {patch}=await act('compare',{branch:selector.value});diff.replaceChildren(patchView(patch));
+        const {patch}=await readInto(diff,'compare',{branch:selector.value});diff.replaceChildren(patchView(patch));
       })),diff);
       if(!history.length)body.append(node('small','没有提交记录'));
       for(const item of history){
         const detail=node('div'),sha=item.sha;
         const toggle=btn(sha.slice(0,8)+' · '+item.title,async()=>{
           if(detail.childNodes.length){detail.replaceChildren();return}
-          const {patch}=await act('commitDiff',{sha});
+          const {patch}=await readInto(detail,'commitDiff',{sha});
           detail.append(row(btn('审查提交',()=>review(reviewTarget('commit',sha))),btn('Cherry-pick',()=>confirm('将 '+sha.slice(0,8)+' 应用到当前分支？')&&change('cherryPick',{sha}))),patchView(patch));
         });
         body.append(toggle,node('small',item.author+' · '+new Date(item.time*1000).toLocaleString()),detail);
@@ -227,7 +233,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       const title=field('PR 标题',history[0]?.title),bodyText=field('PR 说明','','textarea');
       const list=node('div',null,'tool-stack');
       const refresh=async()=>{
-        const {pulls}=await act('pulls');list.replaceChildren();
+        const {pulls}=await readInto(list,'pulls');list.replaceChildren();
         if(!pulls.length)list.append('暂无 PR');
         for(const pr of pulls){
           if(!/^\d+$/.test(pr.number))continue;

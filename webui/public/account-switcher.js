@@ -1,4 +1,4 @@
-import {node,button,dialogHeader} from './panel-kit.js';
+import {skeleton,node,button,dialogHeader} from './panel-kit.js';
 import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
 import { accounts, accountPath, browserAddress } from './account-routing.js';
@@ -66,23 +66,26 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     localStorage.setItem('cage:last',target.id);
     location.assign(address.href);
   };
+  const body=node('div',null,'account-pages');
   function page(title) {
     stopPoll();
-    dialog.replaceChildren(dialogHeader(dialog,title));
+    body.replaceChildren();
+    dialog.replaceChildren(dialogHeader(dialog,title),body);
     if (!dialog.open) dialog.showModal();
-    dialog.scrollTop=0;
+    body.scrollTop=0;
   }
   async function login() {
     page('登录 '+current.name);
-    const status=node('p','正在请求 Codex 登录链接…');
-    dialog.append(status);
+    const status=node('p');
+    status.append(skeleton('正在请求 Codex 登录链接…','compact'));
+    body.append(status);
     try {
       const {url}=await profileData(current,'/api/profile/login',{});
       if (!dialog.contains(status)) return;
       status.textContent='复制授权链接，在此账号的容器浏览器中打开并完成授权。';
       const link=node('input');
       link.readOnly=true; link.value=url; link.setAttribute('aria-label','授权链接');
-      dialog.append(link,button('复制授权链接',async()=>{
+      body.append(link,button('复制授权链接',async()=>{
         link.select();
         try {await navigator.clipboard.writeText(link.value);toast('已复制');}
         catch {toast('已选中链接，请手动复制');}
@@ -95,7 +98,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   }
   async function populate(profile, card) {
     const active = profile.id===current.id;
-    const detail=node('p','正在读取账号…');
+    const detail=node('p');
+    detail.append(skeleton('正在读取账号…','inline'));
     const actions=node('footer');
     card.append(detail,actions);
     if (!active) actions.append(button('切换',()=>visit(profile)));
@@ -128,8 +132,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         card.append(recent);
       }
       if (identity.type==='chatgpt') {
+        const quota=node('small');
+        quota.append(skeleton('正在读取额度…','inline'));
+        card.insertBefore(quota,actions);
         const usage=await rpc(profile,'account/rateLimits/read').catch(()=>null);
-        card.insertBefore(node('small',usageText(usage)||'暂无额度数据'), actions);
+        quota.textContent=usageText(usage)||'暂无额度数据';
       }
     } catch { detail.textContent='工作站离线或无法读取状态'; }
   }
@@ -246,7 +253,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         if(version===generation)track(result.job);
       }catch(e){error.textContent=e.message;add.disabled=false;}
     };
-    dialog.append(form);name.focus();
+    body.append(form);name.focus();
   }
   function track(initial){
     page('添加账号');
@@ -255,7 +262,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     const card=node('section'),content=node('div'),status=node('p');
     status.setAttribute('role','status');
     card.append(node('strong',job.name),node('small',job.id+' · '+job.port+' · '+(job.shared?'共享项目':'独立项目')),status,content);
-    dialog.append(card);
+    body.append(card);
     let last='',requesting=false;
     async function refresh(action){
       if(requesting||version!==generation)return;
@@ -286,6 +293,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
       last=job.phase;content.dataset.ready=String(Boolean(job.url));
       content.replaceChildren();
+      if(job.phase==='creating'&&!job.error)content.append(skeleton('正在准备账号…','compact'));
       if(job.phase==='waiting'&&job.url){
         const input=Object.assign(node('input'),{value:job.url,readOnly:true});
         input.setAttribute('aria-label','授权链接');
@@ -311,31 +319,32 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   async function enroll(){
     page('添加账号');
     const version=generation;
-    const status=node('p','正在检查可用端口…');
-    dialog.append(status);
+    const status=node('p');
+    status.append(skeleton('正在检查可用端口…','compact'));
+    body.append(status);
     try{
       const data=await provision();
       if(version!==generation)return;
       if(data.job&&!['done','cancelled'].includes(data.job.phase))track(data.job);
       else addForm(data);
     }catch(e){
-      if(version===generation){status.textContent=e.message;dialog.append(button('重试',enroll),button('返回',show));}
+      if(version===generation){status.textContent=e.message;body.append(button('重试',enroll),button('返回',show));}
     }
   }
   function show(){
     page('账号工作站');
-    dialog.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
+    body.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
     for (const profile of profiles) {
       const selected=profile.id===current.id;
       const card=node('section',null,selected?'current':'');
       card.append(node('strong',profile.name+(selected?' · 当前':'')+(profile.shared?' · 共享工作区':'')));
-      dialog.append(card);
+      body.append(card);
       void populate(profile,card);
     }
     const add=button('添加账号',enroll);
     add.insertAdjacentHTML('afterbegin',codexIcon('plus','inline-mark'));
     add.classList.add('enroll-add');
-    dialog.append(add);
+    body.append(add);
     const version=generation;
     void provision().then(async({job})=>{
       if(version!==generation||!job)return;
@@ -364,19 +373,19 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     };
     option.append(checkbox,' 网页打开时每天核对官方政策生效日期');
     policies.append(node('summary','政策提醒'),option,results);
-    dialog.append(policies);render();
+    body.append(policies);render();
   }
   trigger.onclick=async()=>{
     page('账号工作站');
     const version=generation;
-    dialog.append(node('p','正在刷新账号列表…'));
+    body.append(skeleton('正在刷新账号列表…','cards'));
     try{
       await updateProfiles();
       if(version===generation)show();
     }catch{
       if(version===generation){
         show();
-        dialog.prepend(node('p','刷新失败，当前显示上次获取的账号。'));
+        body.prepend(node('p','刷新失败，当前显示上次获取的账号。'));
       }
     }
   };

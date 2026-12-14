@@ -109,12 +109,13 @@ export async function renderSchedules(rows,rpc,cwd,open,context={}){
   const load=async()=>{
     const request=++loadVersion;
     const owner=account.value;
-    modelStatus.textContent='';
+    showState(modelStatus,{phase:'loading'});
     model.replaceChildren(new Option('默认模型',''));effort.replaceChildren(new Option('默认强度',''));
     try{
       await refresh();
       const {data}=await call(owner,'model/list',{limit:200});
       if(request!==loadVersion||owner!==account.value||!list.isConnected)return;
+      showState(modelStatus,{phase:'idle'});
       for(const m of data)model.add(new Option(m.model,m.model));
       model.onchange=()=>{
         effort.replaceChildren(new Option('默认强度',''));

@@ -69,7 +69,7 @@
       <button class="sidebar-row" id="sessionButton" type="button"><span class="icon-slot" data-icon="messageSquare"></span>对话工具</button>
       <span id="projectName" hidden>codex-webui</span><span id="projectPath" hidden>~/projects/codex-webui</span>
       <button class="sidebar-row projects-button" id="projectButton" type="button"><span class="icon-slot" data-icon="folderOpen"></span><span>Projects</span></button>
-      <div class="thread-list" id="threadList"><div class="list-state">Connecting to Codex…</div></div>
+      <div class="thread-list" id="threadList" data-skeleton="list"><div class="list-state">Connecting to Codex…</div></div>
     </div>
     <div class="sidebar-footer">
       <button id="switchAccount" type="button" hidden><span id="activeAccount"></span><span id="accountRunning"></span><span class="icon-slot" data-icon="switchAccount"></span></button>
@@ -136,7 +136,7 @@
               </div>
             </div>
             <div class="model-picker composer-model-control" id="modelPicker" data-composer-control="model">
-              <button type="button" class="composer-text-button model-trigger" id="modelButton" data-codex-intelligence-trigger aria-haspopup="menu" aria-expanded="false"><span id="modelLabel">Loading models…</span><span id="effortLabel">Medium</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
+              <button type="button" class="composer-text-button model-trigger" id="modelButton" data-codex-intelligence-trigger aria-haspopup="menu" aria-expanded="false"><span id="modelLabel" data-skeleton="inline">Loading models…</span><span id="effortLabel">Medium</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
               <div class="model-menu" id="modelMenu" role="menu" hidden></div>
               <select id="effortSelect" class="sr-only" aria-label="Reasoning effort"><option value="medium">medium</option></select>
             </div>
@@ -223,7 +223,7 @@
         </div>
         <div class="browser-empty" id="browserEmpty"><span class="icon-slot" data-icon="globe"></span><strong>Enter a URL to browse</strong><span>Pages stay in their original site context. Some sites do not allow embedding.</span></div>
         <iframe id="browserFrame" title="Embedded browser page" loading="eager" referrerpolicy="no-referrer-when-downgrade" sandbox="allow-downloads allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-presentation allow-scripts" hidden></iframe>
-        <div class="browser-loading" id="browserLoading" hidden><span class="icon-slot" data-icon="loaderCircle"></span><span>Loading page…</span></div>
+        <div class="browser-loading" id="browserLoading" data-skeleton="document" hidden>Loading page…</div>
       </div>
       <div class="browser-notice" id="browserNotice" role="alert" hidden>
         <span class="icon-slot" data-icon="triangleAlert"></span>
@@ -323,10 +323,12 @@
 <dialog id="goalDialog" class="cage-menu" aria-labelledby="goalTitle">
   <form>
     <header class="dialog-header"><strong id="goalTitle">会话目标</strong><button class="icon-button small" type="button" data-close aria-label="关闭" title="关闭"><span class="icon-slot" data-icon="x"></span></button></header>
-    <div role="status"></div>
-    <label>目标与完成条件<textarea name="objective" rows="5" required placeholder="描述要完成的任务和验收条件"></textarea></label>
-    <label>Token 预算（可选）<input name="budget" type="number" min="1" step="1" placeholder="不限"></label>
-    <small>暂停或清除目标不会中断正在执行的回合。</small>
+    <div class="goal-body">
+      <div role="status"></div>
+      <label>目标与完成条件<textarea name="objective" rows="5" required placeholder="描述要完成的任务和验收条件"></textarea></label>
+      <label>Token 预算（可选）<input name="budget" type="number" min="1" step="1" placeholder="不限"></label>
+      <small>暂停或清除目标不会中断正在执行的回合。</small>
+    </div>
     <footer class="dialog-actions">
       <button class="cage-action" type="button" data-clear hidden>清除目标</button>
       <button class="cage-action" type="button" data-toggle hidden>暂停目标</button>
@@ -346,7 +348,7 @@
       <button type="button" class="cage-action" id="cloneSubmit">克隆并选择</button>
       <span role="status" id="cloneStatus"></span>
     </details>
-    <div class="folder-list" id="folderList"><div class="list-state">Loading folders…</div></div>
+    <div class="folder-list" id="folderList"></div>
     <div class="folder-actions dialog-actions"><span id="folderSelection">No folder selected</span><button value="cancel" class="folder-cancel">Cancel</button><button type="button" class="folder-confirm primary-action" id="folderConfirm" disabled>Use this folder</button></div>
   </form>
 </dialog>
@@ -399,11 +401,13 @@
 </dialog>
 <dialog class="permission-confirm-dialog" id="fullAccessDialog" aria-labelledby="fullAccessTitle">
   <form method="dialog" class="permission-confirm-card">
-    <div class="permission-confirm-head"><span class="icon-slot" data-icon="triangleAlert"></span><div><strong id="fullAccessTitle">Turn on Full Access?</strong><p>Codex will be able to run commands, use the internet, and create and edit files anywhere on this computer without your permission.</p></div></div>
-    <div class="permission-risk-list">
-      <div><span class="icon-slot" data-icon="file"></span><span><strong>Files and folders</strong><small>Read, create, modify, upload, or delete files anywhere on this computer</small></span></div>
-      <div><span class="icon-slot" data-icon="terminal"></span><span><strong>Terminal commands</strong><small>Run commands, install software, and change system settings</small></span></div>
-      <div><span class="icon-slot" data-icon="globe"></span><span><strong>Internet and connected apps</strong><small>Access websites, send data, and use enabled plugins</small></span></div>
+    <div class="permission-body">
+      <div class="permission-confirm-head"><span class="icon-slot" data-icon="triangleAlert"></span><div><strong id="fullAccessTitle">Turn on Full Access?</strong><p>Codex will be able to run commands, use the internet, and create and edit files anywhere on this computer without your permission.</p></div></div>
+      <div class="permission-risk-list">
+        <div><span class="icon-slot" data-icon="file"></span><span><strong>Files and folders</strong><small>Read, create, modify, upload, or delete files anywhere on this computer</small></span></div>
+        <div><span class="icon-slot" data-icon="terminal"></span><span><strong>Terminal commands</strong><small>Run commands, install software, and change system settings</small></span></div>
+        <div><span class="icon-slot" data-icon="globe"></span><span><strong>Internet and connected apps</strong><small>Access websites, send data, and use enabled plugins</small></span></div>
+      </div>
     </div>
     <div class="permission-confirm-actions dialog-actions"><button value="cancel">Cancel</button><button type="button" class="danger primary-action" id="confirmFullAccess">Confirm</button></div>
   </form>
