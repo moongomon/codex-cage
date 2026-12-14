@@ -44,11 +44,14 @@ export class TaskCenter {
     const row=this.live.get(id);
     if(method==='turn/completed'&&terminal.has(turn?.status)){
       if(row&&row.turnId!==turn.id)return;
+      const last=this.ended.get(id);
+      // A new start clears ended. Ignore duplicate or older deliveries after completion.
+      if(!row&&last&&(last.turnId===turn.id||turn.completedAt<=last.end))return;
       const start=turn.startedAt??row?.start;
       const duration=turn.durationMs??(start&&turn.completedAt?(turn.completedAt-start)*1000:null);
       this.live.delete(id);
       this.ended.delete(id);
-      this.ended.set(id,{...row,status:turn.status,duration,end:turn.completedAt??Date.now()/1000});
+      this.ended.set(id,{...row,turnId:turn.id,status:turn.status,duration,end:turn.completedAt??Date.now()/1000});
       if(this.ended.size>200)this.ended.delete(this.ended.keys().next().value);
       this.save();
       return;

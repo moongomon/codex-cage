@@ -7,8 +7,8 @@ export function messages(thread){
   for(const turn of thread.turns||[]){
     for(const item of turn.items||[]){
       let text;
-      if(item.type==='userMessage')text=item.content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
-      else if(item.type==='agentMessage')text=agentMessageText(item,'');
+      if(item?.type==='userMessage'&&Array.isArray(item.content))text=item.content.filter(c=>c?.type==='text'&&typeof c.text==='string').map(c=>c.text).join('\n');
+      else if(item?.type==='agentMessage')text=agentMessageText(item,'');
       if(text)result.push({role:item.type==='userMessage'?'用户':'Codex',text,turnId:turn.id,startedAt:turn.startedAt});
     }
   }

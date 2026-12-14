@@ -11,6 +11,12 @@ await withPanel(()=>{},async page=>{
     await page.fill('#browserUrl',url);await page.press('#browserUrl','Enter');
     await page.waitForFunction(()=>document.querySelector('#markStart').textContent==='标注元素');
   };
+  // A dropped first navigation must not strand the tab or its preview bridge.
+  await page.route('https://offline.example/**',route=>route.abort('connectionreset'));
+  const dropped=page.waitForEvent('requestfailed',r=>r.url()==='https://offline.example/');
+  await page.fill('#browserUrl','https://offline.example/');
+  await page.press('#browserUrl','Enter');
+  await dropped;
   await visit('https://first.example/');
   for(const width of [320,360,390]){
     await page.setViewportSize({width,height:720});

@@ -12,9 +12,9 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
-    "session": "session-tools local-memory server-security",
+    "session": "session-tools local-memory server-security rendering",
     "memory": "local-memory memory-model memory-chaos",
-    "extensions": "extensions ui-core server-security",
+    "extensions": "extensions ui-core server-security model-limits",
     "tasks": "task-center account-hub",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
@@ -54,6 +54,8 @@ EXTRA = {
     "browser-tools": "browser",
     "image-viewer": "files ui",
     "session-tools": "session",
+    "rendering": "session",
+    "model-limits": "extensions",
     "local-memory": "session memory",
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
@@ -196,6 +198,8 @@ def changes(base, staged=False):
 
 def plan(paths, scopes, level="related"):
     scopes = set(scopes)
+    resilience = set()
+    feature_tests = ("scripts", "test_feature_resilience.py")
     units, browser, python, checks = set(), set(), set(), set()
     unit_files = {
         p.name.split(".")[0]: p.name
@@ -203,6 +207,11 @@ def plan(paths, scopes, level="related"):
         if p.suffix in (".js", ".ts")
         and p.name not in ("app-server.integration.test.ts", "review-api.test.ts")
     }
+    def include_resilience(unit):
+        for group, names in UNITS.items():
+            if group not in ("memory", "tools") and unit in names.split():
+                resilience.add(f"./tests/resilience/{group}.test.js")
+
     for path in paths:
         name = Path(path).stem
         if path.endswith(".md") or path.startswith("docs/"):
@@ -232,10 +241,20 @@ def plan(paths, scopes, level="related"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
         if path == "scripts/account_update.py":
             python.add(PYTHON["continuation"])
+        if path.startswith("webui/tests/resilience/"):
+            feature = Path(path).name.split(".")[0]
+            if feature == "support":
+                scopes.update(UNITS)
+            elif feature in UNITS:
+                scopes.add(feature)
+            else:
+                raise ValueError("Unknown resilience scope: " + path)
+            continue
         if path.startswith("webui/tests/"):
             file = Path(path).name
             if file in unit_files.values():
                 units.add(file.split(".")[0])
+                include_resilience(file.split(".")[0])
             elif (
                 file.endswith(".e2e.mjs")
                 and file.removesuffix(".e2e.mjs") in " ".join(BROWSERS.values()).split()
@@ -247,6 +266,7 @@ def plan(paths, scopes, level="related"):
         if path.startswith("webui/"):
             if name in unit_files:
                 units.add(name)
+                include_resilience(name)
             scopes.update(EXTRA.get(name, "").split())
             if path in (
                 "webui/server.ts",
@@ -263,7 +283,11 @@ def plan(paths, scopes, level="related"):
         scopes.add("tools")
     if "tools" in scopes:
         python.add(PYTHON["related_tests"])
+    if python:
+        python.add(feature_tests)
     for scope in scopes:
+        if scope not in ("memory", "tools"):
+            resilience.add("./tests/resilience/" + scope + ".test.js")
         units.update(UNITS[scope].split())
         browser.update(BROWSERS.get(scope, "").split())
     if level == "browser":
@@ -290,9 +314,9 @@ def plan(paths, scopes, level="related"):
         )
     if level == "fast":
         units.difference_update({"working-indicator", "turn-working"})
-        if not units and not result and scopes:
+        if not units and not resilience and not result and scopes:
             raise ValueError("This feature needs the related layer. Omit --level fast.")
-    if units:
+    if units or resilience:
         result.append(
             (
                 WEB,
@@ -300,6 +324,7 @@ def plan(paths, scopes, level="related"):
                     "bun",
                     "test",
                     *("./tests/" + unit_files[name] for name in sorted(units)),
+                    *sorted(resilience),
                 ),
             )
         )
@@ -309,6 +334,7 @@ def plan(paths, scopes, level="related"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--all-offline", action="store_true", help="All mapped offline scopes and Python fixtures")
     source.add_argument("--scope", action="append", choices=sorted(UNITS))
     source.add_argument("--base", help="Compare the checkout with a Git commit")
     source.add_argument("--staged", action="store_true")
@@ -327,9 +353,12 @@ def main():
     args = parser.parse_args()
     paths, scopes = (
         (args.path or [], args.scope or [])
-        if args.scope or args.path
+        if args.scope or args.path or args.all_offline
         else changes(args.base, args.staged)
     )
+    if args.all_offline:
+        paths = ["webui/package.json", *(folder + "/" + file for folder, file in PYTHON.values())]
+        scopes = list(UNITS)
     try:
         commands = plan(paths, scopes, args.level)
     except ValueError as error:

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -41,6 +42,14 @@ class Selection(unittest.TestCase):
         self.assertTrue(browser[0].startswith("bun build public/app.js"))
         self.assertEqual(browser[1:], ["bun tests/working-indicator.e2e.mjs"])
 
+    def test_direct_sources_and_shared_resilience_helper(self):
+        for path, scope in [('webui/file-search.js', 'files'),
+                            ('webui/tests/goals.test.js', 'goals'),
+                            ('webui/public/bridge-errors.js', 'bridge')]:
+            self.assertIn('resilience/'+scope+'.test.js', ' '.join(self.commands(path)))
+        self.assertIn('resilience/drafts.test.js', ' '.join(self.commands(scopes=['drafts'], level='fast')))
+        self.assertIn('resilience/tasks.test.js', ' '.join(self.commands('webui/tests/resilience/support.js')))
+
     def test_direct_unit_and_mixed_changes_are_deduplicated(self):
         plan = self.commands(
             "webui/tests/i18n.test.ts",
@@ -48,7 +57,8 @@ class Selection(unittest.TestCase):
             "scripts/account_update.py",
         )
         self.assertEqual(sum("i18n.test.ts" in cmd for cmd in plan), 1)
-        self.assertEqual(len(plan), 3)
+        self.assertEqual(len(plan), 4)
+        self.assertTrue(any("test_feature_resilience.py" in cmd for cmd in plan))
         self.assertTrue(any("test_continuation.py" in cmd for cmd in plan))
 
     def test_real_account_fixtures_are_never_inferred(self):
@@ -66,6 +76,7 @@ class Selection(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(selector, "ROOT", Path(tmp)),
+            patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull),
         ):
 
             def git(*args):
