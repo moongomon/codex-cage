@@ -222,7 +222,8 @@ export class Conversations {
 
   async idle(profile,id) {
     const {thread}=await this.call(profile,'thread/read',{threadId:id,includeTurns:false});
-    if(thread.id!==id || !['idle','notLoaded'].includes(thread.status?.type)) throw Error(busy);
+    // systemError is terminal: an account that ran out of quota leaves the thread here, not running.
+    if(thread.id!==id || !['idle','notLoaded','systemError'].includes(thread.status?.type)) throw Error(busy);
     const queue=await this.call(profile,'host/queue',{threadId:id,action:'list'});
     if(queue.items.length || queue.busy) throw Error(busy);
   }

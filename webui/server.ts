@@ -354,7 +354,7 @@ async function dispatchBrowserMessage(message: any) {
           throw Error('这条消息已发送，请删除重复的待发记录。');
         }
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
-        else if(thread.status.type!=='idle')throw Error('请先等待当前任务结束。');
+        else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       const result = message.method === "host/edit" ? await editMessage(params)
         : message.method === "host/schedules" ? schedules.change(params)

@@ -113,6 +113,15 @@ test('require matching revision, current history, available model, an idle threa
   expect(calls.some(x=>x.method==='thread/start')).toBe(false);
 });
 
+test('a thread left in systemError by an exhausted account is continuable, not busy',async()=>{
+  const {service,threads,calls}=fixture();
+  const t=await read(service);
+  threads.get('a:one').status.type='systemError';
+  const next=await send(service,b,t);
+  expect(next.type).toBe('rpc/result');
+  expect(calls.some(x=>x.method==='thread/start')).toBe(true);
+});
+
 test('isolated accounts and non-project threads cannot enter shared history',async()=>{
   const {service,threads}=fixture();
   await expect(read(service,c)).rejects.toThrow();
