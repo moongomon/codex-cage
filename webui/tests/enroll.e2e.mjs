@@ -11,6 +11,7 @@ try{
   page.on('pageerror',err=>errors.push(err.message));
   const profiles=[{id:'default',name:'默认账号',shared:true}];
   let job=null,create;
+  let health={reason:'backoff',count:3,last:Date.now(),good:0,stale:false};
   const base='http://localhost:8899';
   await page.route('**/*',async route=>{
     const req=route.request();
@@ -29,6 +30,8 @@ try{
       }
       return json({limits:[3002,3020],nextPort:3002,standbyReady:profiles.length>1,job});
     }
+    if(path.endsWith('/api/profile/activity'))return json({connected:true,running:0,
+      health:path.startsWith('/_profiles/default/')?health:null});
     if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
     if(path.endsWith('/api/account'))return json({type:'unknown'});
     if(path.endsWith('/api/rpc'))return json({type:'rpc/result',result:{data:[]}});
@@ -73,6 +76,17 @@ try{
   await page.locator('.account-switcher section').nth(1).filter({hasText:'工作'}).waitFor();
   assert.equal(await page.locator('.account-switcher section').count(),2);
   assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
+  const marker=modal.locator('.current .account-health');
+  await marker.getByText('疑似软封禁').waitFor();
+  assert.equal(await modal.locator('section:not(.current) .account-health:visible').count(),0);
+  const refresh=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  health={...health,good:1,stale:true};
+  await refresh();
+  await marker.getByText('响应异常 · 恢复待确认').waitFor();
+  assert.match(await marker.innerText(),/1\/2/);
+  health=null;
+  await refresh();
+  await marker.waitFor({state:'hidden'});
   await page.click('.enroll-add');
   assert.equal(await form.locator('[type=submit]').innerText(),'获取授权链接');
   await form.locator('[name=name]').fill('测试');

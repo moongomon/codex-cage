@@ -69,6 +69,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const body=node('div',null,'account-pages');
   function page(title) {
     stopPoll();
+    healthCards.clear();
     body.replaceChildren();
     dialog.replaceChildren(dialogHeader(dialog,title),body);
     if (!dialog.open) dialog.showModal();
@@ -140,19 +141,46 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }
     } catch { detail.textContent='工作站离线或无法读取状态'; }
   }
-  const lastFinished=new Map();
+  const lastFinished=new Map(),healthCards=new Map(),healthCache=new Map(),requests=new Map();
+  function displayHealth(id,health){
+    const line=healthCards.get(id);
+    if(!line)return;
+    line.hidden=!health;
+    line.replaceChildren();
+    if(!health)return;
+    const reason={
+      backoff:'长时间过载重试',capacity:'容量异常回合',slow:'首个进展等待至少 3 分钟的回合'
+    }[health.reason];
+    const stamp=new Date(health.last).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    line.append(node('strong',health.stale?'响应异常 · 恢复待确认':'疑似软封禁'),
+      node('span',reason+' × '+health.count+' · 最近 '+stamp),
+      node('span','仅据响应表现判断，限制原因未确认。恢复进度 '+health.good+'/2，连续两次正常回复后解除。'));
+  }
+  async function activity(profile){
+    const id=profile.id;
+    if(!requests.has(id)){
+      requests.set(id,profileData(profile,'/api/profile/activity').then(result=>{
+        if(result.connected){
+          healthCache.set(id,result.health);
+          displayHealth(id,result.health);
+        }
+        return result;
+      }).finally(()=>requests.delete(id)));
+    }
+    return requests.get(id);
+  }
   let checking=false, sharingWarning=false;
   async function checkActivity(){
     if(checking || document.hidden)return;
     checking=true;
-    const others=profiles.filter(row=>row.id!==current.id);
+    const watched=profiles.filter(row=>row.id!==current.id||dialog.open);
     const completed=[];
     let running=0,conflict=false;
     try {
-      await Promise.all(others.map(async profile=>{
+      await Promise.all(watched.map(async profile=>{
         try {
-          const result=await profileData(profile,'/api/profile/activity');
-          if(!result.connected)return;
+          const result=await activity(profile);
+          if(!result.connected||profile.id===current.id)return;
           running+=result.running;
           if(current.shared && profile.shared && result.running)conflict=true;
           if(result.lastFinished && lastFinished.has(profile.id) && lastFinished.get(profile.id)!==result.lastFinished.id){
@@ -338,7 +366,13 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       const selected=profile.id===current.id;
       const card=node('section',null,selected?'current':'');
       card.append(node('strong',profile.name+(selected?' · 当前':'')+(profile.shared?' · 共享工作区':'')));
+      const health=node('div',null,'account-health');
+      health.setAttribute('role','status');
+      healthCards.set(profile.id,health);
+      card.append(health);
       body.append(card);
+      displayHealth(profile.id,healthCache.get(profile.id));
+      void activity(profile).catch(()=>{});
       void populate(profile,card);
     }
     const add=button('添加账号',enroll);

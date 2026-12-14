@@ -902,6 +902,8 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;font-size:13px}
 .account-switcher footer{display:flex;align-items:center;flex-wrap:wrap;gap:var(--dialog-gap)}
 .account-switcher section{padding:12px;border:1px solid var(--app-border-default);border-radius:12px;overflow-wrap:anywhere}
+.account-switcher .account-health:not([hidden]){display:grid;gap:3px;margin-top:8px;padding:8px 10px;border-inline-start:3px solid #d79425;background:color-mix(in srgb,#d79425 10%,transparent);border-radius:6px;line-height:1.5}
+.account-switcher .account-health span{font-size:12px;color:var(--app-text-secondary)}
 .account-switcher .current{background:var(--app-fog)}
 .account-switcher p,.account-switcher small{color:var(--app-text-secondary);line-height:1.6;margin:4px 0 8px;display:block}
 .account-switcher summary{margin:9px 0 3px;cursor:pointer}

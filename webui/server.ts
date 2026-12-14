@@ -7,6 +7,7 @@ import {serveHistory,historyCall} from './history-mcp.js';
 import {historyTools} from './history-tools.js';
 import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
+import {AccountHealth} from './account-health.js';
 import {MemoryService} from './memory-mcp.js';
 import {Conversations} from "./shared-conversations.js";
 import {createMessageEditor} from './edit-service.js';
@@ -114,6 +115,10 @@ const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
 const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+const accountHealth=worker?new AccountHealth(codexHome):null;
+if(accountHealth)setInterval(()=>{
+  if(accountHealth.turns.size)accountHealth.snapshot();
+},20000).unref();
 let codexSessionsRoot = resolve(codexHome, "sessions");
 let seq = 1;
 let codex: ChildProcessWithoutNullStreams | null = null;
@@ -158,6 +163,7 @@ function startCodex() {
   child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
     connected = false;
+    accountHealth?.turns.clear();
     if (!hub) turnQueue.disconnected();
     accountLoader.invalidate();
     reviewDiffs.clear();
@@ -273,6 +279,7 @@ function handleCodex(message: any) {
     }).catch(()=>console.warn('History tool reply unavailable'));
     return;
   }
+  accountHealth?.observe(message);
   attention.observe(message);
   taskCenter.observe(message);
   if (message.id !== undefined && ("result" in message || "error" in message)) {
@@ -703,7 +710,7 @@ const server = createServer(async (req, res) => {
   }
   if (worker && url.pathname === "/api/profile/activity" && req.method === "GET") {
     res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
-    res.end(JSON.stringify({connected, ...turnQueue.activity()}));
+    res.end(JSON.stringify({connected, ...turnQueue.activity(),health:accountHealth?.snapshot()}));
     return;
   }
   if (worker && url.pathname === "/api/profile/signed-in" && req.method === "GET") {
