@@ -4,7 +4,7 @@ import {artifact} from './browser-runtime.mjs';
 const bundle=await Bun.build({entrypoints:['public/preview.js'],target:'browser',format:'iife'});
 assert(bundle.success);
 const script=await bundle.outputs[0].text();
-const sample='<html><meta charset="utf-8"><body style="margin:0"><button id="target" style="width:100vw;height:100vh">示例页面</button><script src="/preview.js" data-codex-origin="http://localhost:8899"></script></body></html>';
+const sample='<html><meta charset="utf-8"><body style="margin:0"><button id="target" style="width:100vw;height:100vh">示例页面</button><script src="/preview.js" data-codex-origin="https://cage-fixture.test"></script></body></html>';
 await withPanel(()=>{},async page=>{
   await page.click('#openPreview');
   const visit=async url=>{

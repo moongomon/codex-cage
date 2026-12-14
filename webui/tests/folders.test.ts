@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listFolders, resolveBrowsePath } from "../folder-service.js";
+import { projectFolder, listFolders, resolveBrowsePath } from "../folder-service.js";
 
 describe("folder browser", () => {
   test("lists only visible directories in stable order", () => {
@@ -41,4 +41,37 @@ describe("folder browser", () => {
     expect(() => resolveBrowsePath(link, [root], root)).toThrow("outside allowed roots");
     expect(() => listFolders(link, [root])).toThrow("outside allowed roots");
   });
+});
+
+test("project folders are created only on confirmation, including missing parents", () => {
+  const root = mkdtempSync(join(tmpdir(), "cage-project-"));
+  try {
+    const path = join(root, "新项目", "sub folder");
+    expect(projectFolder("~/新项目/sub folder", [root], root)).toEqual({path, parent: root, missing:true, folders:[]});
+    expect(existsSync(path)).toBe(false);
+    expect(projectFolder(path, [root], root, true)).toEqual({path});
+    writeFileSync(join(path, "keep"), "keep");
+    expect(projectFolder(path, [root], root, true)).toEqual({path});
+    expect(existsSync(join(path, "keep"))).toBe(true);
+    expect(() => projectFolder(join(path, "keep"), [root], root, true)).toThrow("not a directory");
+    expect(() => projectFolder("", [root], root, true)).toThrow();
+    expect(() => projectFolder("~/../other", [root], root, true)).toThrow("outside allowed roots");
+  } finally { rmSync(root, {recursive:true}); }
+});
+
+test("rechecks the parent if a directory changes after preview", () => {
+  const root = mkdtempSync(join(tmpdir(), "cage-parent-"));
+  const outside = mkdtempSync(join(tmpdir(), "cage-other-"));
+  try {
+    const path = join(root, "child", "project");
+    expect(projectFolder(path, [root]).missing).toBe(true);
+    symlinkSync(outside, join(root, "child"));
+    expect(() => projectFolder(path, [root], root, true)).toThrow("outside allowed roots");
+    expect(existsSync(join(outside, "project"))).toBe(false);
+    symlinkSync(join(outside, "absent"), join(root, "dangling"));
+    expect(() => projectFolder(join(root, "dangling", "project"), [root], root, true)).toThrow();
+  } finally {
+    rmSync(root, {recursive:true});
+    rmSync(outside, {recursive:true});
+  }
 });

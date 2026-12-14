@@ -107,3 +107,98 @@ await withPanel((method,params)=>{
   if(cwd==='/missing')return {status:400,json:{error:'找不到目录'}};
   return {json:{path:cwd,folders:[{name:'sub',path:'/workspace/demo/sub'}],files:[]}};
 });
+
+await withPanel(method=>method==='model/list'?{data:Array.from({length:16},(_,i)=>({
+  id:'model-'+i,model:'model-'+i,catalogLimits:{normal:272000,max:872000,percent:95}
+}))}:undefined,async page=>{
+  const check=async selector=>page.locator(selector).evaluate(menu=>{
+    const box=menu.getBoundingClientRect(), viewport=window.visualViewport;
+    const footer=document.querySelector('.composer-footer').getBoundingClientRect();
+    return box.left>=7 && box.right<=innerWidth-7 && box.top>=viewport.offsetTop &&
+      box.bottom<=Math.min(footer.top,viewport.offsetTop+viewport.height) &&
+      menu.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  });
+  await page.setViewportSize({width:375,height:667});
+  await page.click('#modeButton');
+  assert(await check('#permissionMenu'));
+  // Keyboard changes the visible area without changing the layout viewport.
+  await page.evaluate(()=>{
+    Object.defineProperty(visualViewport,'height',{value:210,configurable:true});
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  assert(await check('#permissionMenu'));
+  await page.locator('#permissionOptions button').first().click();
+  await page.click('#modelButton');
+  assert(await check('#modelMenu'));
+  await page.click('#modelSubmenuButton');
+  assert(await check('#modelMenu'));
+  await page.locator('.model-list button').last().scrollIntoViewIfNeeded();
+  await page.click('#modelMenuBack');
+  await page.click('#modelSubmenuButton');
+  await page.locator('.model-list button').last().click();
+  assert.match(await page.innerText('#modelLabel'),/model-15/);
+  await page.evaluate(()=>delete visualViewport.height);
+  await page.setViewportSize({width:320,height:320});
+  await page.click('#modeButton');
+  assert(await check('#permissionMenu'));
+  await page.click('#modelButton');
+  assert(await check('#modelMenu'));
+  assert(await page.isHidden('#permissionMenu'));
+  await page.setViewportSize({width:1200,height:800});
+  await page.waitForSelector('#modelMenu:not([popover])');
+  await page.keyboard.press('Escape');
+  assert(await page.isHidden('#modelMenu'));
+  console.log('PASS mobile picker visibility, keyboard resize, last option and desktop transition');
+});
+
+const created=[];
+await withPanel(()=>undefined,async page=>{
+  await page.click('#projectButton');
+  await page.waitForFunction(()=>!document.querySelector('#folderConfirm').disabled);
+  await page.fill('#folderPathInput','新项目/sub folder');
+  await page.waitForFunction(()=>!document.querySelector('#folderConfirm').disabled);
+  assert.equal(await page.innerText('#folderSelection'),'/workspace/demo/新项目/sub folder');
+  assert.equal(created.length,0);
+  await page.click('#folderConfirm');
+  await page.locator('#folderList [role=alert]').waitFor();
+  assert(await page.isVisible('#folderDialog'));
+  await page.click('#folderConfirm');
+  await page.locator('#folderDialog').waitFor({state:'hidden'});
+  assert.equal(await page.textContent('#projectPath'),created[1]);
+  assert.deepEqual(created,['/workspace/demo/新项目/sub folder','/workspace/demo/新项目/sub folder']);
+  console.log('PASS project folder preview, failed creation, retry and selection');
+},(path,req)=>{
+  if(path!=='/api/folders')return;
+  if(req.method()==='POST'){
+    created.push(req.postDataJSON().path);
+    return created.length===1?{status:400,json:{error:'Denied'}}:{json:{path:created[1]}};
+  }
+  const cwd=new URL(req.url()).searchParams.get('path');
+  return {json:{path:cwd,folders:[],missing:cwd.includes('新项目')}};
+});
+
+const moved='/workspace/new-project';
+await withPanel((method,params,thread)=>{
+  thread.turns=[{id:'last-turn',status:'completed',items:['first','last'].map((text,i)=>({type:'userMessage',id:'msg'+i,content:[{type:'text',text}]}))}];
+  if(method==='host/thread/project'){thread.cwd=params.cwd;return {cwd:params.cwd}}
+  if(method==='host/edit')throw Error('test retry');
+},async(page,calls)=>{
+  await page.fill('#prompt','unsent');
+  await page.locator('[aria-label^="会话选项"]').first().click();
+  await page.getByRole('button',{name:'更换项目'}).click();
+  await page.fill('#folderPathInput',moved);
+  await page.click('#folderGo');
+  await page.click('#folderConfirm');
+  await page.waitForFunction(p=>document.querySelector('#threadPath').textContent===p,moved);
+  assert.equal(await page.inputValue('#prompt'),'unsent');
+  assert.deepEqual(calls.find(c=>c.method==='host/thread/project').params,{threadId:'one',previous:'/workspace/demo',cwd:moved});
+  await page.setViewportSize({width:375,height:740});
+  await page.locator('.user-edit').last().click();
+  assert.equal(await page.inputValue('.user-message-input'),'last');
+  await page.fill('.user-message-input','updated');
+  await page.click('.user-edit-save');
+  await page.waitForFunction(()=>!document.querySelector('.user-edit-save').disabled);
+  assert.equal(calls.find(c=>c.method==='host/edit').params.messageId,'msg1');
+  assert.equal(await page.inputValue('#prompt'),'unsent');
+  console.log('PASS change active project, keep draft, edit most recent user message');
+},(path,req)=>path==='/api/folders'?{json:{path:new URL(req.url()).searchParams.get('path'),folders:[]}}:undefined);

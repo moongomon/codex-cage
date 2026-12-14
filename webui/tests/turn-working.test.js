@@ -253,3 +253,55 @@ test('drafts survive navigation, failed sends and missing files without crossing
     expect(w.localStorage.getItem('cage:other:draft:thread:one')).toContain('other');
   }finally{w.close()}
 },15000);
+
+import {ThreadProjects} from '../thread-projects.js';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+
+test('project changes survive reload and failed starts, and attach once to the next accepted turn',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'cage-move-'));
+  try{
+    const paths=['old','intermediate','new'].map(x=>join(root,x));
+    for(const p of paths)mkdirSync(p);
+    const init=()=>new ThreadProjects(join(root,'projects.json'),[root],root);
+    let projects=init(),busy=false,failed=true;
+    const calls=[];
+    const request=(m,p)=>projects.call(m,p,async(method,params)=>{
+      calls.push({method,params});
+      if(method==='thread/read')return {thread:{id:'t',cwd:paths[0],status:{type:'idle'}}};
+      if(method==='turn/start'&&failed)throw Error('offline');
+      return {};
+    });
+    const move=i=>projects.change({threadId:'t',previous:paths[i-1],cwd:paths[i]},request,{list:()=>({items:[],busy})});
+    busy=true;await expect(move(1)).rejects.toThrow('队列');busy=false;
+    await move(1);await move(2);projects=init();
+    expect((await request('thread/read',{threadId:'t'})).thread.cwd).toBe(paths[2]);
+    await expect(request('turn/start',{threadId:'t'})).rejects.toThrow('offline');
+    failed=false;await request('turn/start',{threadId:'t'});
+    expect(calls.at(-1).params.cwd).toBe(paths[2]);
+    expect(JSON.parse(calls.at(-1).params.additionalContext.projectChange.value)).toEqual({
+      previousProject:{name:'old',path:paths[0]},currentProject:{name:'new',path:paths[2]}
+    });
+    projects=init();await request('turn/start',{threadId:'t'});
+    expect(calls.at(-1).params.additionalContext).toBeUndefined();
+  }finally{rmSync(root,{recursive:true})}
+});
+
+test('edit the last steering item without reverting the original turn or using the first image',async()=>{
+  const messages=['first','last'].map((text,i)=>({type:'userMessage',id:'m'+i,content:[{type:'text',text},{type:'localImage',path:'/img'+i}]}));
+  const calls=[];
+  const edit=createMessageEditor(async(method,p)=>{
+    calls.push({method,p});
+    if(method==='thread/read')return {thread:{cwd:'/tmp',cagePreviousCwd:'/old',status:{type:'idle'},turns:[{id:'t',items:messages}]}};
+    if(method==='thread/fork')return {thread:{id:'copy'}};
+    if(method==='turn/start')return {turn:{id:'new'}};
+  },{list:()=>({items:[]})});
+  const args={threadId:'chat',beforeTurnId:'t',messageId:'m1',originalText:'last',text:'corrected',settings:{model:'m'}};
+  await expect(edit({...args,originalText:'stale'})).rejects.toThrow('刷新');
+  expect((await edit(args)).threadId).toBe('copy');
+  expect(calls.some(c=>c.method==='thread/revert')).toBe(false);
+  expect(calls.at(-1).p.input).toEqual([{type:'text',text:'corrected'},{type:'localImage',path:'/img1'}]);
+  expect(JSON.parse(calls.at(-1).p.additionalContext.projectChange.value).previousProject.path).toBe('/old');
+  expect(calls.at(-1).p.additionalContext.priorRequests.value).toBe('["first"]');
+});

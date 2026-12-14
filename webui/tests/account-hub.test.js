@@ -153,3 +153,59 @@ test('only handoff RPCs reserve space for re-escaped history',async()=>{
     await expect(workerRpc(worker,'turn/start',{input:value})).rejects.toThrow('请求过大');
   }finally{server.stop(true)}
 });
+
+import {RemoteHosts} from '../remote-hosts.js';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {EventEmitter} from 'node:events';
+test('registered SSH projects share one tunnel and never expose internal destinations',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'remote-fixture-'));
+  try{
+    const file=join(root,'remotes.json');
+    const host={id:'lab',name:'Lab',ssh:'lab-alias',port:9111,localPort:19091,secret:'b'.repeat(64)};
+    writeFileSync(file,JSON.stringify([host]));
+    const children=[];
+    const remote=new RemoteHosts(file,(cmd,args)=>{
+      expect(cmd).toBe('ssh');
+      expect(args).toContain('127.0.0.1:19091:127.0.0.1:9111');
+      expect(args).toContain('StrictHostKeyChecking=yes');
+      const child=new EventEmitter();
+      child.stdout=new EventEmitter();children.push(child);
+      child.kill=()=>child.emit('exit',0);
+      return child;
+    });
+    expect(remote.list()).toEqual([{id:'lab',name:'Lab',transport:'SSH'}]);
+    const url=s=>new URL('http://fixture/_remote/'+s);
+    expect(await remote.route(url('other/api/config'))).toBeUndefined();
+    expect(await remote.route(url('lab/api/auth/status'))).toBeUndefined();
+    expect(children.length).toBe(0);
+    const a=remote.route(url('lab/api/folders?path=~')),b=remote.route(url('lab/ws'),true);
+    expect(children.length).toBe(1);
+    children[0].stdout.emit('data','cage-ready\n');
+    expect((await a).path).toBe('/api/folders?path=~');
+    expect((await b).path).toBe('/ws');
+    remote.close();
+    const offline=remote.route(url('lab/api/config'));
+    children[1].emit('exit',1);
+    await expect(offline).rejects.toThrow('连接失败');
+    writeFileSync(file,JSON.stringify([{...host,ssh:'-invalid'}]));
+    expect(()=>new RemoteHosts(file)).toThrow();
+  }finally{rmSync(root,{recursive:true})}
+});
+
+test('existing HTTPS workstations can target one named account without an SSH tunnel',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'remote-fixture-'));
+  try{
+    const file=join(root,'remotes.json');
+    const host={id:'desk',name:'Desk',account:'work',url:'https://desk.example.org:9443',secret:'fixture'};
+    writeFileSync(file,JSON.stringify([host]));
+    const hosts=new RemoteHosts(file,()=>{throw Error('unexpected tunnel')});
+    expect(hosts.list()).toEqual([{id:'desk',name:'Desk',transport:'HTTPS'}]);
+    const route=await hosts.route(new URL('http://local/_remote/desk/terminal?cwd=/workspace'),true);
+    expect(route.path).toBe('/_profiles/work/terminal?cwd=/workspace');
+    expect(route.profile).toMatchObject({tls:true,port:9443,host:'desk.example.org'});
+    writeFileSync(file,JSON.stringify([{...host,url:'http://desk.example.org'}]));
+    expect(()=>new RemoteHosts(file)).toThrow();
+  }finally{rmSync(root,{recursive:true})}
+});

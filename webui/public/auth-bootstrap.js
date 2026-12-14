@@ -7,8 +7,20 @@ globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
 const t=message=>i18n.t(message);
 
-async function loadApp(multiAccount){
-  if(multiAccount){
+async function loadApp(multiAccount,remoteProjects){
+  const remote=new URL(location.href).searchParams.get('remote');
+  if(remoteProjects||remote){
+    const response=await fetch('/api/remote-hosts',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if(!response.ok)throw Error('无法加载远程主机');
+    const hosts=await response.json();
+    globalThis.__cageRemoteHosts=hosts;
+    if(remote){
+      const selected=hosts.find(h=>h.id===remote);
+      if(!selected)throw Error('远程主机未配置');
+      globalThis.__cageRemote=selected;
+    }
+  }
+  if(multiAccount&&!remote){
     const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('账号列表加载失败');
     const profiles=await response.json();
@@ -55,6 +67,9 @@ function unavailable(reason){
   retry.type='button';retry.textContent=t('Retry');
   retry.onclick=()=>location.reload();
   form.replaceChildren($('#passwordCodexMark'),$('#passwordTitle'),error,retry);
+  if(new URL(location.href).searchParams.has('remote')){
+    const back=document.createElement('a');back.href='/';back.textContent='返回本机';form.append(back);
+  }
   retry.focus();
 }
 async function start(){
@@ -62,7 +77,7 @@ async function start(){
   const response=await fetch('/api/auth/status',{cache:'no-store',signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw Error('Authentication status failed');
   const status=await response.json();
-  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount);return}
+  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount,status.remoteProjects);return}
   const gate=$('#passwordGate'),app=$('#app'),input=$('#passwordInput'),confirmInput=$('#passwordConfirmInput'),form=$('#passwordLoginForm'),button=$('#passwordLoginButton'),error=$('#passwordError'),title=$('#passwordTitle');
   let mode=status.setupRequired?'setup':'login';
   $('#passwordCodexMark').innerHTML=codexInterfaceMark('password-codex-mark');
@@ -92,7 +107,7 @@ async function start(){
         throw new Error(data.error||t(mode==='setup'?'Unable to set the password':'Unable to log in'));
       }
       input.value='';confirmInput.value='';
-      await loadApp(status.multiAccount).catch(unavailable);
+      await loadApp(status.multiAccount,status.remoteProjects).catch(unavailable);
     }catch(reason){error.textContent=reason instanceof Error?reason.message:String(reason);error.hidden=false;input.select()}
     finally{button.disabled=false;button.textContent=t(mode==='setup'?'Set password':'Log in')}
   };

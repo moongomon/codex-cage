@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpath, mkdtemp } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { projectDirectory, resolveBrowsePath } from './folder-service.js';
+import { projectDirectory, resolveBrowsePath, projectFolder } from './folder-service.js';
 
 import {gitTools,validatePath} from './git-tools.js';
 const run=promisify(execFile);
@@ -44,4 +44,30 @@ export async function projectAction(params,roots,checkWorktree){
     const files=(await git('status','--porcelain=v1','--no-renames','--untracked-files=all','-z')).split('\0').filter(Boolean);
     return {identities,branch:await git('branch','--show-current'),files,worktrees:await git('worktree','list')};
   }finally{locks.delete(root);}
+}
+
+// Clone into a new child of the chosen directory. URLs never carry passwords.
+export async function cloneProject({url,name,path},roots,home){
+  if(typeof name!=='string'||!name.trim()||name.length>255||/[\\/\x00-\x1f]/.test(name)||['.','..','.git'].includes(name))
+    throw Error('请输入有效的项目文件夹名。');
+  const invalid='请使用 HTTPS、ssh:// 或 git@主机:路径 格式的仓库地址，不要在地址中填写密码。';
+  if(typeof url!=='string'||url.length>4096||/[\s\\?#\x00-\x1f]/.test(url))throw Error(invalid);
+  if(!/^git@[a-zA-Z0-9][a-zA-Z0-9._-]*:.+/.test(url)){
+    let parsed;
+    try{parsed=new URL(url)}catch{throw Error(invalid)}
+    if(!/^(https|ssh):\/\//.test(url)||!parsed.hostname||parsed.password||parsed.pathname.length<2||
+      (parsed.username&&(parsed.protocol!=='ssh:'||!/^[-.\w]+$/.test(parsed.username))))throw Error(invalid);
+  }
+  const parent=projectFolder(path,roots,home);
+  if(parent.missing)throw Error('请先选择已存在的上级目录。');
+  const target=join(await realpath(parent.path),name);
+  if(!projectFolder(target,roots,home).missing)throw Error('目标目录已存在，请换一个名称。');
+  try{
+    await run('git',['-c','protocol.allow=never','-c','protocol.https.allow=always','-c','protocol.ssh.allow=always',
+      'clone','--quiet','--',url,target],{cwd:parent.path,timeout:300000,env:{...process.env,
+        GIT_TERMINAL_PROMPT:'0',GIT_SSH_COMMAND:'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes'}});
+  }catch{
+    throw Error('克隆失败，请检查仓库地址、访问权限、目录和网络连接。');
+  }
+  return {path:join(parent.path,name)};
 }

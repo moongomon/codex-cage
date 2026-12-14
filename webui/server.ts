@@ -1,3 +1,5 @@
+import {RemoteHosts} from './remote-hosts.js';
+import {ThreadProjects} from './thread-projects.js';
 import {skillFile,mcpAction} from './extensions.js';
 import {textFile} from './text-files.js';
 import {TaskCenter} from './task-center.js';
@@ -11,7 +13,7 @@ import {sharedRpcLimit,workerRpc,readProfiles,publicProfiles,policyDates,profile
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
 import { accountState } from "./account-state.js";
 import { Schedules } from "./schedules.js";
-import { projectAction } from "./project-service.js";
+import { projectAction, cloneProject } from "./project-service.js";
 import { TurnQueue } from "./turn-queue.js";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -20,7 +22,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { projectDirectory, defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
+import { projectDirectory, defaultBrowseRoots, projectFolder, listFolders, resolveBrowsePath } from "./folder-service.js";
 import { applyReviewPatch } from "./review-service.js";
 import { ReviewDiffStore, parseReviewPatchRequest } from "./review-state.js";
 import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
@@ -72,6 +74,12 @@ const localhostOnly = host === "127.0.0.1" || host === "::1" || host === "localh
 const appRoot = existsSync(resolve(import.meta.dir, "public")) ? import.meta.dir : resolve(import.meta.dir, "..");
 const publicDir = resolve(appRoot, "public");
 const homeDir = process.env.HOME || process.cwd();
+const managedRemote=process.env.CAGE_REMOTE_CHILD==='1';
+const remoteHosts=(()=>{
+  if(worker||managedRemote)return null;
+  try{return new RemoteHosts(process.env.CAGE_REMOTE_HOSTS_FILE || join(homeDir,'.config','codex-cage','remotes.json'))}
+  catch{console.warn('[codex-webui] Invalid remote project configuration. Remote access disabled.');return null}
+})();
 const projectless = process.env.CODEX_WEBUI_PROJECTLESS === "true";
 // 账号身份默认只给 localhost；容器部署场景下前端拿不到身份就不会去读额度，
 // 所以提供一个显式开关：打开后对已登录的远程请求也返回身份（仍然要求通过认证）
@@ -185,7 +193,11 @@ function sendRaw(message: any) {
   codex!.stdin.write(JSON.stringify(message) + "\n");
 }
 
-async function request(method: string, params: any = {}) {
+const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
+async function request(method: string, params: any = {}): Promise<any> {
+  return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
+}
+async function nativeRequest(method: string, params: any = {}) {
   if (worker && ["thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
     const info = await request("account/read");
     if (!info.account && info.requiresOpenaiAuth !== false) {
@@ -355,7 +367,10 @@ async function dispatchBrowserMessage(message: any) {
         if(params.cwd)params.cwd=resolveBrowsePath(params.cwd,reviewRoots);
         if(params.lastTurnId&&params.beforeTurnId)throw Error("请指定一个分叉位置。");
       }
-      if(worker && message.method==="host/edit" && !(await request("account/read")).account)throw Error("请先登录当前账号。");
+      if(worker && message.method==="host/edit"){
+        const auth=await request("account/read");
+        if(!auth.account&&auth.requiresOpenaiAuth!==false)throw Error("请先登录当前账号。");
+      }
       if(message.method==='host/queue' && params.action==='retry'){
         const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:true});
         if(thread.turns.some((turn:any)=>turn.items.some((item:any)=>item.type==='userMessage'&&item.clientId===params.id))){
@@ -364,7 +379,8 @@ async function dispatchBrowserMessage(message: any) {
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
-      const result = message.method === "host/edit" ? await editMessage(params)
+      const result = message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
+        : message.method === "host/edit" ? await editMessage(params)
          : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
         : message.method === "host/mcp" ? await mcpAction(params,request)
         : message.method === "host/text" ? textFile(params,reviewRoots)
@@ -502,13 +518,14 @@ const server = createServer(async (req, res) => {
   const appRoute = req.method === "GET" && (url.pathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(url.pathname));
   const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
-    const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub);
+    const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub&&!managedRemote);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
     res.end(JSON.stringify({
       setupRequired: passwordSetupRequired() && !authenticated,
       passwordRequired: browserPasswordConfigured(),
       authenticated,
       ...(hub ? {multiAccount:true} : {}),
+      ...(remoteHosts?.hosts.size ? {remoteProjects:true} : {}),
     }));
     return;
   }
@@ -578,7 +595,7 @@ const server = createServer(async (req, res) => {
     issueBrowserSession(req, res);
     return;
   }
-  if (!isAuthorizedHttpRequest(req, authSecret, !hub)) {
+  if (!isAuthorizedHttpRequest(req, authSecret, !hub&&!managedRemote)) {
     if (appRoute || loginAssets.has(url.pathname)) {
       const file = resolvePublicAsset(appRoute ? "/" : url.pathname, publicDir);
       if (file) {
@@ -588,6 +605,21 @@ const server = createServer(async (req, res) => {
       }
     }
     unauthorizedResponse(res);
+    return;
+  }
+  if (url.pathname === '/api/remote-hosts' && req.method === 'GET') {
+    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify(remoteHosts?.list()||[]));return;
+  }
+  if (url.pathname.startsWith('/_remote/')) {
+    try {
+      const route=await remoteHosts?.route(url);
+      if(!route){res.writeHead(404);res.end();return}
+      forwardHttp(req,res,route);
+    } catch {
+      res.writeHead(503,{'content-type':'application/json'});
+      res.end(JSON.stringify({error:'远程工作站不可用'}));
+    }
     return;
   }
   if (hub) {
@@ -885,11 +917,21 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/folders") {
     try {
+      if (req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") throw Error("Expected JSON");
+        const body = await readJsonBody(req, 16384);
+        const result = body.action==='clone' ? await cloneProject(body,browseRoots,homeDir)
+          : projectFolder(body.path, browseRoots, homeDir, true);
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(JSON.stringify(result));
+        return;
+      }
+      if (req.method !== "GET") { res.writeHead(405, { allow: "GET, POST" }); res.end(); return; }
       const workspaceRoot = url.searchParams.get("workspaceRoot");
       const roots = workspaceRoot ? [resolveBrowsePath(workspaceRoot, [...browseRoots, defaultCwd], homeDir)] : browseRoots;
-      const path = resolveBrowsePath(url.searchParams.get("path") || workspaceRoot || "~", roots, homeDir);
-      if (!isDirectory(path)) throw new Error("Directory not found");
-      const listing = listFolders(path, roots, { includeFiles: Boolean(workspaceRoot) });
+      const input = url.searchParams.get("path") || workspaceRoot || "~";
+      const preview = !workspaceRoot && url.searchParams.has("project") ? projectFolder(input, roots, homeDir) : null;
+      const listing = preview?.missing ? preview : listFolders(resolveBrowsePath(input, roots, homeDir), roots, { includeFiles: Boolean(workspaceRoot) });
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify(listing));
     } catch (error) {
@@ -979,6 +1021,14 @@ server.on("upgrade", (req, socket, head) => {
   let pathname = "";
   try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
   catch { socket.destroy(); return; }
+  if (pathname.startsWith('/_remote/')) {
+    if (!remoteHosts || !isAuthorizedHttpRequest(req,authSecret,!hub)) {socket.destroy();return}
+    void remoteHosts.route(new URL(req.url!, 'http://localhost'),true).then(route=>{
+      if(!route||socket.destroyed){socket.destroy();return}
+      wss.handleUpgrade(req,socket,head,client=>forwardSocket(client,route,null));
+    }).catch(()=>socket.destroy());
+    return;
+  }
   if (hub) {
     const route = profileRoute(hub,new URL(req.url || "/", "http://localhost"),true);
     if (!route || !isAuthorizedHttpRequest(req,authSecret,false)) {
@@ -987,7 +1037,7 @@ server.on("upgrade", (req, socket, head) => {
     wss.handleUpgrade(req,socket,head,client=>forwardSocket(client,route,conversations));
     return;
   }
-  if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
+  if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret,!managedRemote)) {
     const body = JSON.stringify({ error: "Authentication required" });
     socket.end([
       "HTTP/1.1 401 Unauthorized",
@@ -1087,6 +1137,7 @@ function shutdown() {
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = null;
+  remoteHosts?.close();
   historyServer?.stop(true);
   clearInterval(sseKeepalive);
   for (const item of pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
@@ -1110,3 +1161,10 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+// A managed worker belongs to its SSH connection. Stop it when the gateway
+// disconnects so the next connection can bind the same remote port.
+if(managedRemote){
+  process.stdin.on('end',shutdown);
+  process.stdin.resume();
+}

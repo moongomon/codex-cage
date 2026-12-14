@@ -1156,3 +1156,35 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;pa
 .tool-row>.tool-field :is(input,select){flex:none;width:100%}
 .tool-field :is(textarea,input,select){width:100%}
 .toast{z-index:100;max-width:min(90vw,520px);overflow-wrap:anywhere}
+
+/* Share the visible viewport between the picker and the mobile keyboard. */
+@media (max-width:720px), (pointer:coarse){
+  #permissionMenu,#modelMenu{
+    position:fixed;inset:auto auto var(--picker-bottom,8px) var(--picker-center,50%);
+    transform:translateX(-50%);margin:0;width:min(390px,var(--picker-width,calc(100vw - 16px)));
+    max-height:calc(var(--picker-height,90dvh) - env(safe-area-inset-top,0px));
+    overflow:auto;overscroll-behavior:contain;
+  }
+  #modelMenu .model-menu-view{max-height:calc(var(--picker-height,90dvh) - 14px - env(safe-area-inset-top,0px))}
+  #modelMenu .model-menu-view>:not(.model-menu-list){flex:none}
+  #permissionOptions,#modelMenu .model-menu-list{min-height:0;max-height:420px;overscroll-behavior:contain}
+  #permissionOptions{max-height:none;overflow:visible}
+  #modelMenu .model-menu-list button,#modelSubmenuButton,#permissionOptions button{flex:none;min-height:42px;overflow-wrap:anywhere}
+  #modelMenu .model-menu-title-row{height:36px}
+  #modelMenuBack{width:36px;height:36px}
+}
+.projectless-option[hidden]{display:none}
+.folder-head span{overflow-wrap:anywhere}
+@media (hover:none),(max-width:720px){
+  .user-turn .user-edit{opacity:1;min-height:28px;min-width:42px;font-size:12px}
+}
+#projectHostRow:not([hidden]){display:flex;align-items:center;gap:12px;padding:10px 14px;font-size:13px}
+#projectHost{flex:1;min-width:0;min-height:36px;border:1px solid var(--app-border-default);border-radius:7px;background:var(--app-panel);color:var(--app-text);padding:0 8px}
+.remote-host-badge{max-width:32vw;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:var(--app-text);background:var(--app-hover);border-radius:6px;padding:4px 7px;text-decoration:none}
+#cloneProject{padding:8px 14px;border-bottom:1px solid var(--app-border-default);font-size:13px}
+#cloneProject summary{cursor:pointer;line-height:26px}
+#cloneProject label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#cloneProject input{flex:1;min-width:0;padding:7px;border:1px solid var(--app-border-default);border-radius:6px;background:var(--app-main);color:var(--app-text)}
+#cloneStatus{display:block;overflow-wrap:anywhere}
+.folder-card:has(#cloneProject[open]){overflow:auto;min-height:0}
+.folder-card:has(#cloneProject[open]) .folder-list{min-height:84px}

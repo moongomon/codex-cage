@@ -44,3 +44,17 @@ test('canonicalize a matching projects mount only, preserving the review boundar
     expect(projectDirectory(join(home,'projects-private'),root,home)).toBe(join(home,'projects-private'));
   }finally{rmSync(home,{recursive:true,force:true});}
 });
+
+import {cloneProject} from '../project-service.js';
+test('clone validates target, address and existing content before calling Git',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'cage-clone-'));
+  try{
+    const params={path:root,name:'project',url:'https://example.invalid/team/repo.git'};
+    for(const url of ['file:///tmp/repo','-bad','https://user:password@example.invalid/repo','ext::command']){
+      await expect(cloneProject({...params,url},[root],root)).rejects.toThrow('仓库地址');
+    }
+    await expect(cloneProject({...params,name:'../other'},[root],root)).rejects.toThrow('文件夹名');
+    mkdirSync(join(root,params.name));
+    await expect(cloneProject(params,[root],root)).rejects.toThrow('已存在');
+  }finally{rmSync(root,{recursive:true})}
+});

@@ -1,5 +1,6 @@
 import {historyLimit} from './history-tools.js';
 import { request } from 'node:http';
+import { request as secureRequest } from 'node:https';
 import { WebSocket } from 'ws';
 
 // Only the gateway receives this operator-provided list. Never take a destination
@@ -45,7 +46,7 @@ export function forwardHttp(req, res, {profile,path}) {
   for (const field of ['content-type','content-length','accept']) {
     if (req.headers[field]) headers[field] = req.headers[field];
   }
-  const upstream = request({hostname:profile.host, port:profile.port, path, method:req.method, headers}, source => {
+  const upstream = (profile.tls?secureRequest:request)({hostname:profile.host, port:profile.port, path, method:req.method, headers}, source => {
     const out = {'cache-control':'no-store','x-content-type-options':'nosniff'};
     for (const field of ['content-type','content-length','content-disposition','x-accel-buffering','cross-origin-resource-policy']) {
       if (source.headers[field]) out[field]=source.headers[field];
@@ -62,7 +63,7 @@ export function forwardHttp(req, res, {profile,path}) {
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({error:'账号工作站暂时不可用'}));
   });
-  upstream.setTimeout(90000, () => upstream.destroy(Error('Worker timeout')));
+  upstream.setTimeout(path.endsWith('/api/folders')&&req.method==='POST'?320000:90000, () => upstream.destroy(Error('Worker timeout')));
   res.on('close', () => upstream.destroy());
   req.pipe(upstream);
 }
@@ -91,7 +92,7 @@ export async function workerRpc(profile, method, params, signal) {
 }
 
 export function forwardSocket(client, {profile,path}, conversations) {
-  const target = new WebSocket('ws://'+profile.host+':'+profile.port+path, {
+  const target = new WebSocket((profile.tls?'wss://':'ws://')+profile.host+':'+profile.port+path, {
     headers:internalHeaders(profile), handshakeTimeout:10000,
   });
   const waiting = [];
@@ -155,4 +156,25 @@ export function policyDates() {
     }));
   }
   return cached;
+}
+
+// Both endpoints are resolved from the gateway's configured worker profiles.
+export async function copyHistoryUpload(from,to,path,signal){
+  const endpoint=p=>'http://'+p.host+':'+p.port+'/api/files/';
+  const response=await fetch(endpoint(from)+'download?'+new URLSearchParams({path}),{
+    headers:internalHeaders(from),redirect:'error',signal
+  });
+  const size=Number(response.headers.get('content-length')??-1);
+  if(!response.ok||!Number.isSafeInteger(size)||size<0||size>25*1024*1024){
+    await response.body?.cancel();
+    throw Error('附件不可用或超过 25 MB');
+  }
+  const body=await response.arrayBuffer();
+  if(body.byteLength!==size)throw Error('附件不完整');
+  const upload=await fetch(endpoint(to)+'upload?'+new URLSearchParams({name:path.split('/').at(-1)}),{
+    method:'POST',headers:{...internalHeaders(to),'content-type':'application/octet-stream'},
+    body,redirect:'error',signal
+  });
+  if(!upload.ok)throw Error('上传失败');
+  return (await upload.json()).path;
 }

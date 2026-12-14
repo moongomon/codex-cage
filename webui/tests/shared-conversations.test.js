@@ -27,6 +27,9 @@ function fixture(path=':memory:'){
       return {thread};
     }
     if(method==='model/list')return {data:[{model:'test'}]};
+    if(method==='host/thread/project'){
+      thread.cagePreviousCwd=thread.cwd;thread.cwd=p.cwd;return {cwd:thread.cwd};
+    }
     if(method==='host/queue')return {items:queued?[{}]:[]};
     if(method==='thread/start'){
       const fresh={...root(),id:'thread'+threads.size,cwd:p.cwd??root().cwd,turns:[]};
@@ -348,4 +351,65 @@ test('skip changed or no longer shared originals and restore on retry',async()=>
   expect((await view()).cageActivityMissing).toBe(true);
   service.profiles.set('a',a);
   expect((await view()).turns[0].items[1].command).toBe('confirmed command');
+});
+
+test('the first turn after account handoff retains a pending shared project change',async()=>{
+  const {threads,service,calls}=fixture();
+  threads.get('a:one').cagePreviousCwd='/workspace/old';
+  const thread=await read(service);
+  expect((await send(service,b,thread)).type).toBe('rpc/result');
+  const context=calls.find(c=>c.method==='turn/start').p.additionalContext;
+  expect(JSON.parse(context.projectChange.value)).toEqual({
+    previousProject:{name:'old',path:'/workspace/old'},
+    currentProject:{name:'demo',path:'/workspace/demo'}
+  });
+  expect(context.sharedConversation.value).toContain('first');
+});
+
+test('a different shared account can change an idle project without sending the message to the old path',async()=>{
+  const {service,threads}=fixture();
+  const previous=threads.get('a:one').cwd;
+  const move=cwd=>service.dispatch(b,{id:3,method:'cage/project',params:{owner:'a',threadId:'one',previous,cwd}});
+  expect((await move('/private/dir')).type).toBe('rpc/error');
+  const old=await read(service);
+  expect((await move('/workspace/new')).type).toBe('rpc/result');
+  expect((await send(service,b,old,{cwd:previous})).type).toBe('rpc/error');
+  expect((await read(service)).cwd).toBe('/workspace/new');
+});
+
+test('opt-in handoff copies uploads once and keeps command output available offline',async()=>{
+  const path='/home/dev/.local/share/codex-cage/uploads/attachment-old/demo.png';
+  const dest=path.replace('-old','-new');
+  const bytes=Uint8Array.of(0,255,32,10);
+  let uploads=0;
+  const source=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
+    if(new URL(req.url).searchParams.get('path')!==path)return new Response(null,{status:404});
+    return new Response(bytes);
+  }});
+  const target=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+    expect(new Uint8Array(await req.arrayBuffer())).toEqual(bytes);
+    uploads++;
+    return Response.json({path:dest});
+  }});
+  try{
+    const {service,threads,calls}=fixture();
+    const from={...a,host:'127.0.0.1',port:source.port},to={...b,host:'127.0.0.1',port:target.port};
+    service.profiles=new Map([[a.id,from],[b.id,to]]);
+    const original=threads.get('a:one').turns[0];
+    original.items[0].content[0].text+='\nAttached file: "'+path+'"\nAttached file: "'+path+'"';
+    Object.assign(original.items[1],{command:'bun test',aggregatedOutput:'passed 42',exitCode:0});
+    const view=await read(service,to);
+    const result=await send(service,to,view,{sharedConversation:{owner:a.id,revision:view.id,digest:view.cageDigest,includeHistory:true}});
+    expect(result.type).toBe('rpc/result');
+    expect(uploads).toBe(1);
+    const sent=calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+    expect(sent).toContain('passed 42');
+    expect(sent).toContain(dest);
+    expect(sent).not.toContain(path);
+    expect(sent).not.toContain('private');
+    threads.delete('a:one');
+    const head=(await service.read(to,{threadId:'one',owner:'a',includeActivity:true})).thread;
+    expect(head.turns[0].items[1].aggregatedOutput).toBe('passed 42');
+    expect(JSON.stringify(service.historyQuery(to,head.id,'history_read',{}))).toContain(dest);
+  }finally{source.stop(true);target.stop(true)}
 });

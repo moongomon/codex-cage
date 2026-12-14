@@ -41,6 +41,16 @@ ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
 USER root
+# Headless screenshots must also work with an empty HOME. Ubuntu Noble, fonts-noto-cjk.
+COPY fonts/64-cage-cjk.conf /etc/fonts/conf.d/64-cage-cjk.conf
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /tmp/noto-cjk.deb https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20230817+repack1-3_all.deb; \
+    echo "7d64b985f6fe128c99eae5610d5c047338e572bdcfb2bb09736be01b824a7f6c  /tmp/noto-cjk.deb" | sha256sum -c -; \
+    dpkg -i /tmp/noto-cjk.deb; \
+    rm /tmp/noto-cjk.deb; \
+    fc-cache -f; \
+    fc-match -f '%{family}' 'sans-serif:lang=zh-cn:charset=4e2d' | grep -Fq 'Noto Sans CJK SC'
+
 RUN rm -f /usr/bin/code-server /usr/local/bin/code-server && \
     for dir in /usr/lib/code-server /opt/code-server; do \
       if [ -d "$dir" ]; then find "$dir" ! -type d -delete || exit 1; fi; \

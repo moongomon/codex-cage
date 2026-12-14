@@ -6,12 +6,18 @@ import assert from 'node:assert/strict';
 export async function withPanel(mock,run,api=()=>undefined){
   const browser=await chromium.launch(launchOptions());
   try{
+    // Use an isolated test origin so the service worker cannot bypass
+    // page.route and fetch a live workstation's HTML on reload.
     const page=await browser.newPage({viewport:{width:1440,height:940}});
     const errors=[],calls=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(6000);
     const thread={id:'one',cwd:'/workspace/demo',name:'Demo',status:{type:'idle'},turns:[]};
-    await page.addInitScript(()=>window===window.top&&localStorage.setItem('codex-webui-active-thread','one'));
+    await page.addInitScript(()=>{
+      if(window!==window.top)return;
+      localStorage.setItem('codex-webui-active-thread','one');
+      if('serviceWorker' in navigator)navigator.serviceWorker.register=async()=>({});
+    });
     let send;
     await page.routeWebSocket('**/ws',ws=>{
       send=(method,params)=>ws.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
@@ -44,7 +50,7 @@ export async function withPanel(mock,run,api=()=>undefined){
       const body=await readFile(new URL('../public/'+file,import.meta.url)).catch(()=>null);
       return route.fulfill({body:body||'',contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
     });
-    await page.goto('http://localhost:8899/');
+    await page.goto('https://cage-fixture.test/');
     await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
     await run(page,calls,send);
     assert.deepEqual(errors,[]);

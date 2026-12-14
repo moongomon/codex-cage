@@ -334,6 +334,13 @@
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>
     <button type="button" class="projectless-option" id="projectlessOption"><span class="icon-slot" data-icon="messageSquare"></span><span><strong>None</strong><small>Don't work in a project</small></span><span class="projectless-check icon-slot" data-icon="check"></span></button>
     <div class="folder-path-row"><button type="button" class="icon-button" id="folderUp" title="Parent folder"><span class="icon-slot" data-icon="arrowUp"></span></button><input id="folderPathInput" data-i18n-ui aria-label="Project folder" spellcheck="false" autocomplete="off"><button type="button" class="folder-go" id="folderGo">Go</button></div>
+    <details id="cloneProject">
+      <summary>克隆 Git 仓库到所选目录</summary>
+      <label>仓库地址<input id="cloneUrl" placeholder="https://… 或 git@…" spellcheck="false" autocomplete="off"></label>
+      <label>新文件夹名称<input id="cloneName" spellcheck="false" autocomplete="off"></label>
+      <button type="button" class="cage-action" id="cloneSubmit">克隆并选择</button>
+      <span role="status" id="cloneStatus"></span>
+    </details>
     <div class="folder-list" id="folderList"><div class="list-state">Loading folders…</div></div>
     <div class="folder-actions"><span id="folderSelection">No folder selected</span><button value="cancel" class="folder-cancel">Cancel</button><button type="button" class="folder-confirm" id="folderConfirm" disabled>Use this folder</button></div>
   </form>

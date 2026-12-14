@@ -25,3 +25,6 @@ webui/**/*.log
 proxy/**
 !proxy/codex-webui.supervisord.conf
 !proxy/paseo.supervisord.conf
+
+!fonts/
+!fonts/64-cage-cjk.conf
