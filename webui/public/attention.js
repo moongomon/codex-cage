@@ -50,7 +50,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
       const label=kind==='approval'?'等待审批':kind==='question'?'等待回答':status==='completed'?'已完成':'已停止';
       const button=document.createElement('button');
       button.type='button';button.className='sidebar-row';
-      button.textContent=button.title=[label,profile.name,thread?.name||threadId.slice(0,8)].filter(Boolean).join(' · ');
+      button.textContent=button.title=[label,profile.name,thread?.name||thread?.preview?.slice(0,48)||threadId.slice(0,8)].filter(Boolean).join(' · ');
       button.onclick=()=>{
         if(current.id===profile.id)void openThread(threadId);
         else window.open('/?'+new URLSearchParams({account:profile.id,thread:threadId}),'_blank','noopener');

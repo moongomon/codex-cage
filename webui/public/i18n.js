@@ -4,6 +4,10 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Ask for follow-up changes": "补充要求或继续提问",
+  "Untitled task": "未命名会话",
+  "No branch": "尚无分支",
+  "Load earlier messages": "加载更早的消息",
   "Log in": "登录",
   "Log out": "退出登录",
   "Password": "密码",
@@ -205,6 +209,11 @@ Object.assign(ZH_CN, {
   "Go forward": "前进",
   "Refresh page": "刷新页面",
   "Browser URL": "浏览器网址",
+  "Unable to open the workspace": "暂时无法打开工作站",
+  "Check your connection and retry.": "请检查网络和工作站状态，然后重试。",
+  "Open folder": "进入文件夹",
+  "Project folder": "项目目录",
+  "Retry": "重试",
   "Enter URL": "输入网址",
   "Go to URL": "打开网址",
   "Open in new tab": "在新标签页打开",
@@ -401,6 +410,10 @@ const DOM_I18N_EXCLUDE = [
   ".terminal-host",
   ".thread-item",
   ".user-message",
+  ".cage-questions legend",
+  ".cage-questions label",
+  "#summaryPlan",
+  "#summarySource",
   ".thread-name",
   ".review-file-name",
   ".change-path",

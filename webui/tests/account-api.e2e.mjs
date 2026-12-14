@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 
-const base='http://127.0.0.1:8899';
+const base=process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899';
 const response=await fetch(`${base}/api/account`,{cache:'no-store'});
 const account=await response.json();
 const keys=Object.keys(account).sort();
@@ -13,7 +13,7 @@ if(response.ok&&account.avatarUrl){
 const foreignHostResponse=await fetch(`${base}/api/account`,{headers:{host:'codex.example.com'},cache:'no-store'});
 result.foreignHostStatus=foreignHostResponse.status;
 const blockedRpc=await new Promise((resolve,reject)=>{
-  const ws=new WebSocket('ws://127.0.0.1:8899/ws');
+  const ws=new WebSocket(base.replace(/^http/,'ws')+'/ws');
   const timer=setTimeout(()=>{ws.close();reject(new Error('account RPC check timed out'))},10_000);
   ws.on('open',()=>ws.send(JSON.stringify({type:'rpc',id:991,method:'account/read',params:{}})));
   ws.on('message',raw=>{const message=JSON.parse(String(raw));if(message.id!==991)return;clearTimeout(timer);ws.close();resolve(message)});

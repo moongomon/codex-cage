@@ -9,7 +9,7 @@ const t=message=>i18n.t(message);
 
 async function loadApp(multiAccount){
   if(multiAccount){
-    const response=await fetch('/api/profiles',{cache:'no-store'});
+    const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('账号列表加载失败');
     const profiles=await response.json();
     const url=new URL(location.href);
@@ -38,15 +38,30 @@ async function loadApp(multiAccount){
     const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
   }
   await import('/app.bundle.js');
+  $('#passwordGate').hidden=true;
+  $('#app').removeAttribute('aria-hidden');
+  $('#app').inert=false;
 }
 
+function unavailable(reason){
+  const gate=$('#passwordGate'),form=$('#passwordLoginForm');
+  gate.hidden=false;
+  $('#passwordCodexMark').innerHTML=codexInterfaceMark('password-codex-mark');
+  $('#passwordTitle').textContent=t('Unable to open the workspace');
+  const error=$('#passwordError');
+  error.hidden=false;
+  error.textContent=reason?.message==='没有可用的工作站'?reason.message:t('Check your connection and retry.');
+  const retry=document.createElement('button');
+  retry.type='button';retry.textContent=t('Retry');
+  retry.onclick=()=>location.reload();
+  form.replaceChildren($('#passwordCodexMark'),$('#passwordTitle'),error,retry);
+  retry.focus();
+}
 async function start(){
-  let status;
-  try{
-    const response=await fetch('/api/auth/status',{cache:'no-store'});
-    if(!response.ok)throw new Error(`Authentication status failed (${response.status})`);
-    status=await response.json();
-  }catch(reason){console.error('[codex-webui] authentication status failed',reason);return}
+  $('#app').inert=true;
+  const response=await fetch('/api/auth/status',{cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error('Authentication status failed');
+  const status=await response.json();
   if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount);return}
   const gate=$('#passwordGate'),app=$('#app'),input=$('#passwordInput'),confirmInput=$('#passwordConfirmInput'),form=$('#passwordLoginForm'),button=$('#passwordLoginButton'),error=$('#passwordError'),title=$('#passwordTitle');
   let mode=status.setupRequired?'setup':'login';
@@ -76,11 +91,11 @@ async function start(){
         if(mode==='setup'&&response.status===409){mode='login';input.value='';configure();throw new Error(t('A password was already set. Log in to continue.'));}
         throw new Error(data.error||t(mode==='setup'?'Unable to set the password':'Unable to log in'));
       }
-      gate.hidden=true;app.removeAttribute('aria-hidden');app.inert=false;input.value='';confirmInput.value='';
-      await loadApp(status.multiAccount);
+      input.value='';confirmInput.value='';
+      await loadApp(status.multiAccount).catch(unavailable);
     }catch(reason){error.textContent=reason instanceof Error?reason.message:String(reason);error.hidden=false;input.select()}
     finally{button.disabled=false;button.textContent=t(mode==='setup'?'Set password':'Log in')}
   };
 }
 
-start().catch(error=>console.error('[codex-webui] authentication bootstrap failed',error));
+start().catch(unavailable);

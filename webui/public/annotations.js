@@ -41,17 +41,18 @@ async function capture(frame,external=false) {
 }
 
 export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
-  const frame = $('browserFrame'), editor = $('markEditor'), canvas = $('markCanvas');
+  let frame = $('browserFrame');
+  const editor = $('markEditor'), canvas = $('markCanvas');
   const ctx = () => canvas.getContext('2d');
   let marks = [], start, source, url, connected = false, generation = 0, serial = 0;
   function ask(type, data = {}, timeout = 600) {
-    const origin = new URL(frame.src).origin, id = ++serial;
+    const target=frame,origin = new URL(frame.src).origin, id = ++serial;
     return new Promise(resolve => {
       function finish(value) {
         clearTimeout(timer); window.removeEventListener('message', receive); resolve(value);
       }
       function receive(e) {
-        if (e.source===frame.contentWindow && e.origin===origin && e.data?.type==='preview-result' && e.data.id===id) finish(e.data);
+        if (frame===target && e.source===target.contentWindow && e.origin===origin && e.data?.type==='preview-result' && e.data.id===id) finish(e.data);
       }
       const timer = setTimeout(()=>finish({}),timeout);
       window.addEventListener('message',receive);
@@ -62,6 +63,7 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     generation++; editor.hidden = true; marks = []; start = source = null;
     canvas.width = canvas.height = 0; $('markNotes').replaceChildren();
   }
+  reset.canLeave=()=>!editor.inert&&(!marks.length||confirm('标注还没有加入对话。放弃这些标注？'));
   $('openPreview').onclick = open;
   $('containerBrowser').onclick = () => {
     const url = remoteUrl();
@@ -81,7 +83,7 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
   $('markSnippet').textContent = '<script src="/codex-preview.js" data-codex-origin="'+location.origin+'"></script>';
   $('markHelp').onclick = () => { $('markGuide').hidden = !$('markGuide').hidden; };
   $('markStart').disabled = true;
-  new MutationObserver(()=>{
+  const observer=new MutationObserver(()=>{
     connected=false;
     const remote=remoteUrl();
     const isRemote=remote&&new URL(remote).origin===new URL(frame.src).origin;
@@ -89,9 +91,10 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     if(isRemote)$('remoteLink').href=remote;
     $('markStart').disabled=true;
     $('markStart').textContent='截图标注';
-  }).observe(frame,{attributes:true,attributeFilter:['src']});
-  frame.addEventListener('load',async () => {
+  });
+  async function connect() {
     if (!frame.src || !/^https?:/.test(frame.src)) return;
+    if(!editor.hidden&&marks.length)return;
     reset(); connected = false;
     const remote = remoteUrl();
     const isRemote = remote && new URL(remote).origin===new URL(frame.src).origin;
@@ -107,8 +110,20 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     connected = response.ready===true;
     $('markStart').textContent = connected ? '标注元素' : '截图标注';
     $('markStart').title = connected ? '点击元素或拖动框选' : '授权共享当前标签页，仅截取网页区域';
-  });
+  }
+  function bind(){
+    observer.disconnect();
+    frame.removeEventListener('load',connect);
+    frame=$('browserFrame');connected=false;
+    $('remoteGuide').hidden=true;$('markStart').disabled=true;
+    observer.observe(frame,{attributes:true,attributeFilter:['src']});
+    frame.addEventListener('load',connect);
+    if(frame.src)void connect();
+  }
+  $('browserFrameShell').addEventListener('preview-switch',bind);
+  bind();
   function edit(image, address) {
+    if(!reset.canLeave())return;
     reset(); source = image; url = address;
     canvas.width = image.width; canvas.height = image.height;
     editor.hidden = false; render();
@@ -163,12 +178,14 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     notes.textContent=marks.length?'':(connected&&url?'点击元素，或拖动框选。':'点击标记位置，或拖动框选。')+'请先检查截图里有没有隐私信息。';
     $('markAdd').disabled=!marks.length;
     marks.forEach((mark,i)=>{
-      const row=document.createElement('label'), number=document.createElement('b');
+      const row=document.createElement('div'), number=document.createElement('b');
       number.textContent='#'+(i+1);
       const input=document.createElement('input');
+      input.setAttribute('aria-label','标注 '+(i+1)+' 的修改说明');
       input.value=mark.note; input.placeholder=mark.selector||'你想怎么改？'; input.maxLength=1000;
       input.oninput=()=>{mark.note=input.value;};
       const del=document.createElement('button'); del.type='button'; del.textContent='删除';
+      del.setAttribute('aria-label','删除标注 '+(i+1));
       del.onclick=()=>{marks.splice(i,1);render();};
       row.append(number,input,del); notes.append(row);
     });

@@ -1,0 +1,11 @@
+{
+  "name":"Codex Cage",
+  "short_name":"Cage",
+  "id":"/",
+  "start_url":"/",
+  "scope":"/",
+  "display":"standalone",
+  "theme_color":"#18544b",
+  "background_color":"#181818",
+  "icons":[{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}]
+}

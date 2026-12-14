@@ -12,6 +12,9 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "session": "session-tools server-security",
+    "extensions": "extensions ui-core server-security",
+    "tasks": "task-center account-hub",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
     "accounts": "account-hub profile-security profile-service",
@@ -19,7 +22,7 @@ UNITS = {
     "queue": "turn-queue turn-working",
     "drafts": "turn-working",
     "files": "file-search file-service folders image-service",
-    "git": "project-service review-service review-state workspace-context",
+    "git": "project-service git-tools review-service review-state workspace-context",
     "schedules": "schedules",
     "ui": "ui-core codex-surfaces",
     "auth": "server-security password-store",
@@ -30,15 +33,33 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "ui": "usability",
+    "auth": "usability",
+    "browser": "browser-tools",
+    "session": "session-tools",
+    "schedules": "schedules",
+    "extensions": "extensions",
+    "git": "git-panel",
+    "tasks": "task-center",
     "goals": "goals",
     "working": "working-indicator",
     "accounts": "enroll",
-    "history": "history-drafts",
+    "history": "history-drafts questions",
     "drafts": "history-drafts file-download",
-    "queue": "history-drafts",
+    "queue": "history-drafts questions",
     "files": "file-download",
 }
 EXTRA = {
+    "browser-tools": "browser",
+    "session-tools": "session",
+    "service-worker": "session",
+    "manifest": "session",
+    "extensions": "extensions",
+    "text-files": "extensions files session",
+    "git-tools": "git",
+    "git-panel": "git",
+    "panel-kit": "git session extensions schedules browser",
+    "task-center": "tasks",
     "goals": "goals",
     "turn-clock": "working",
     "live-session-service": "working",
@@ -53,6 +74,7 @@ EXTRA = {
     "turn-queue": "queue",
     "edit-service": "drafts",
     "shared-conversations": "history",
+    "shared-activity": "history",
     "history-mcp": "history",
     "history-tools": "history",
     "thread-history": "history",
@@ -60,14 +82,14 @@ EXTRA = {
     "attachments": "drafts",
     "conversation-scroll": "drafts",
     "folder-service": "files git",
-    "preview": "files",
+    "preview": "browser files",
     "project-service": "git",
     "review-service": "git",
     "terminal-worker": "terminal",
     "annotations": "browser",
     "panel-resize": "ui",
     "codex-brand": "ui",
-    "desktop": "ui git schedules",
+    "desktop": "ui git schedules extensions",
     "server": "bridge",
     "app": "ui",
     "style": "ui",
@@ -84,6 +106,8 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "extensions": ("skillsuggestions", "host/skill", "host/mcp", "persistent"),
+    "tasks": ("taskcenter", "task-center", "/api/tasks"),
     "goals": ("goals.", "thread/goal/", "goalbutton"),
     "working": (
         "turnworkingindicator",
@@ -96,7 +120,7 @@ HINTS = {
     "accounts": ("profile", "accountswitcher", "account-hub"),
     "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
     "history": ("historypages", "threadsearch", "cage/", "openthread", "thread/list"),
-    "queue": ("queue", "attention", "serverrequest"),
+    "queue": ("queue", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),
     "files": ("/api/files", "uploadroot", "filetree"),
     "schedules": ("schedules",),

@@ -66,3 +66,50 @@ test('shared HOME has private worker schedules and legacy jobs require an explic
     expect(schedules('b').jobs).toHaveLength(2);
   }finally{rmSync(home,{recursive:true,force:true});}
 });
+
+test('one-shot catch-up, duplicate prevention, manual run and inbox',async()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'once-')),calls=[];
+  const request=async(method,params)=>{
+    calls.push({method,params});
+    return {thread:{id:'t'+calls.length},turn:{id:'turn'}};
+  };
+  try{
+    const file=join(cwd,'jobs.json'),s=new Schedules(file,[cwd],request);
+    const {jobs:[{id}]}=s.change({action:'add',frequency:'once',date:'2026-03-10',time:'10:00',text:'fixture',cwd,model:'model',effort:'high'});
+    await s.tick(new Date(2026,2,9,10,0));expect(calls.length).toBe(0);
+    await Promise.all([s.tick(new Date(2026,2,10,10,1)),s.tick(new Date(2026,2,10,10,1))]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].params).toMatchObject({model:'model',effort:'high'});
+    await expect(s.change({action:'run',id})).rejects.toThrow('正在运行');
+    expect(()=>s.change({action:'remove',id})).toThrow('运行中');
+    s.completed({threadId:'t1',turn:{id:'wrong',status:'completed'}});
+    expect(s.jobs[0].runs[0].status).toBe('已启动');
+    s.completed({threadId:'t1',turn:{id:'turn',status:'failed',error:{message:'test'}}});
+    const restored=new Schedules(file,[cwd],request);
+    expect(restored.jobs[0].runs[0]).toMatchObject({status:'failed',unread:true,error:'test'});
+    restored.change({action:'read',id});expect(restored.jobs[0].runs[0].unread).toBeFalse();
+    await restored.tick(new Date(2026,2,11,10,1));expect(calls.length).toBe(2);
+    await restored.change({action:'run',id});expect(calls.length).toBe(4);
+    const after=new Schedules(file,[cwd],request);
+    expect(after.jobs[0].enabled).toBeFalse();
+    expect(after.jobs[0].runs[0].status).toContain('重启');
+    after.change({action:'remove',id});expect(after.jobs).toHaveLength(0);
+  }finally{rmSync(cwd,{recursive:true,force:true})}
+});
+test('weekly fixture runs in a dedicated worktree and uses it again',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'weekly-'));
+  try{
+    const cwd=join(root,'repo'),calls=[];
+    const git=(...args)=>{
+      const result=Bun.spawnSync(['git',...args],{cwd:root,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null'}});
+      if(result.exitCode)throw Error(result.stderr.toString());
+    };
+    git('init','-q','-b','main',cwd);git('-C',cwd,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-m','base');
+    const s=new Schedules(join(root,'jobs.json'),[root],async(method,params)=>{calls.push(params);return {thread:{id:'t'}}});
+    s.change({action:'add',frequency:'weekly',weekday:1,worktree:true,cwd,time:'10:00',text:'fixture'});
+    await s.tick(new Date(2026,2,10,10,0));expect(calls.length).toBe(0);
+    await s.tick(new Date(2026,2,16,10,0));expect(calls[0].cwd).not.toBe(cwd);
+    s.completed({threadId:'t',turn:{status:'completed'}});
+    await s.tick(new Date(2026,2,23,10,0));expect(calls[2].cwd).toBe(calls[0].cwd);
+  }finally{rmSync(root,{recursive:true,force:true})}
+});

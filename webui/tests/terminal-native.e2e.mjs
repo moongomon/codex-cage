@@ -8,7 +8,7 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, col
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 
-const vimFile = '/tmp/codex-webui-terminal-vim-test.txt';
+const vimFile = `/tmp/codex-webui-terminal-vim-${process.pid}.txt`;
 rmSync(vimFile, { force: true });
 await page.goto(process.env.CODEX_WEBUI_TEST_URL || 'http://127.0.0.1:8899', { waitUntil: 'networkidle' });
 await page.fill('#prompt', '检查输入框横线与终端键盘支持');
@@ -42,9 +42,10 @@ const ansi = await page.evaluate(() => {
   };
 });
 
-await page.keyboard.type(`vim ${vimFile}`);
+await page.keyboard.type(`vim -Nu NONE -n ${vimFile}`);
 await page.keyboard.press('Enter');
-await page.waitForTimeout(500);
+await page.waitForFunction(()=>document.querySelector('#terminalHost')?.textContent.includes('[New File]'),null,{timeout:6000}).catch(()=>{});
+await page.waitForTimeout(200);
 await page.keyboard.press('i');
 await page.keyboard.type('value=10');
 await page.keyboard.press('Enter');
@@ -68,7 +69,7 @@ await page.keyboard.press('Enter');
 await page.waitForFunction(() => {
   const term = globalThis.__codexTerminal?.term;
   return term && [...Array(term.buffer.active.length)].some((_, index) => term.buffer.active.getLine(index)?.translateToString(true).includes('VIM_FILE=value=9 CTRL_C_OK'));
-}, null, { timeout: 10_000 });
+}, null, { timeout: 10_000 }).catch(async error=>{console.error(await page.locator('#terminalHost .xterm-rows').innerText());throw error});
 
 const terminal = await page.evaluate(() => ({
   title: document.querySelector('#bottomPanelTab')?.textContent?.trim(),
@@ -80,6 +81,7 @@ const terminal = await page.evaluate(() => ({
 console.log(JSON.stringify({ composer, ansi, terminal, errors }, null, 2));
 await page.screenshot({ path: '.artifacts/terminal-open.png' });
 await browser.close();
+rmSync(vimFile,{force:true});
 
 if (composer.value !== '检查输入框横线与终端键盘支持') process.exit(1);
 if (composer.borderTop !== '0px none rgb(242, 242, 242)' && !composer.borderTop.startsWith('0px')) process.exit(1);

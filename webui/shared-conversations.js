@@ -1,3 +1,4 @@
+import {displayTurns} from './shared-activity.js';
 import {historyTools,queryHistory,historyLimit} from './history-tools.js';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -7,7 +8,7 @@ import { rpcErrorPayload } from './public/bridge-errors.js';
 
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
-const writable = new Set(['turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
+const writable = new Set(['thread/memoryMode/set','review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
   'thread/revert','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
@@ -75,7 +76,7 @@ function recentContext(messages) {
 }
 
 function visibleMessages(turns) {
-  return turns.flatMap(t=>t.items.map(i=>i.type==='userMessage'
+  return turns.flatMap(t=>t.items.filter(i=>i.type==='userMessage'||i.type==='agentMessage').map(i=>i.type==='userMessage'
     ? {role:'user',text:i.content[0].text} : {role:'assistant',text:i.text}));
 }
 
@@ -193,7 +194,47 @@ export class Conversations {
       unavailable:pages.filter(page=>page.failed).map(page=>page.id)
     };
   }
-  async read(profile,{threadId,owner}) {
+  async restoreActivities(profile,link,prior,budget,retry){
+    // Walk only the recorded predecessor chain. Older installations already
+    // have these links and text snapshots, so no database migration is needed.
+    const segments=[],seen=new Set();
+    let end=prior.length,missing=false;
+    while(link&&end>0){
+      if(seen.has(link.source))throw Error(stale);
+      seen.add(link.source);
+      const before=this.db.query('SELECT source,owner,target,root,json_array_length(history) AS count FROM links WHERE target=?').get(link.source);
+      const start=before?.count||0;
+      if(start>end||before&&before.root!==link.root)throw Error(stale);
+      segments.push({source:link.source,owner:link.owner,stored:prior.slice(start,end)});
+      end=start;
+      link=before;
+    }
+    // Bound concurrent reads when the user has switched accounts many times.
+    // A cold worker may take longer than the initial display budget.
+    // An explicit retry waits for the regular app-server request timeout.
+    const deadline=AbortSignal.timeout(retry?35000:5000);
+    for(let i=0;i<segments.length;i+=3){
+      if(deadline.aborted){missing=true;break}
+      await Promise.all(segments.slice(i,i+3).map(async segment=>{
+        try{
+          const worker=this.source(profile,segment.owner);
+          const {thread}=await this.call(worker,'thread/read',{threadId:segment.source,includeTurns:true},deadline);
+          if(thread.id!==segment.source||!shareable(thread)||this.source(profile,segment.owner)!==worker)throw Error(stale);
+          const visible=transcript(thread.turns,worker.id);
+          if(JSON.stringify(visible)!==JSON.stringify(segment.stored))throw Error(stale);
+          segment.original=thread.turns;
+        }catch{missing=true}
+      }));
+      // Apply the display budget in a stable order, independent of response latency.
+      for(const segment of segments.slice(i,i+3)){
+        if(segment.original)segment.display=displayTurns(segment.original,segment.stored,budget);
+        delete segment.original;
+      }
+    }
+    return {turns:segments.reverse().flatMap(s=>s.display||s.stored),missing};
+  }
+
+  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false}) {
     let id=threadId, sourceId=owner||profile.id;
     const visited=new Set();
     for (let next; (next=this.successor(id));) {
@@ -216,6 +257,15 @@ export class Conversations {
     if(source.id!==profile.id) {
       const {digest,count,bytes}=context(turns);
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
+    }
+    if(includeActivity===true&&(link||source.id!==profile.id)){
+      const budget={left:2_000_000};
+      const latest=source.id===profile.id?t.turns:displayTurns(t.turns,turns.slice(prior.length),budget);
+      const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true);
+      thread.turns=restored.turns.concat(latest);
+      thread.cageActivityMissing=restored.missing;
+      thread.cagePriorTurns=restored.turns.length;
+      if(source.id!==profile.id)thread.cageActivityRevision=createHash('sha256').update(JSON.stringify(latest)).digest('hex');
     }
     return {thread};
   }
@@ -287,7 +337,7 @@ export class Conversations {
           if(this.successor(tid))throw Error(stale);
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
             throw Error('发送结果待确认，请重新打开会话。');
-          if(method==='turn/start')await this.idle(profile,tid);
+          if(method==='turn/start'||method==='review/start')await this.idle(profile,tid);
           const result=await this.call(profile,method,params);
           if(method==='thread/delete'){
             const link=this.previous(tid);

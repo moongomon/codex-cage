@@ -69,7 +69,7 @@ export function forwardHttp(req, res, {profile,path}) {
 
 // An already serialized history can double in size inside the RPC envelope.
 export const sharedRpcLimit=256000+2*historyLimit;
-export async function workerRpc(profile, method, params) {
+export async function workerRpc(profile, method, params, signal) {
   const body=JSON.stringify({id:1,method,params});
   const shared=method==='turn/start'&&params?.additionalContext?.sharedConversation;
   const headers={...internalHeaders(profile),'content-type':'application/json'};
@@ -77,7 +77,7 @@ export async function workerRpc(profile, method, params) {
   if(Buffer.byteLength(body)>(shared?sharedRpcLimit:256000))throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});
   const response=await fetch('http://'+profile.host+':'+profile.port+'/api/rpc',{
     method:'POST',headers,
-    body,redirect:'error',signal:AbortSignal.timeout(35000),
+    body,redirect:'error',signal:signal||AbortSignal.timeout(35000),
   });
   if(!response.ok)throw Error('工作站不可用，请检查连接。');
   const reply=await response.json();

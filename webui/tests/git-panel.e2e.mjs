@@ -1,0 +1,53 @@
+import {withPanel} from './panel-fixture.mjs';
+import assert from 'node:assert/strict';
+import {artifact} from './browser-runtime.mjs';
+
+let staged=false;
+const patch='@@ -1 +1 @@\n-old\n+new';
+await withPanel((method,p,thread,send)=>{
+  if(method==='host/project'){
+    if(p.action==='overview')return {root:'/workspace/demo',branch:'feature',files:[staged?'M  README.md':' M README.md'],refs:['refs/heads/main','refs/heads/feature'],identities:['dev'],stashes:[],conflicts:[],history:[{sha:'a'.repeat(40),title:'示例提交',author:'dev',time:1760000000}],trees:[{path:'/workspace/demo',branch:'feature'}],scripts:['test'],remote:{provider:'github',web:'https://github.com/example/demo'}};
+    if(p.action==='stage')staged=true;
+    if(p.action==='diff')return {patch,hunks:[patch],revision:'v1'};
+    if(p.action==='stagedPatch'||p.action==='commitDiff'||p.action==='compare')return {patch};
+    if(p.action==='pulls')return {pulls:[{number:12,state:'OPEN',title:'Update docs'}]};
+    return {};
+  }
+  if(method==='thread/start')return {thread:{id:'ai'}};
+  if(method==='turn/start'){
+    send('item/completed',{threadId:'ai',item:{type:'agentMessage',text:'docs: update README'}});
+    send('turn/completed',{threadId:'ai',turn:{status:'completed',id:'t'}});
+    return {turn:{id:'t'}};
+  }
+  if(method==='review/start')return {reviewThreadId:'one'};
+},async(page,calls)=>{
+  page.on('dialog',d=>d.accept(d.type()==='prompt'?'请核对这一行':undefined));
+  await page.click('#toggleSidePanel');
+  await page.click('[data-side-panel-action=git]');
+  const panel=page.locator('#gitPanel');
+  const click=name=>panel.getByRole('button',{name,exact:true}).click();
+  await panel.locator('.git-path').click();
+  await panel.locator('.plus button').click();
+  assert.match(await page.inputValue('#prompt'),/新行 1/);
+  await click('暂存');
+  await click('AI 生成说明');
+  await page.waitForFunction(()=>document.querySelector('#gitPanel textarea')?.value==='docs: update README');
+  await panel.screenshot({path:artifact('git-changes.png')});
+  await click('提交暂存区');
+  await click('历史');
+  await click('比较至 HEAD');
+  await panel.getByText('+new').waitFor();
+  await panel.getByText(/示例提交/).click();
+  await click('审查提交');
+  await click('审查');
+  await click('审查未提交的修改');
+  await click('工作树');
+  await panel.locator('summary').click();
+  await click('test');
+  assert.match(await page.inputValue('#prompt'),/运行脚本 test/);
+  await click('PR');await click('读取 PR 状态');
+  await panel.getByText(/Update docs/).waitFor();
+  assert(calls.some(c=>c.params.action==='commit'&&c.params.message==='docs: update README'));
+  assert.deepEqual(calls.filter(c=>c.method==='review/start').map(c=>c.params.target.type),['commit','uncommittedChanges']);
+  console.log('Git panel passed');
+});

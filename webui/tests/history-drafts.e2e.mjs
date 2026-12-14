@@ -14,8 +14,16 @@ try{
   const summary=(id,owner='default')=>({id,cageRoot:id,cageOwner:owner,cageShared:true,cwd:'/workspace/demo',
     name:'任务 '+id,updatedAt:1700000000,gitInfo:{branch:'feat/'+id},status:{type:'notLoaded'}});
   const first=summary('first'),older=summary('older'),matched=summary('match','two');
+  let offline=true,partial=false;
+  const retries=[];
+  async function startRetry(){
+    const ready=Promise.withResolvers();
+    retries.push(ready);
+    await page.locator('#sharedHistoryNotice button').click();
+    return await Promise.race([ready.promise,page.waitForTimeout(3000).then(()=>{throw Error('No retry request')})]);
+  }
   await page.routeWebSocket('**/ws',ws=>{
-    ws.onMessage(raw=>{
+    ws.onMessage(async raw=>{
       const {id,method,params}=JSON.parse(raw);
       let result={data:[]};
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
@@ -26,8 +34,20 @@ try{
       }
       if(method==='cage/read'){
         const thread=[first,older,matched].find(t=>t.id===params.threadId);
-        result={thread:{...thread,cageHistoryLimit:180000,cageHistoryBytes:188876,
-          turns:[{status:'completed',id:'turn1',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]}]}]}};
+        assert.equal(params.includeActivity,true);
+        if(params.retryActivity)await new Promise(resolve=>retries.shift().resolve(async()=>{
+          resolve();
+          await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),id);
+        }));
+        result={thread:{...thread,cagePriorTurns:thread===matched?(partial?2:1):0,cageActivityMissing:thread===matched&&offline,cageHistoryLimit:180000,cageHistoryBytes:188876,
+          turns:[...(thread===matched&&partial?[{status:'completed',id:'extra',items:[
+            {type:'commandExecution',id:'early',command:'pwd',aggregatedOutput:'/workspace',status:'completed',sharedHistory:true}
+          ]}]:[]),{status:'completed',id:'turn1',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]},
+            ...(thread===matched&&!offline?[{id:'original',type:'commandExecution',command:'cat README.md',aggregatedOutput:'old content',status:'completed',sharedHistory:true}]:[])
+          ]},...(thread===matched?[{status:'completed',id:'writer',items:[
+            {type:'userMessage',id:'item2',content:[{type:'text',text:'当前问题'}]},
+            {type:'agentMessage',id:'question',text:'选择颜色',questions:[{title:'选择颜色',options:['红色','蓝色']}]}
+          ]}]:[])]}};
       }
       if(method==='host/queue')result={items:[]};
       ws.send(JSON.stringify({id,type:'rpc/result',result}));
@@ -83,8 +103,40 @@ try{
   await page.fill('#threadSearch','needle');
   await row('match').click();
   await page.locator('.history-match').waitFor();
+  const retry=page.locator('#sharedHistoryNotice button');
+  const chosen=page.getByRole('radio',{name:'蓝色'});
+  await chosen.check();
+  const releasePartial=await startRetry();
+  await page.getByText('正在读取…',{exact:true}).waitFor();
+  assert(await retry.isDisabled());
+  assert.match(await page.innerText('#conversation'),/the needle/);
+  await prompt.fill('重试期间的草稿');
+  partial=true;await releasePartial();
+  await page.getByText('仍有历史操作无法读取，请检查原工作站后重试。').waitFor();
+  assert(await chosen.isChecked());
+  assert.equal(await prompt.inputValue(),'重试期间的草稿');
+  assert.equal(await page.locator('[data-item-id="early"]').count(),1);
+  offline=false;
+  const releaseFull=await startRetry();
+  await releaseFull();
+  const command=page.locator('[data-item-id="original"]');
+  await command.click();
+  await page.locator('.command-shell-output pre').filter({hasText:'old content'}).waitFor();
+  assert.deepEqual(await page.locator('.command-shell-command code').allTextContents(),['pwd','cat README.md']);
   assert.match(await page.locator('#sharedHistoryNotice').innerText(),/188,?876.*仅发送最近.*180,?000.*按需检索/);
-  assert.equal(await prompt.inputValue(),'');
+  assert.equal(await prompt.inputValue(),'重试期间的草稿');
+  assert(await chosen.isChecked());
+  assert.equal(await command.count(),1);
+  assert.equal(await page.locator('.user-message').count(),2);
+  assert.equal(await page.locator('.conversation-loading').count(),0);
+  offline=true;partial=false;
+  await page.reload();
+  const releaseRetry=await startRetry();
+  await page.click('#newTask');
+  await prompt.fill('新任务草稿');
+  offline=false;await releaseRetry();
+  assert.equal(await command.count(),0);
+  assert.equal(await prompt.inputValue(),'新任务草稿');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}

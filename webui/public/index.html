@@ -3,9 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<script>if(matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0)document.documentElement.classList.add('mobile-device')</script>
+<script>
+{
+  const compact=matchMedia('(pointer:coarse), (max-width:640px)');
+  function updateLayout(){
+    const mobile=compact.matches||navigator.maxTouchPoints>0;
+    document.documentElement.classList.toggle('mobile-device',mobile);
+    if(!mobile){
+      document.body?.classList.remove('mobile-sidebar-open');
+      document.getElementById('toggleSidebar')?.setAttribute('aria-expanded','false');
+    }
+  }
+  updateLayout();
+  compact.addEventListener('change',updateLayout);
+}
+</script>
 <meta name="theme-color" content="#181818">
 <title>Codex WebUI</title>
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 <script src="/auth-bootstrap.js" type="module"></script>
@@ -27,7 +42,7 @@
   <header class="topbar">
     <div class="window-brand">
       <button class="icon-button mobile-sidebar-toggle" id="toggleSidebar" type="button" title="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded="false" aria-controls="sidebar"><span class="icon-slot" data-icon="panelLeft"></span></button>
-      <button class="sidebar-product" id="productModeButton" type="button" aria-label="Switch mode, current mode: Codex"><strong>Codex</strong><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
+      <button class="sidebar-product" id="productModeButton" type="button" aria-label="Codex · 快捷操作" aria-haspopup="dialog"><strong>Codex</strong><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
       <button class="sidebar-toolbar-button" id="sidebarSearchButton" type="button" title="Search" aria-label="Search chats" aria-expanded="false" aria-controls="sidebarSearchPanel"><span class="icon-slot" data-icon="search"></span></button>
       <div class="sidebar-search-panel" id="sidebarSearchPanel" hidden>
         <label class="sidebar-search-field"><span class="icon-slot" data-icon="search"></span><input id="threadSearch" type="search" placeholder="Search chats" aria-label="Search chats"></label>
@@ -47,9 +62,12 @@
   <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-top">
-      <button class="sidebar-row new-task" id="newTask"><span class="icon-slot" data-icon="plus"></span><span>New chat</span><kbd>⌘K</kbd></button>
+      <button class="sidebar-row new-task" id="newTask"><span class="icon-slot" data-icon="plus"></span><span>New chat</span><kbd>Ctrl / ⌘ K</kbd></button>
+      <button class="sidebar-row" id="taskCenterButton" type="button" aria-haspopup="dialog"><span class="icon-slot" data-icon="panelBottom"></span><span>任务中心</span></button>
     </div>
     <div class="sidebar-scroll">
+      <button class="sidebar-row" id="sessionButton" type="button"><span class="icon-slot" data-icon="messageSquare"></span>对话工具</button>
+      <button class="sidebar-row" id="workspaceOptions" type="button"><span class="icon-slot" data-icon="wrench"></span>偏好设置</button>
       <span id="projectName" hidden>codex-webui</span><span id="projectPath" hidden>~/projects/codex-webui</span>
       <button class="sidebar-row projects-button" id="projectButton" type="button"><span class="icon-slot" data-icon="folderOpen"></span><span>Projects</span></button>
       <div class="thread-list" id="threadList"><div class="list-state">Connecting to Codex…</div></div>
@@ -68,7 +86,7 @@
         <button type="button" class="account-menu-row" id="accountLogout"><span class="icon-slot" data-icon="logOut"></span><span>Log out</span></button>
       </div>
       <div class="sidebar-footer-row">
-        <button class="account-button" id="accountButton" type="button" aria-expanded="false" aria-controls="accountMenu">
+        <button class="account-button" id="accountButton" aria-labelledby="accountName accountButton" type="button" aria-expanded="false" aria-controls="accountMenu">
           <span class="account-avatar account-initials" id="accountAvatar">?</span>
           <span class="account-button-copy"><strong id="accountName">Settings</strong><small id="accountFooterMeta" aria-hidden="true"></small></span>
         </button>
@@ -99,7 +117,9 @@
         <span data-i18n-ui>Back to latest</span>
       </button>
       <button type="button" class="cage-action" id="goalSummary" hidden></button>
+      <button id="jumpQuestion" type="button" class="cage-action" aria-controls="conversation" hidden></button>
       <div id="sharedHistoryNotice" role="status" hidden></div>
+      <button id="previousDraft" class="cage-action" type="button" hidden>恢复上一份草稿</button>
       <div id="pendingTurns" hidden></div>
       <form class="composer" id="composer">
         <div class="composer-autocomplete" id="composerAutocomplete" role="listbox" aria-label="Composer suggestions" hidden></div>
@@ -109,7 +129,7 @@
           <div class="composer-left">
             <input type="file" id="composerFileInput" multiple hidden>
             <button type="button" class="composer-circle-button add-control" data-composer-control="add" title="Attach files" aria-label="Attach files"><span class="icon-slot" data-icon="plus"></span></button>
-            <button type="button" class="composer-text-button composer-project-control" id="composerProjectButton" data-composer-control="project" aria-label="Project"><span class="icon-slot" data-icon="folderOpen"></span><span id="composerProjectLabel">codex-webui</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
+            <button type="button" class="composer-text-button composer-project-control" id="composerProjectButton" aria-labelledby="composerProjectLabel composerProjectButton" data-composer-control="project" aria-label="Project"><span class="icon-slot" data-icon="folderOpen"></span><span id="composerProjectLabel">codex-webui</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
             <div class="permission-picker" id="permissionPicker" data-composer-control="approval">
               <button type="button" class="composer-text-button approval-control" id="modeButton" title="Change permissions" aria-haspopup="menu" aria-expanded="false"><span class="icon-slot" data-icon="shield"></span><span class="control-label">Ask for approval</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
               <div class="permission-menu" id="permissionMenu" role="menu" aria-label="How should Codex actions be approved?" hidden>
@@ -138,7 +158,7 @@
     </div>
   </main>
 
-  <aside class="side-panel" id="sidePanel" hidden>
+  <aside class="side-panel" id="sidePanel" role="dialog" aria-labelledby="sidePanelTitle" hidden>
     <div class="side-panel-toolbar">
       <div class="side-panel-tabs" role="tablist" aria-label="Task side panel">
         <button class="side-panel-tab active" id="newTab" type="button" role="tab" aria-selected="true" data-side-panel-tab="launcher">New tab</button>
@@ -153,6 +173,7 @@
     <span class="sr-only" id="sidePanelTitle">New tab</span>
     <section class="side-panel-launcher" id="sidePanelLauncher" role="tabpanel">
       <div class="side-panel-launcher-list">
+        <button class="side-panel-launcher-action" type="button" data-side-panel-action="git"><span class="icon-slot" data-icon="gitBranch"></span><span>Git</span></button>
         <button class="side-panel-launcher-action" type="button" data-side-panel-action="review"><span class="icon-slot" data-icon="fileDiff"></span><span>Review</span></button>
         <button class="side-panel-launcher-action" type="button" data-side-panel-action="terminal"><span class="icon-slot" data-icon="terminal"></span><span>Terminal</span></button>
         <button class="side-panel-launcher-action" type="button" data-side-panel-action="browser"><span class="icon-slot" data-icon="globe"></span><span>Browser</span></button>
@@ -160,6 +181,8 @@
         <button class="side-panel-launcher-action" type="button" data-side-panel-action="side-task"><span class="icon-slot" data-icon="messageSquare"></span><span>Side task</span></button>
       </div>
     </section>
+    <section class="tool-stack" id="sessionPanel" role="tabpanel" aria-label="对话工具" hidden></section>
+    <section class="tool-stack" id="gitPanel" role="tabpanel" aria-label="Git" hidden></section>
     <section class="review-panel-content" id="reviewPanelContent" role="tabpanel" hidden>
       <div id="changesPanel">
         <div class="change-summary"><span id="changeSummary">No changes yet</span><span class="review-stats" id="reviewStats"></span><button class="icon-button small" title="Toggle word wrap" id="reviewWrap"><span class="icon-slot" data-icon="wrapText"></span></button><button class="icon-button small" title="Collapse all diffs" id="reviewExpand"><span class="icon-slot" data-icon="chevronsUp"></span></button><button class="icon-button small" title="Switch to split diff" id="reviewMode"><span class="icon-slot" data-icon="columns2"></span></button><button class="icon-button small" title="Undo changes" id="reviewPatch"><span class="icon-slot" data-icon="undo"></span></button></div>
@@ -167,6 +190,7 @@
       </div>
     </section>
     <section class="side-panel-browser" id="browserPanel" role="tabpanel" hidden aria-label="Browser">
+      <div class="preview-tabs" id="previewTabs"></div>
       <div class="browser-toolbar">
         <div class="browser-nav" aria-label="Browser navigation">
           <button class="icon-button small" id="browserBack" type="button" title="Go back" aria-label="Go back" disabled><span class="icon-slot" data-icon="chevronLeft"></span></button>
@@ -176,7 +200,7 @@
         <form class="browser-address-form" id="browserAddressForm">
           <span class="icon-slot" data-icon="globe" aria-hidden="true"></span>
           <label class="sr-only" for="browserUrl">Browser URL</label>
-          <input id="browserUrl" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="Enter URL" aria-describedby="browserStatusText">
+          <input id="browserUrl" data-i18n-ui type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="Enter URL" aria-describedby="browserStatusText">
           <button class="browser-go" type="submit" title="Go to URL" aria-label="Go to URL"><span class="icon-slot" data-icon="arrowUp"></span></button>
         </form>
         <a class="icon-button small browser-external" id="browserOpenExternal" title="Open in new tab" aria-label="Open in new tab" target="_blank" rel="noopener noreferrer" hidden><span class="icon-slot" data-icon="monitor"></span></a>
@@ -184,6 +208,7 @@
       <div class="browser-status" id="browserStatus" role="status" aria-live="polite">
         <span class="browser-status-dot" aria-hidden="true"></span><span id="browserStatusText">Ready</span>
       </div>
+      <div class="tool-row" id="previewControls"></div>
       <div class="mark-tools" id="markTools">
         <button type="button" id="containerBrowser" title="用独立 Chromium 打开不允许内嵌的网页">容器浏览器</button>
         <button type="button" id="markStart">标注</button><button type="button" id="markImport">导入截图</button><input id="markFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
@@ -218,7 +243,7 @@
       <div id="filesTree"></div>
     </section>
   </aside>
-  <aside class="summary-panel" id="summaryPanel" hidden>
+  <aside class="summary-panel" id="summaryPanel" role="dialog" aria-label="Summary" hidden>
     <div class="summary-panel-toolbar"><strong>Summary</strong><button class="icon-button small" title="Close summary" id="closeSummaryPanel" type="button"><span class="icon-slot" data-icon="x"></span></button></div>
     <div class="summary-panel-scroll">
       <section class="summary-section">
@@ -228,23 +253,24 @@
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Scheduled</h2>
-        <div class="summary-empty">Scheduled task data requires the native desktop bridge.</div>
+        <button type="button" class="summary-row" id="summarySchedules">定时任务与收件箱</button>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Computer Use</h2>
-        <div class="summary-empty">Computer Use controls require the native desktop bridge.</div>
+        <button type="button" class="summary-row" id="summaryBrowser">打开浏览器与标注</button>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Plan</h2>
-        <div class="summary-empty" id="summaryPlan">Plan data is not exposed by app-server.</div>
+        <div class="summary-empty" id="summaryPlan"></div>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Side tasks</h2>
-        <div class="summary-empty" id="summarySideTasks">Side task data requires the native desktop bridge.</div>
+        <div class="summary-empty" id="summarySideTasks"></div>
+        <button type="button" class="summary-row" id="summaryTasks">查看任务中心</button>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Sources</h2>
-        <div class="summary-empty" id="summarySource">Conversation source data is not exposed by app-server.</div>
+        <div class="summary-empty" id="summarySource"></div>
       </section>
     </div>
   </aside>
@@ -255,6 +281,40 @@
     <div class="bottom-panel-utility" id="bottomPanelUtility" hidden><span class="icon-slot" id="bottomPanelIcon"></span><div><h2 id="bottomPanelUtilityTitle"></h2><p id="bottomPanelDescription"></p></div><button id="bottomPanelAction" type="button" hidden></button></div>
   </section>
 </div>
+<dialog class="cage-menu tool-stack" id="previewDebug" aria-label="页面调试">
+  <strong>尺寸、页面错误和最近资源</strong><pre></pre>
+  <form method="dialog"><button type="button" class="cage-action" data-quote>加入草稿</button><button class="cage-action">关闭</button></form>
+</dialog>
+<dialog class="cage-menu" id="previewCompare" aria-label="截图对比">
+  <strong>左侧基准图 · 右侧当前图</strong>
+  <div class="compare-images"><img alt="基准图"><img alt="当前图"></div>
+  <input aria-label="分隔线" type="range" min="0" max="100" value="50">
+  <form method="dialog"><button type="button" class="cage-action" data-clear>清除基准图</button><button class="cage-action">关闭</button></form>
+</dialog>
+<dialog id="userOptions" aria-label="偏好设置" class="cage-menu tool-stack"></dialog>
+<dialog id="textEditor" aria-label="文件编辑器" class="cage-menu">
+  <div class="tool-row"><strong></strong><button type="button" class="cage-action" data-save>保存</button><button type="button" class="cage-action" data-close>关闭</button></div>
+  <textarea spellcheck="false" aria-label="编辑正文" wrap="off"></textarea>
+  <small role="status"></small>
+</dialog>
+<dialog id="taskCenter" class="cage-menu" aria-labelledby="tasksTitle">
+  <header><strong id="tasksTitle">任务中心</strong>
+    <button type="button" class="cage-action" data-refresh>刷新</button>
+    <button type="button" class="cage-action" data-close>关闭</button>
+  </header>
+  <div class="task-filters">
+    <select aria-label="账号" data-account><option value="">全部账号</option></select>
+    <select aria-label="项目" data-project><option value="">全部项目</option></select>
+    <select aria-label="状态" data-status>
+      <option value="">全部状态</option><option value="waiting">等待处理</option>
+      <option value="running">正在运行</option><option value="ended">已结束</option>
+      <option value="idle">未运行</option>
+    </select>
+  </div>
+  <small role="status"></small>
+  <div data-list></div>
+  <small>显示各账号最近 50 个会话及其他运行中的任务。Token 为会话累计用量。</small>
+</dialog>
 <dialog id="goalDialog" class="cage-menu" aria-labelledby="goalTitle">
   <form>
     <header><strong id="goalTitle">会话目标</strong><button class="cage-action" type="button" data-close>关闭</button></header>
@@ -269,11 +329,11 @@
     </footer>
   </form>
 </dialog>
-<dialog class="folder-dialog" id="folderDialog">
+<dialog class="folder-dialog" id="folderDialog" aria-label="Project">
   <form method="dialog" class="folder-card">
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>
     <button type="button" class="projectless-option" id="projectlessOption"><span class="icon-slot" data-icon="messageSquare"></span><span><strong>None</strong><small>Don't work in a project</small></span><span class="projectless-check icon-slot" data-icon="check"></span></button>
-    <div class="folder-path-row"><button type="button" class="icon-button" id="folderUp" title="Parent folder"><span class="icon-slot" data-icon="arrowUp"></span></button><input id="folderPathInput" spellcheck="false" autocomplete="off"><button type="button" class="folder-go" id="folderGo">Go</button></div>
+    <div class="folder-path-row"><button type="button" class="icon-button" id="folderUp" title="Parent folder"><span class="icon-slot" data-icon="arrowUp"></span></button><input id="folderPathInput" data-i18n-ui aria-label="Project folder" spellcheck="false" autocomplete="off"><button type="button" class="folder-go" id="folderGo">Go</button></div>
     <div class="folder-list" id="folderList"><div class="list-state">Loading folders…</div></div>
     <div class="folder-actions"><span id="folderSelection">No folder selected</span><button value="cancel" class="folder-cancel">Cancel</button><button type="button" class="folder-confirm" id="folderConfirm" disabled>Use this folder</button></div>
   </form>
@@ -319,7 +379,7 @@
         <label class="settings-row settings-select-row"><span><strong>Language</strong><small>Interface language</small></span><select class="settings-select" id="languageSelect"><option value="system">System default</option><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
       </section>
       <section class="settings-page" data-settings-content="profile" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Profile</h1></header><div class="settings-account-identity"><span class="account-avatar account-initials" id="settingsAccountAvatar">?</span><span><strong id="settingsAccountName">Settings</strong><small id="settingsAccountMeta"></small></span></div></section>
-      <section class="settings-page" data-settings-content="keyboard-shortcuts" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Keyboard shortcuts</h1></header><div class="shortcut-row"><span>New chat</span><kbd>⌘ K</kbd></div><div class="shortcut-row"><span>Toggle bottom panel</span><kbd>⌘ J</kbd></div></section>
+      <section class="settings-page" data-settings-content="keyboard-shortcuts" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Keyboard shortcuts</h1></header><div class="shortcut-row"><span>New chat</span><kbd>Ctrl / ⌘ K</kbd></div><div class="shortcut-row"><span>Toggle bottom panel</span><kbd>Ctrl / ⌘ J</kbd></div><div class="tool-stack" id="shortcutOptions"></div></section>
       <section class="settings-page" data-settings-content="placeholder" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1 id="settingsPlaceholderTitle"></h1></header><small id="settingsPlaceholderDescription" hidden></small><div id="settingsPlaceholderRows"></div></section>
     </main>
   </div>
@@ -361,6 +421,6 @@
     </div>
   </div>
 </dialog>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-atomic="true"></div>
 </body>
 </html>

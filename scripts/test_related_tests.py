@@ -14,6 +14,14 @@ class Selection(unittest.TestCase):
     def test_docs_do_not_launch_anything(self):
         self.assertEqual(self.commands("docs/accounts.md", "README.md"), [])
 
+    def test_task_center_layers(self):
+        for path in ("webui/task-center.js", "webui/public/task-center.js"):
+            related = self.commands(path)
+            self.assertIn("task-center.test.js", related[0])
+            self.assertNotIn("goals.test.js", related[0])
+            browser = self.commands(path, level="browser")
+            self.assertEqual(browser[1:], ["bun tests/task-center.e2e.mjs"])
+
     def test_working_layers(self):
         fast = self.commands("webui/public/turn-clock.js", level="fast")
         self.assertEqual(len(fast), 1)

@@ -95,7 +95,7 @@ if(Object.values(workingThreads).some(value=>!value))throw new Error(`Background
 
 const sidebar=await page.evaluate(()=>{
   const node=document.querySelector('#sidebar'),rect=node.getBoundingClientRect();
-  return{visible:rect.width>0,x:rect.x,position:getComputedStyle(node).position,inert:node.inert,toggle:document.querySelector('#toggleSidebar').getClientRects().length>0,backdrop:document.querySelector('#sidebarBackdrop').getClientRects().length>0};
+  return{visible:rect.width>0,x:rect.x,right:rect.right,mainX:document.querySelector('.conversation-shell').getBoundingClientRect().left,position:getComputedStyle(node).position,inert:node.inert,toggle:document.querySelector('#toggleSidebar').getClientRects().length>0,backdrop:document.querySelector('#sidebarBackdrop').getClientRects().length>0};
 });
 
 console.log(JSON.stringify({reasoning,groupPersistence,reloadPersistenceBefore,reloadPersistenceAfter,threadRestore,sidebar,errors},null,2));
@@ -108,5 +108,5 @@ if(!groupPersistence.firstOpen||groupPersistence.storageValue!=='open'||!groupPe
 if(!reloadPersistenceBefore.groupOpen||reloadPersistenceBefore.itemExpanded!=='true'||reloadPersistenceBefore.groupStored!=='open'||reloadPersistenceBefore.itemStored!=='open'||!reloadPersistenceBefore.sidebarVisible)throw new Error(`Activity expansion must persist before reload: ${JSON.stringify(reloadPersistenceBefore)}`);
 if(!reloadPersistenceAfter.groupOpen||reloadPersistenceAfter.itemExpanded!=='true'||!reloadPersistenceAfter.outputVisible||!reloadPersistenceAfter.sidebarVisible)throw new Error(`Activity expansion and the persistent in-flow sidebar must survive a real reload: ${JSON.stringify(reloadPersistenceAfter)}`);
 if(threadRestore.activeId!=='remembered-thread'||threadRestore.storedId!=='remembered-thread'||threadRestore.heading!=='Remembered task'||threadRestore.selected!=='remembered-thread')throw new Error(`The selected thread must restore on bootstrap: ${JSON.stringify(threadRestore)}`);
-if(!sidebar.visible||Math.abs(sidebar.x)>1||sidebar.position!=='static'||sidebar.inert||sidebar.toggle||sidebar.backdrop)throw new Error(`The sidebar must remain an always-visible in-flow column: ${JSON.stringify(sidebar)}`);
+if(!sidebar.visible||Math.abs(sidebar.x)>1||!['static','relative'].includes(sidebar.position)||Math.abs(sidebar.right-sidebar.mainX)>1||sidebar.inert||sidebar.toggle||sidebar.backdrop)throw new Error(`The sidebar must remain an always-visible in-flow column: ${JSON.stringify(sidebar)}`);
 if(errors.length)throw new Error(`Browser errors: ${errors.join('; ')}`);

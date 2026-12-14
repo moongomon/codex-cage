@@ -1,9 +1,10 @@
+const base=process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899';
 import { chromium } from 'playwright';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { artifact, launchOptions } from './browser-runtime.mjs';
 
-const config = await fetch('http://127.0.0.1:8899/api/config').then(response => response.json());
+const config = await fetch(base+'/api/config').then(response => response.json());
 const proof = join(dirname(config.defaultCwd), `.codex-webui-approval-e2e-${process.pid}.txt`);
 rmSync(proof, { force: true });
 const browser = await chromium.launch(launchOptions());
@@ -14,7 +15,7 @@ page.on('console', message => {
   if (message.type() === 'error' && !message.text().includes('404')) errors.push(message.text());
 });
 try {
-  await page.goto('http://127.0.0.1:8899', { waitUntil: 'networkidle' });
+  await page.goto(base, { waitUntil: 'networkidle' });
   await page.locator('#newTask').click();
   const prompt = `Run exactly this terminal command now, without changing it and without using another method:\nprintf 'APPROVAL_E2E_OK\\n' > ${proof}\nDo not only describe the command. Execute it and then briefly confirm completion.`;
   await page.locator('#prompt').fill(prompt);

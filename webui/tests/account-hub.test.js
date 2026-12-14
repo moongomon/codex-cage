@@ -85,14 +85,15 @@ test('account selection persists across new tabs without an old tab reload reset
     target:'browser',format:'iife',external:['/app.bundle.js']});
   const script=(await built.outputs[0].text()).replace(/import\(["']\/app.bundle.js["']\)/,'Promise.resolve()');
   async function load(query,nav,last,tab){
-    const {window:w}=new JSDOM('<html></html>',{url:'http://localhost/'+query,runScripts:'outside-only'});
+    const {window:w}=new JSDOM('<section id="passwordGate" hidden></section><div id="app"></div>',{url:'http://localhost/'+query,runScripts:'outside-only'});
     try{
       w.performance.getEntriesByType=()=>[{type:nav}];
       if(last)w.localStorage.setItem('cage:last',last);
       if(tab)w.sessionStorage.setItem('cage:tab',tab);
       w.fetch=async url=>Response.json(url==='/api/profiles'?[{id:'a'},{id:'b'}]:{authenticated:true,multiAccount:true});
       w.eval(script);
-      await Bun.sleep(10);
+      for(let i=0;i<100&&w.document.querySelector('#app').inert;i++)await Bun.sleep(5);
+      expect(w.document.querySelector('#app').inert).toBe(false);
       return [w.__cageAccounts.current.id,w.localStorage.getItem('cage:last')];
     }finally{w.close();}
   }

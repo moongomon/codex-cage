@@ -280,3 +280,72 @@ test('searching pre-switch messages opens the current writer and skips archived 
     expect((await service.list(a,{searchTerm:'first'})).data).toEqual([]);
   }finally{service.db.close()}
 });
+
+test('browser restores activity from both predecessors without changing text delivery or storage',async()=>{
+  const {service,threads,calls}=fixture();
+  const items=threads.get('a:one').turns[0].items;
+  Object.assign(items[1],{command:'bun test',aggregatedOutput:'tests passed',exitCode:0});
+  items.splice(2,0,{type:'fileChange',changes:[{path:'main.js',diff:'+action',metadata:'private'}]},
+    {type:'mcpToolCall',tool:'lookup',arguments:'private'},{type:'webSearch',query:'docs'});
+  const view=async(profile,threadId,owner)=>(await service.read(profile,{threadId,owner,includeActivity:true})).thread;
+  const first=await view(b,'one','a');
+  expect(first.turns[0].items.map(x=>x.type)).toEqual(['userMessage','commandExecution','fileChange','mcpToolCall','webSearch','agentMessage']);
+  expect(JSON.stringify(first)).not.toContain('private');
+  expect(first.cageDigest).toBe((await read(service)).cageDigest);
+  await send(service,b,first);
+  const second=await view(a,'one','a');
+  expect(second.turns[0].items[1].aggregatedOutput).toBe('tests passed');
+  await send(service,a,second);
+  const third=await view(a,'one','a');
+  expect(third.turns).toHaveLength(3);
+  expect(third.cagePriorTurns).toBe(2);
+  expect(third.turns[0].items[1].command).toBe('bun test');
+  expect(third.turns[1].items[1].type).toBe('commandExecution');
+  expect(third.turns[2].items[1].sharedHistory).toBeUndefined();
+  expect(JSON.stringify(service.previous(third.id))).not.toContain('tests passed');
+  expect(JSON.stringify(calls.filter(x=>x.method==='turn/start'))).not.toContain('tests passed');
+  expect(JSON.stringify(service.historyQuery(a,third.id,'history_read',{}))).not.toContain('tests passed');
+  threads.delete('a:one');
+  const fallback=await view(a,'one','a');
+  expect(fallback.cageActivityMissing).toBe(true);
+  expect(fallback.cagePriorTurns).toBe(2);
+  expect(fallback.turns[0].items.map(x=>x.type)).toEqual(['userMessage','agentMessage']);
+  expect(fallback.turns[1].items[1].type).toBe('commandExecution');
+});
+
+test('shared activity projection limits details and never renders arbitrary tool payloads',async()=>{
+  const {service,threads}=fixture();
+  const items=threads.get('a:one').turns[0].items;
+  Object.assign(items[1],{command:'run check',aggregatedOutput:'x'.repeat(38000)+'private',exitCode:1,status:'failed'});
+  items.push({type:'functionCallOutput',name:'check',output:'private'},
+    {type:'imageView',path:'private'},{type:'imageGeneration',savedPath:'private'},
+    {type:'subAgentActivity',kind:'interacted',agentThreadId:'private'},
+    {type:'agentMessage',text:'选项',questions:[{title:'选择',options:['A','B'],metadata:'private'}]});
+  const response=await service.dispatch(b,{id:3,method:'cage/read',params:{owner:'a',threadId:'one',includeActivity:true}});
+  const view=response.result.thread;
+  expect(view.turns[0].items[1].aggregatedOutput).toEndWith('（已截取）');
+  expect(view.turns[0].items[1].exitCode).toBe(1);
+  expect(view.turns[0].items.at(-1).questions).toEqual([{title:'选择',options:['A','B']}]);
+  expect(JSON.stringify(view)).not.toContain('private');
+  expect(view.turns[0].items.filter(x=>x.type==='dynamicToolCall').map(x=>x.tool)).toEqual(['check','查看图片','生成图片']);
+  expect((await service.dispatch(c,{id:4,method:'cage/read',params:{owner:'a',threadId:'one',includeActivity:true}})).type).toBe('rpc/error');
+});
+
+test('skip changed or no longer shared originals and restore on retry',async()=>{
+  const {service,threads}=fixture();
+  const source=threads.get('a:one');
+  source.turns[0].items[1].command='confirmed command';
+  await send(service,b,await read(service));
+  const view=async()=> (await service.read(b,{threadId:'one',owner:'a',includeActivity:true})).thread;
+  source.turns[0].items[0].content[0].text='changed';
+  const changed=await view();
+  expect(changed.cageActivityMissing).toBe(true);
+  expect(changed.turns[0].items[0].content[0].text).toBe('first');
+  expect(JSON.stringify(changed)).not.toContain('confirmed command');
+  source.turns[0].items[0].content[0].text='first';
+  service.profiles=new Map(profiles);
+  service.profiles.set('a',{id:'a',shared:false});
+  expect((await view()).cageActivityMissing).toBe(true);
+  service.profiles.set('a',a);
+  expect((await view()).turns[0].items[1].command).toBe('confirmed command');
+});

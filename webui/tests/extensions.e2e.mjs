@@ -1,0 +1,48 @@
+import {withPanel} from './panel-fixture.mjs';
+import assert from 'node:assert/strict';
+
+let supported=true;
+const skill={name:'example',enabled:true,path:'/tmp/example/SKILL.md',scope:'user',description:'示例技能'};
+await withPanel((method,params)=>{
+  if(method==='model/list')return {data:[{id:'model',model:'model',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'medium'},...(supported?[{reasoningEffort:'persistent'}]:[])]}]};
+  if(method==='turn/start')return {turn:{id:'turn'}};
+  if(method==='skills/list')return {data:[{skills:[skill]}]};
+  if(method==='host/skill')return {content:'技能正文',editable:true,version:'v1'};
+  if(method==='host/mcp')return [];
+  if(method==='mcpServerStatus/list')return {data:[{name:'demo',authStatus:'notLoggedIn',tools:{sample:{description:'工具说明',inputSchema:{type:'object'}}}}]};
+  if(method==='mcpServer/oauth/login')return {authorizationUrl:'https://example.org/oauth'};
+  if(method==='plugin/installed'||method==='plugin/list')return {marketplaces:[{name:'example',plugins:[{name:'sample',installed:method==='plugin/installed',id:'sample@example'}]}]};
+  if(method==='plugin/read')return {plugin:{description:'插件说明',mcpServers:['demo']}};
+},async(page,calls)=>{
+  page.on('dialog',d=>d.accept());
+  const click=name=>page.getByRole('button',{name,exact:true}).click();
+  await page.click('#modelButton');
+  await page.click('[data-value=persistent]');
+  assert.equal(await page.inputValue('#effortSelect'),'persistent');
+  await page.fill('#prompt','use $exa');
+  await page.click('#composerAutocomplete .autocomplete-item');
+  assert.equal((await page.inputValue('#prompt')).trim(),'use $example');
+  await page.press('#prompt','Enter');
+  await page.waitForFunction(()=>document.querySelector('#prompt').value==='');
+  assert(calls.some(c=>c.method==='turn/start'&&c.params.effort==='persistent'));
+  supported=false;
+  await page.reload();
+  await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
+  assert.equal(await page.inputValue('#effortSelect'),'medium');
+  await page.click('#accountButton');
+  const settings=key=>page.click('[data-settings-page="'+key+'"]');
+  await settings('skills-settings');await click('查看文档');
+  assert.equal(await page.inputValue('.extension-list textarea'),'技能正文');
+  await click('保存技能');await click('停用');
+  await settings('connections');await click('OAuth 授权');
+  await page.locator('a[href="https://example.org/oauth"]').waitFor();
+  await page.locator('.extension-list summary').first().click();
+  await page.getByText('sample',{exact:true}).click();await page.getByText('工具说明').waitFor();
+  await click('添加 MCP 服务');await page.fill('[aria-label="服务名称"]','service');await page.fill('[aria-label="MCP 地址"]','https://example.org/mcp');await click('保存配置');
+  await settings('plugins-settings');await click('详情');await page.getByText('插件说明').waitFor();
+  await click('卸载');await click('浏览市场');await click('安装');
+  await page.waitForTimeout(150);
+  for(const method of ['host/skill','skills/config/write','mcpServer/oauth/login','plugin/install','plugin/uninstall'])assert(calls.some(c=>c.method===method),method);
+  assert(calls.some(c=>c.method==='host/mcp'&&c.params.action==='add'));
+  console.log('Extensions and model capability checks passed');
+});

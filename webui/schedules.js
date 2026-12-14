@@ -1,52 +1,106 @@
-import {readFileSync, existsSync, realpathSync} from 'node:fs';
+import {readFileSync,existsSync,realpathSync} from 'node:fs';
 import {saveState} from './account-state.js';
 import {projectDirectory,resolveBrowsePath} from './folder-service.js';
+import {projectAction} from './project-service.js';
 
+const stamp=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+const active=run=>['启动中','已启动'].includes(run?.status);
 export class Schedules {
   constructor(file,roots,request){
     this.file=file;this.roots=roots;this.request=request;
     this.jobs=file&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
+    let changed=false;
+    for(const job of this.jobs){
+      for(const run of job.runs){
+        if(active(run)){
+          run.status='工作站已重启，结果待核对';
+          run.unread=true;job.enabled=false;changed=true;
+        }
+      }
+    }
+    if(changed)this.save();
   }
-  save(){ saveState(this.file,this.jobs); }
-  directory(path){
-    return resolveBrowsePath(realpathSync(projectDirectory(path,this.roots[0])),this.roots);
-  }
-  change({action,id,cwd,text,time}){
+  save(){saveState(this.file,this.jobs)}
+  directory(path){return resolveBrowsePath(realpathSync(projectDirectory(path,this.roots[0])),this.roots)}
+  snapshot(){return {jobs:this.jobs,zone:Intl.DateTimeFormat().resolvedOptions().timeZone}}
+  change(params){
+    const {action,id,cwd,text,time,frequency='daily',date,weekday,model,effort,worktree}=params;
     if(action==='add'){
       if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!text?.trim()||text.length>8000||this.jobs.length>=30)
         throw Error('请检查任务内容、时间和数量。');
-      this.jobs.push({id:crypto.randomUUID(),cwd:this.directory(cwd),time,text,enabled:true,runs:[]});
+      if(!['once','daily','weekly'].includes(frequency))throw Error('请选择执行频率。');
+      if(frequency==='once'&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||stamp(new Date(date+'T12:00'))!==date))throw Error('请检查日期。');
+      if(frequency==='weekly'&&(!Number.isInteger(weekday)||weekday<0||weekday>6))throw Error('请选择星期。');
+      if(model&&!/^[\w./:-]{1,160}$/.test(model)||effort&&!/^[a-z0-9_-]{1,40}$/.test(effort))throw Error('模型或思考强度无效。');
+      this.jobs.push({id:crypto.randomUUID(),cwd:this.directory(cwd),time,text,frequency,date,weekday,
+        model,effort,worktree:Boolean(worktree),enabled:true,runs:[]});
     }else if(action!=='list'){
       const job=this.jobs.find(j=>j.id===id);
       if(!job)throw Error('找不到任务');
-      if(action==='remove')this.jobs.splice(this.jobs.indexOf(job),1);
-      else if(action==='toggle'){job.enabled=!job.enabled;delete job.needsOwner;}
-      else throw Error('未知操作');
+      if(action==='run'){
+        if(job.needsOwner)throw Error('请先确认执行账号。');
+        return this.start(job,new Date(),true).then(()=>this.snapshot());
+      }
+      if(action==='remove'){
+        if(job.runs.some(active))throw Error('任务运行中，暂时不能删除。');
+        this.jobs.splice(this.jobs.indexOf(job),1);
+      }else if(action==='toggle'){
+        if(job.frequency==='once'&&job.runs.some(r=>!r.manual))throw Error('该一次性任务已执行，可手动再次运行。');
+        job.enabled=!job.enabled;delete job.needsOwner;
+      }else if(action==='read'){
+        for(const run of job.runs)if(!params.runId||run.id===params.runId)run.unread=false;
+      }else throw Error('未知操作');
     }
     if(action!=='list')this.save();
-    return {jobs:this.jobs,zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+    return this.snapshot();
   }
   async tick(now=new Date()){
     const day=now.toDateString(),time=now.toTimeString().slice(0,5);
     for(const job of this.jobs){
-      if(!job.enabled||time!==job.time||job.runs[0]?.day===day)continue;
-      const run={day,status:'启动中'};
-      job.runs.unshift(run);job.runs.length=Math.min(job.runs.length,10);
-      this.save();
-      try{
-        const cwd=this.directory(job.cwd);
-        const {thread}=await this.request('thread/start',{cwd,sandbox:'read-only',approvalPolicy:'never'});
-        run.threadId=thread.id;run.status='已启动';
-        await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}]});
-      }catch(e){
-        if(e.code==='login_required')job.enabled=false;
-        run.status='启动失败 · '+e.message;
+      if(!job.enabled||job.needsOwner||job.runs.some(active))continue;
+      if(job.frequency==='once'){
+        if(job.date+'T'+job.time>stamp(now)+'T'+time||job.runs.some(r=>!r.manual))continue;
+      }else{
+        if(job.time!==time||job.runs.some(r=>!r.manual&&r.day===day))continue;
+        if(job.frequency==='weekly'&&job.weekday!==now.getDay())continue;
       }
-      this.save();
+      await this.start(job,now,false);
     }
   }
+  async start(job,now,manual){
+    if(job.runs.some(active))throw Error('此任务正在运行。');
+    const run={id:crypto.randomUUID(),day:now.toDateString(),startedAt:now.getTime(),manual,status:'启动中'};
+    job.runs.unshift(run);job.runs.length=Math.min(job.runs.length,30);
+    if(job.frequency==='once'&&!manual)job.enabled=false;
+    this.save();
+    try{
+      let cwd=this.directory(job.cwd);
+      if(job.worktree){
+        if(!job.target){
+          const branch='cage/job-'+job.id;
+          job.target=(await projectAction({cwd,action:'worktree',branch},this.roots)).target;
+          this.save();
+        }
+        cwd=this.directory(job.target);
+        const info=await projectAction({cwd,action:'status'},this.roots);
+        if(info.branch!=='cage/job-'+job.id)throw Error('任务工作树分支已变化。');
+      }
+      run.cwd=cwd;
+      const model=job.model?{model:job.model}:{};
+      const {thread}=await this.request('thread/start',{cwd,...model,sandbox:'read-only',approvalPolicy:'never'});
+      run.threadId=thread.id;run.status='已启动';this.save();
+      const response=await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}],...model,...(job.effort?{effort:job.effort}:{})});
+      run.turnId=response?.turn?.id;
+    }catch(e){
+      if(e.code==='login_required'||job.worktree)job.enabled=false;
+      run.status='启动失败 · '+e.message;run.unread=true;run.endedAt=Date.now();
+    }
+    this.save();
+  }
   completed({threadId,turn}){
-    const run=this.jobs.flatMap(j=>j.runs).find(r=>r.threadId===threadId&&r.status==='已启动');
-    if(run){run.status=turn.status;this.save();}
+    const run=this.jobs.flatMap(j=>j.runs).find(r=>r.threadId===threadId&&r.status==='已启动'&&(!r.turnId||turn.id===r.turnId));
+    if(!run)return;
+    run.status=turn.status;run.error=turn.error?.message;run.unread=true;run.endedAt=Date.now();
+    this.save();
   }
 }

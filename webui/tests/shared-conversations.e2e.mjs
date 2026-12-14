@@ -22,6 +22,15 @@ try {
   await page.click('#sendButton');
   await page.waitForFunction(()=>document.querySelector('#conversation .message-text')?.textContent.includes('history verified'));
   await page.waitForFunction(()=>!document.querySelector('#sendButton').dataset.turnId);
+  async function verifyCommand(){
+    if(!process.env.CAGE_TEST_COMMAND)return;
+    const row=page.locator('#conversation .command-shell-command code').filter({hasText:process.env.CAGE_TEST_COMMAND});
+    await row.waitFor({state:'attached'});
+    assert.equal(await row.count(),1);
+    const shell=row.locator('xpath=ancestor::div[contains(@class,"command-shell-body")]');
+    assert((await shell.locator('pre').textContent()).includes(process.env.CAGE_TEST_COMMAND));
+  }
+  await verifyCommand();
   const before=await page.evaluate(()=>window.__codexWebuiDebug.state.active.id);
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换'}).click();
@@ -29,6 +38,7 @@ try {
   await page.waitForFunction(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   assert((await page.innerText('#conversation')).includes(sample));
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),before);
+  await verifyCommand();
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'附加 check.txt'}).click();
   await page.waitForFunction(()=>document.querySelector('#composerContextTray .attachment-card'));
@@ -41,6 +51,7 @@ try {
   await page.reload();
   await page.waitForFunction(()=>document.querySelectorAll('#conversation .message-text').length>=2);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
+  await verifyCommand();
   const text=await page.innerText('#conversation');
   assert(text.includes(sample)&&text.includes('second question'));
   await page.click('#switchAccount');
@@ -51,6 +62,7 @@ try {
   await page.click('#sendButton');
   await page.waitForFunction(()=>document.querySelectorAll('#conversation .message-text').length>=3);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
+  await verifyCommand();
   assert.deepEqual(errors,[]);
   console.log('PASS: shared view, stable conversation, target send, persisted history');
 } finally { await browser.close(); }

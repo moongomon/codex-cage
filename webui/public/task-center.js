@@ -1,0 +1,178 @@
+import {accounts,accountPath} from './account-routing.js';
+
+const labels={approval:'等待审批',question:'等待回答',running:'正在工作',completed:'已完成',failed:'失败',interrupted:'已中断',idle:'未运行'};
+const groups={approval:'waiting',question:'waiting',running:'running',completed:'ended',failed:'ended',interrupted:'ended',idle:'idle'};
+const priority=['waiting','running','ended','idle'];
+const key=row=>row.profile.id+':'+row.id;
+
+export function taskTree(rows,{account,project,status}={}){
+  const selected=rows.filter(r=>(!account||r.profile.id===account)&&(!project||r.cwd===project)&&(!status||groups[r.status]===status));
+  const nodes=new Map(selected.map(r=>[key(r),{row:r,children:[],rank:priority.indexOf(groups[r.status])}]));
+  const roots=[];
+  for(const node of nodes.values()){
+    const {row}=node;
+    const parent=row.parent&&nodes.get(row.profile.id+':'+row.parent);
+    if(!parent){roots.push(node);continue}
+    const seen=new Set([node]);
+    let cursor=parent;
+    while(cursor&&!seen.has(cursor)){
+      seen.add(cursor);
+      cursor=cursor.parent;
+    }
+    if(cursor){roots.push(node);continue}
+    node.parent=parent;
+    parent.children.push(node);
+  }
+  // A child waiting for input brings the entire branch to the top.
+  for(const node of nodes.values()){
+    for(let ancestor=node.parent;ancestor;ancestor=ancestor.parent)ancestor.rank=Math.min(ancestor.rank,node.rank);
+  }
+  const sort=(a,b)=>a.rank-b.rank||b.row.updated-a.row.updated;
+  const flat=[];
+  function visit(node,depth){
+    flat.push({row:node.row,depth,children:node.children.length});
+    for(const child of node.children.sort(sort))visit(child,depth+1);
+  }
+  for(const root of roots.sort(sort))visit(root,0);
+  return flat;
+}
+
+export function taskTime(ms){
+  const s=Math.max(0,Math.floor(ms/1000));
+  return [s>=3600?Math.floor(s/3600)+'时':'',s>=60?Math.floor(s/60)%60+'分':'',s%60+'秒'].join('');
+}
+
+export function installTaskCenter(openThread){
+  const dialog=document.querySelector('#taskCenter');
+  const get=selector=>dialog.querySelector(selector);
+  const account=get('[data-account]'),project=get('[data-project]'),status=get('[data-status]');
+  const list=get('[data-list]'),note=get('[role=status]');
+  const current=accounts?.current||{id:'',name:'本机'};
+  const profiles=accounts?.profiles||[current];
+  for(const p of profiles)account.add(new Option(p.name,p.id));
+  account.hidden=profiles.length===1;
+  let rows=[],errors=[],version=0,timer,controller;
+  const collapsed=new Set();
+  function updateTimes(){
+    for(const el of list.querySelectorAll('[data-start]'))el.textContent=taskTime(Date.now()-Number(el.dataset.start)*1000);
+  }
+  function render(){
+    const tree=taskTree(rows,{account:account.value,project:project.value,status:status.value});
+    const issues=errors.filter(e=>!account.value||e.id===account.value).map(e=>e.text);
+    note.textContent=[tree.length+' 个任务',...issues].join(' · ');
+    const focused=document.activeElement?.dataset.task;
+    const toggleFocus=document.activeElement?.dataset.expand;
+    const fragment=document.createDocumentFragment();
+    let hiddenBelow=Infinity;
+    for(const {row:r,depth,children} of tree){
+      if(depth>hiddenBelow)continue;
+      hiddenBelow=Infinity;
+      const line=document.createElement('div');
+      line.className='task-line';
+      line.style.marginInlineStart=Math.min(depth,5)*14+'px';
+      if(children){
+        const toggle=document.createElement('button');
+        const id=key(r),folded=collapsed.has(id);
+        if(folded)hiddenBelow=depth;
+        toggle.type='button';
+        toggle.dataset.expand=id;
+        toggle.textContent=folded?'▸':'▾';
+        toggle.setAttribute('aria-expanded',String(!folded));
+        toggle.setAttribute('aria-label',(folded?'展开':'收起')+r.title+' 的子任务');
+        toggle.onclick=()=>{
+          if(folded)collapsed.delete(id);else collapsed.add(id);
+          render();
+        };
+        line.append(toggle);
+      }
+      const button=document.createElement('button');
+      button.type='button';
+      button.dataset.task=key(r);
+      button.dataset.state=groups[r.status];
+      button.title=r.title;
+      const title=document.createElement('strong'),badge=document.createElement('span'),info=document.createElement('small');
+      title.textContent=(r.parent?'↳ '+(r.role||'子 Agent')+' · ':'')+r.title;
+      badge.textContent=labels[r.status];
+      info.textContent=[r.profile.name,r.cwd,r.model,r.steps?('计划 '+r.done+'/'+r.steps):'',Number.isFinite(r.tokens)?r.tokens.toLocaleString()+' Token':'',Number.isFinite(r.duration)?taskTime(r.duration):''].filter(Boolean).join(' · ');
+      if(r.start){
+        const time=document.createElement('time');
+        time.dataset.start=r.start;
+        info.append(' · ',time);
+      }
+      button.append(title,badge,info);
+      button.onclick=()=>{
+        if(r.profile.id!==current.id){
+          window.open('/?'+new URLSearchParams({account:r.profile.id,thread:r.id}),'_blank','noopener');
+          return;
+        }
+        dialog.close();
+        void openThread(r.id,{id:r.id,cwd:r.cwd,cageOwner:current.id});
+      };
+      line.append(button);
+      fragment.append(line);
+    }
+    if(!tree.length)fragment.append(issues.length?'没有可显示的任务，请刷新重试。':'没有符合条件的任务');
+    list.replaceChildren(fragment);
+    updateTimes();
+    if(focused||toggleFocus){
+      const target=Array.from(list.querySelectorAll('button')).find(b=>focused?b.dataset.task===focused:b.dataset.expand===toggleFocus);
+      target?.focus({preventScroll:true});
+    }
+  }
+  function projects(){
+    const previous=project.value;
+    const paths=rows.filter(r=>!account.value||account.value===r.profile.id).map(r=>r.cwd).filter(Boolean);
+    project.replaceChildren(new Option('全部项目',''));
+    for(const path of [...new Set(paths)].sort())project.add(new Option(path,path));
+    if(paths.includes(previous))project.value=previous;
+  }
+  async function refresh(){
+    clearTimeout(timer);
+    controller?.abort();
+    controller=new AbortController();
+    const ticket=++version;
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
+    list.setAttribute('aria-busy','true');
+    const pages=new Map();
+    const publish=()=>{
+      const results=[...pages.values()];
+      rows=results.flatMap(p=>p.rows);
+      errors=results.filter(p=>p.error).map(p=>({id:p.profile.id,text:p.profile.name+' '+p.error}));
+      if(pages.size===profiles.length)projects();
+      render();
+      if(pages.size<profiles.length)note.textContent+=' · 其他账号加载中…';
+    };
+    await Promise.all(profiles.map(async profile=>{
+      try{
+        const response=await fetch(accountPath('/api/tasks',profile.id),{cache:'no-store',signal});
+        if(!response.ok)throw Error();
+        const data=await response.json();
+        pages.set(profile.id,{rows:data.rows.map(r=>({...r,profile})),error:data.partial?'部分任务不可用':'',profile});
+      }catch{pages.set(profile.id,{rows:[],error:'连接失败',profile})}
+      if(ticket===version&&(!rows.length||pages.size===profiles.length))publish();
+    }));
+    if(ticket!==version)return;
+    list.removeAttribute('aria-busy');
+    timer=setTimeout(refresh,10000);
+  }
+  account.onchange=()=>{collapsed.clear();projects();render()};
+  project.onchange=status.onchange=()=>{collapsed.clear();render()};
+  dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation()});
+  get('[data-close]').onclick=()=>dialog.close();
+  get('[data-refresh]').onclick=refresh;
+  let clock;
+  document.querySelector('#taskCenterButton').onclick=()=>{
+    rows=[];errors=[];collapsed.clear();
+    list.replaceChildren();
+    note.textContent='正在读取任务…';
+    dialog.showModal();
+    clock=setInterval(updateTimes,1000);
+    void refresh();
+  };
+  document.addEventListener('visibilitychange',()=>{
+    if(!dialog.open)return;
+    if(document.hidden){version++;controller?.abort();clearTimeout(timer)}
+    else void refresh();
+  });
+  dialog.onclose=()=>{version++;controller?.abort();clearTimeout(timer);clearInterval(clock)};
+}

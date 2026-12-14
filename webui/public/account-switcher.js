@@ -64,7 +64,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       const scroll=document.getElementById('conversation');
       if (state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
       sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
-        id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,
+        id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,windowStart:state.turnWindow?.start,
         bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=2,
         draft:prompt.value,images:[...markedImages],attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,

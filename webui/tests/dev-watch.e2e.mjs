@@ -55,11 +55,11 @@ try{
   await page.waitForFunction(()=>Boolean(globalThis.__codexWebuiDebug));
   const health=await fetch(`http://127.0.0.1:${port}/api/health`).then(response=>response.json());
   const bundle=await fetch(`http://127.0.0.1:${port}/app.bundle.js`);
-  const rendered=await page.evaluate(()=>({title:document.title,newTask:document.querySelector('#newTask')?.textContent?.trim(),appLoaded:Boolean(globalThis.__codexWebuiDebug),overlay:Boolean(document.querySelector('[data-nextjs-dialog-overlay],vite-error-overlay,webpack-dev-server-client-overlay'))}));
+  const rendered=await page.evaluate(()=>({title:document.title,newTask:document.querySelector('#newTask span:not(.icon-slot)')?.textContent?.trim(),appLoaded:Boolean(globalThis.__codexWebuiDebug),overlay:Boolean(document.querySelector('[data-nextjs-dialog-overlay],vite-error-overlay,webpack-dev-server-client-overlay'))}));
   await page.screenshot({path:'/tmp/codex-webui-dev-watch.png',fullPage:false});
   const result={bundleRebuilt:statSync(bundlePath).mtimeMs>before,health,bundleStatus:bundle.status,bundleBytes:Number(bundle.headers.get('content-length')||0),rendered,errors};
   console.log(JSON.stringify(result,null,2));
-  if(!result.bundleRebuilt||health.ok!==true||bundle.status!==200||result.bundleBytes<100_000||rendered.title!=='Codex WebUI'||!rendered.newTask?.includes('New task')||!rendered.appLoaded||rendered.overlay||errors.length)process.exitCode=1;
+  if(!result.bundleRebuilt||health.ok!==true||bundle.status!==200||result.bundleBytes<100_000||rendered.title!=='Codex WebUI'||rendered.newTask!=='New chat'||!rendered.appLoaded||rendered.overlay||errors.length)process.exitCode=1;
 }finally{
   await browser?.close().catch(()=>{});
   dev.kill('SIGTERM');

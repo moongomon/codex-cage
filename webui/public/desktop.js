@@ -12,37 +12,66 @@ function button(label, click){
 }
 
 export function userQuestions(questions,submit){
-  const card=document.createElement('form');
+  const card=document.createElement('form'),read=[];
   card.className='cage-questions';
-  const read=[];
-  for(const q of questions){
-    const field=document.createElement('fieldset'), title=document.createElement('legend');
-    title.textContent=q.question; field.append(title);
-    let selected='';
-    const text=document.createElement('input');
-    text.type=q.isSecret?'password':'text'; text.autocomplete='off'; text.placeholder='填写回答';
-    for(const option of q.options||[]){
-      const label=document.createElement('label'), radio=document.createElement('input');
-      radio.type='radio';radio.name=q.id;
-      radio.onchange=()=>{selected=option.label;text.value='';text.required=false;};
-      label.append(radio,option.label+' · '+option.description);field.append(label);
+  card.setAttribute('aria-label','回答 Codex 的问题');
+  const send=document.createElement('button'),error=document.createElement('div');
+  error.setAttribute('role','alert');
+  send.type='submit';send.className='cage-action';send.textContent='提交回答';
+  let pending=false;
+  function update(){
+    error.textContent='';
+    send.disabled=pending||read.some(f=>!f()[1].answers[0]);
+  }
+  for(const [index,q] of questions.entries()){
+    const id=q.id??String(index);
+    const field=document.createElement('fieldset'),title=document.createElement('legend');
+    if(q.header){
+      const header=document.createElement('small');
+      header.textContent=q.header;
+      title.append(header);
     }
-    text.required=true;
+    title.append(q.question||q.title||'请回答');
+    field.append(title);
+    const text=document.createElement('input');
+    text.type=q.isSecret?'password':'text';text.autocomplete='off';
+    text.placeholder=q.options?.length?'或填写其他回答':'填写回答';
+    text.setAttribute('aria-label',text.placeholder);
+    for(const choice of q.options||[]){
+      const option=typeof choice==='string'?{label:choice}:choice;
+      if(!option?.label)continue;
+      const label=document.createElement('label'),radio=document.createElement('input');
+      radio.type='radio';radio.name='choice-'+index;radio.value=option.label;
+      radio.onchange=()=>{text.value='';update()};
+      const copy=document.createElement('span');
+      copy.textContent=option.label;
+      if(option.description){
+        const description=document.createElement('small');
+        description.textContent=option.description;
+        copy.append(description);
+      }
+      label.append(radio,copy);field.append(label);
+    }
     text.oninput=()=>{
-      selected='';text.required=true;
-      field.querySelectorAll('input[type=radio]').forEach(node=>node.checked=false);
+      if(text.value)field.querySelectorAll('input[type=radio]').forEach(node=>node.checked=false);
+      update();
     };
     field.append(text);card.append(field);
-    read.push(()=>[q.id,{answers:[selected||text.value.trim()]}]);
+    read.push(()=>[id,{answers:[field.querySelector(':checked')?.value||text.value.trim()]}]);
   }
-  const send=document.createElement('button');send.className='cage-action';send.textContent='提交回答';card.append(send);
-  card.onsubmit=async e=>{
-    e.preventDefault();
+  card.append(error,send);update();
+  card.onsubmit=async event=>{
+    event.preventDefault();
+    if(pending||send.disabled)return;
     const answers=Object.fromEntries(read.map(f=>f()));
-    if(Object.values(answers).some(v=>!v.answers[0]))return;
-    send.disabled=true;
-    try{await submit({answers});card.remove();}
-    catch(error){send.disabled=false;window.alert(error.message);}
+    pending=true;update();
+    for(const field of card.querySelectorAll('fieldset'))field.disabled=true;
+    try{await submit({answers});card.remove()}
+    catch(reason){
+      pending=false;
+      for(const field of card.querySelectorAll('fieldset'))field.disabled=false;
+      update();error.textContent=reason.message||'提交失败，请重试。';
+    }
   };
   return card;
 }
@@ -61,6 +90,7 @@ export function threadActions({rpc,state,removeThread,renderThreads,renderHeader
   const close=()=>dialog.close();
   function show(title,items){
     const heading=document.createElement('strong');heading.textContent=title;
+    dialog.setAttribute('aria-label',title);
     dialog.replaceChildren(heading,...items,button('关闭',close));
     if(!dialog.open)dialog.showModal();
   }
@@ -98,72 +128,20 @@ export function threadActions({rpc,state,removeThread,renderThreads,renderHeader
       }),
     ]);
   }
-  return {pins, menu};
+  return {pins, menu, archived};
 }
 
-export async function renderIntegration(page,rows,rpc,cwd){
-  const method={'plugins-settings':'plugin/installed','skills-settings':'skills/list',connections:'mcpServerStatus/list'}[page];
-  if(!method)return;
-  const list=document.createElement('div');rows.replaceChildren(list);list.textContent='正在读取…';
-  try{
-    const params=page==='connections'?{}:{cwds:cwd?[cwd]:[]};
-    if(page==='skills-settings')params.forceReload=true;
-    const result=await rpc(method,params);
-    let entries;
-    if(page==='plugins-settings')entries=result.marketplaces.flatMap(m=>m.plugins);
-    else if(page==='skills-settings')entries=result.data.flatMap(m=>m.skills);
-    else entries=result.data;
-    list.textContent=entries.length?'':'没有找到项目';
-    if(page==='connections'){
-      list.append(button('重新加载 MCP 配置',async()=>{
-        await rpc('config/mcpServer/reload',{});
-        if(list.isConnected)await renderIntegration(page,rows,rpc,cwd);
-      }));
-    }
-    if(page==='plugins-settings'){
-      list.append(button('浏览可用插件',async()=>{
-        const catalog=await rpc('plugin/list',params);
-        const available=document.createElement('div');
-        for(const market of catalog.marketplaces){
-          for(const plugin of market.plugins.filter(x=>!x.installed)){
-            available.append(button('安装 · '+plugin.name,async()=>{
-              if(!confirm('从 '+market.name+' 安装 '+plugin.name+'？'))return;
-              await rpc('plugin/install',{pluginName:plugin.name,...(market.path?{marketplacePath:market.path}:{remoteMarketplaceName:market.name})});
-              if(list.isConnected)await renderIntegration(page,rows,rpc,cwd);
-            }));
-          }
-        }
-        if(!available.children.length)available.textContent='没有可安装的插件';
-        list.querySelector('.cage-catalog')?.remove();available.className='cage-catalog';list.append(available);
-      }));
-    }
-    for(const item of entries){
-      const row=document.createElement('div');row.className='settings-row';
-      const name=document.createElement('span');name.textContent=item.name;
-      name.title=item.description||'';row.append(name);
-      if(page==='skills-settings'){
-        row.append(button(item.enabled?'停用':'启用',async()=>{
-          await rpc('skills/config/write',{path:item.path,enabled:!item.enabled});
-          if(list.isConnected)await renderIntegration(page,rows,rpc,cwd);
-        }));
-      }else if(page==='connections')row.append(item.authStatus+' · '+Object.keys(item.tools||{}).length+' 个工具');
-      else row.append(item.enabled?'已启用':'已停用',button('卸载',async()=>{
-        if(!confirm('卸载 '+item.name+'？'))return;
-        await rpc('plugin/uninstall',{pluginId:item.id});
-        if(list.isConnected)await renderIntegration(page,rows,rpc,cwd);
-      }));
-      list.append(row);
-    }
-  }catch(error){list.textContent=error.message;}
-}
+export {renderIntegration} from './extensions.js';
 
 export async function renderProject(page,rows,rpc,cwd,open){
   if(!['git-settings','worktrees'].includes(page))return;
   const list=document.createElement('div');list.className='cage-project';list.textContent='读取项目…';rows.replaceChildren(list);
+  let draft='',author='';
   const act=async(action,params={})=>{
     const result=await rpc('host/project',{cwd,action,...params});
     if(!list.isConnected)return;
     if(result.target){open(result.target);return;}
+    if(action==='commit')draft='';
     list.replaceChildren();
     const line=document.createElement('strong');line.textContent=cwd+' · '+(result.branch||'HEAD');list.append(line);
     if(page==='worktrees'){
@@ -188,7 +166,10 @@ export async function renderProject(page,rows,rpc,cwd,open){
     }
     const identity=document.createElement('select');
     identity.append(new Option('使用 Git 配置',''),...(result.identities||[]).map(id=>new Option(id)));
+    identity.setAttribute('aria-label','提交身份');
+    identity.value=author;identity.onchange=()=>author=identity.value;
     const message=document.createElement('textarea');message.placeholder='提交说明';
+    message.setAttribute('aria-label','提交说明');message.value=draft;message.oninput=()=>draft=message.value;
     list.append(identity,message,button('提交已暂存文件',()=>{
       if(!message.value.trim())throw Error('请填写说明');
       if(confirm('以 '+(identity.value||'Git 默认身份')+' 提交到 '+result.branch+'？'))return act('commit',{identity:identity.value,message:message.value});
@@ -197,35 +178,4 @@ export async function renderProject(page,rows,rpc,cwd,open){
   try{await act('status');}catch(e){list.textContent=e.message;}
 }
 
-export async function renderSchedules(rows,rpc,cwd,open){
-  const list=document.createElement('div'); list.className='cage-project';list.textContent='正在读取…';rows.replaceChildren(list);
-  const update=async params=>{
-    const {jobs,zone}=await rpc('host/schedules',params);
-    if(!list.isConnected)return;
-    list.replaceChildren();
-    const title=document.createElement('strong');
-    title.textContent='每天运行 · '+zone+' · 只读检查'+(accounts?' · '+accounts.current.name:'');
-    const time=document.createElement('input');time.type='time';time.value='09:00';
-    const text=document.createElement('textarea');text.placeholder='例如，整理昨天的代码变更';
-    list.append(title,cwd,text,time,button('创建任务',()=>{
-      if(text.value.trim()&&confirm('每天 '+time.value+' 在 '+cwd+' 中运行？会消耗账号额度。'))
-        return update({action:'add',cwd,time:time.value,text:text.value});
-    }),button('刷新',()=>update({action:'list'})));
-    for(const job of jobs){
-      const row=document.createElement('div');
-      row.textContent=job.time+' · '+job.cwd+'\n'+job.text+'\n';
-      if(job.needsOwner)row.append('旧版任务已暂停。请只在一个账号中启用。');
-      row.append(button(job.enabled?'暂停':'恢复',()=>{
-        if(job.needsOwner&&!confirm('确定由当前账号每天执行？请先确认其他账号未启用同一任务。'))return;
-        return update({action:'toggle',id:job.id});
-      }),
-        button('删除',()=>{if(confirm('删除此定时任务？'))return update({action:'remove',id:job.id});}));
-      for(const run of job.runs){
-        const label=run.day+' · '+run.status;
-        row.append(document.createElement('br'),run.threadId?button(label,()=>open(run.threadId)):label);
-      }
-      list.append(row);
-    }
-  };
-  try{await update({action:'list'});}catch(e){list.textContent=e.message;}
-}
+export {renderSchedules} from './schedules.js';

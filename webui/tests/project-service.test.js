@@ -9,7 +9,7 @@ test('Git actions only modify selected paths inside the project root',async()=>{
   mkdirSync(cwd);
   try{
     const git=(...args)=>{
-      const r=Bun.spawnSync(['git',...args],{cwd});
+      const r=Bun.spawnSync(['git',...args],{cwd,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null'}});
       if(r.exitCode)throw Error(r.stderr.toString());
     };
     git('init','-b','main');

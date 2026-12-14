@@ -54,6 +54,7 @@ const summary=await page.evaluate(()=>({
   width:document.querySelector('#summaryPanel').getBoundingClientRect().width,
   pressed:document.querySelector('#toggleSummaryPanel').getAttribute('aria-pressed'),
   sections:[...document.querySelectorAll('#summaryPanel .summary-section-title')].map(node=>node.textContent.trim()),
+  actions:[...document.querySelectorAll('#summaryPanel button.summary-row')].map(node=>node.id),
   unavailable:[...document.querySelectorAll('#summaryPanel .summary-empty')].map(node=>node.textContent.trim()),
   geometry:(()=>{const panel=document.querySelector('#summaryPanel').getBoundingClientRect(),toolbar=document.querySelector('.summary-panel-toolbar').getBoundingClientRect(),scroll=document.querySelector('.summary-panel-scroll').getBoundingClientRect();return {panelHeight:panel.height,total:toolbar.height+scroll.height,scrollBottom:scroll.bottom,panelBottom:panel.bottom}})(),
 }));
@@ -162,7 +163,8 @@ const valid=pageErrors.length===0
   &&summary.width>=280
   &&summary.pressed==='true'
   &&JSON.stringify(summary.sections)===JSON.stringify(['Environment','Scheduled','Computer Use','Plan','Side tasks','Sources'])
-  &&summary.unavailable.every(text=>/native|app-server/i.test(text))
+  &&summary.unavailable.every(text=>text&&!/native desktop bridge|not exposed by app-server/i.test(text))
+  &&JSON.stringify(summary.actions)===JSON.stringify(['summarySchedules','summaryBrowser','summaryTasks'])
   &&Math.abs(summary.geometry.total-summary.geometry.panelHeight)<1
   &&summary.geometry.scrollBottom<=summary.geometry.panelBottom+.5
   &&opened.width>=320

@@ -1,3 +1,6 @@
+import {skillFile,mcpAction} from './extensions.js';
+import {textFile} from './text-files.js';
+import {TaskCenter} from './task-center.js';
 import {serveHistory,historyCall} from './history-mcp.js';
 import {historyTools} from './history-tools.js';
 import {Attention} from './attention.js';
@@ -118,7 +121,7 @@ function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
   serverStartedAt = Date.now();
-  const child = spawn("codex", ["app-server", "--stdio"], {
+  const child = spawn("codex", ["app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -151,6 +154,7 @@ function startCodex() {
     for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
     pending.clear();
     attention.pending.clear();
+    taskCenter.reset();
     if (codex === child) codex = null;
     if (shuttingDown) maybeFinishShutdown();
     else restartTimer = setTimeout(startCodex, 1000);
@@ -219,6 +223,7 @@ async function initialize() {
 }
 
 const storage = hub ? null : accountState(homeDir,codexHome,worker);
+const taskCenter=new TaskCenter(hub?null:join(codexHome,"codex-cage","tasks.json"));
 const schedules = new Schedules(storage?.daily,reviewRoots,request);
 setInterval(()=>{if(storage && connected) void schedules.tick().catch(console.error);},15000).unref();
 const turnQueue = new TurnQueue(
@@ -237,6 +242,7 @@ function handleCodex(message: any) {
     return;
   }
   attention.observe(message);
+  taskCenter.observe(message);
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
     if (item) {
@@ -345,7 +351,9 @@ async function dispatchBrowserMessage(message: any) {
         params.cwds = (params.cwds || []).map((cwd:string) => resolveBrowsePath(cwd,browseRoots));
       }
       if (message.method === "thread/fork") {
-        for (const key of Object.keys(params)) if (key !== "threadId") throw Error("Invalid fork option");
+        for (const key of Object.keys(params)) if (!["threadId","lastTurnId","beforeTurnId","cwd"].includes(key)) throw Error("Invalid fork option");
+        if(params.cwd)params.cwd=resolveBrowsePath(params.cwd,reviewRoots);
+        if(params.lastTurnId&&params.beforeTurnId)throw Error("请指定一个分叉位置。");
       }
       if(worker && message.method==="host/edit" && !(await request("account/read")).account)throw Error("请先登录当前账号。");
       if(message.method==='host/queue' && params.action==='retry'){
@@ -357,8 +365,15 @@ async function dispatchBrowserMessage(message: any) {
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       const result = message.method === "host/edit" ? await editMessage(params)
-        : message.method === "host/schedules" ? schedules.change(params)
-        : message.method === "host/project" ? await projectAction(params,reviewRoots)
+         : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
+        : message.method === "host/mcp" ? await mcpAction(params,request)
+        : message.method === "host/text" ? textFile(params,reviewRoots)
+        : message.method === "host/schedules" ? await schedules.change(params)
+        : message.method === "host/project" ? await projectAction(params,reviewRoots,async target=>{
+            if(turnQueue.hasWork())return true;
+            const {rows,partial}=await taskCenter.snapshot(request,attention);
+            return partial||rows.some((r:any)=>["running","approval","question"].includes(r.status)&&(r.cwd===target||r.cwd?.startsWith(target+"/")));
+          })
         : message.method === "host/queue" ? turnQueue.change(params)
         : message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
@@ -470,6 +485,7 @@ function encodeContentDispositionFilename(filename: string) {
 }
 
 const mime: Record<string, string> = {
+  ".webmanifest":"application/manifest+json",
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
 };
@@ -478,12 +494,13 @@ const server = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url || "/", "http://localhost"); }
   catch {
-    res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-    res.end(JSON.stringify({ error: "Invalid request URL" }));
+    const body=JSON.stringify({error:"Invalid request URL"});
+    res.writeHead(400, { "content-type": "application/json; charset=utf-8", "content-length":Buffer.byteLength(body), "cache-control": "no-store", "x-content-type-options": "nosniff" });
+    res.end(body);
     return;
   }
   const appRoute = req.method === "GET" && (url.pathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(url.pathname));
-  const loginAssets = new Set(["/", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
+  const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
     const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -605,6 +622,19 @@ const server = createServer(async (req, res) => {
       res.writeHead(404); res.end(); return;
     }
   }
+  if (url.pathname === "/api/tasks" && req.method === "GET") {
+    const headers={"content-type":"application/json","cache-control":"no-store"};
+    try {
+      if(!connected)throw Error("Disconnected");
+      const data=await taskCenter.snapshot(request,attention);
+      res.writeHead(200,headers);
+      res.end(JSON.stringify(data));
+    } catch {
+      res.writeHead(503,headers);
+      res.end(JSON.stringify({error:"工作站暂时不可用"}));
+    }
+    return;
+  }
   if (url.pathname === "/api/attention" && req.method === "GET") {
     res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
     res.end(JSON.stringify(attention.snapshot(url.searchParams.get("threadId"))));
@@ -683,7 +713,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], desktopUrl: process.env.CODEX_WEBUI_DESKTOP_URL || null, browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -933,8 +963,9 @@ const server = createServer(async (req, res) => {
   if (!file) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
   }
-  res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "no-store" });
-  res.end(readFileSync(file));
+  const body=readFileSync(file);
+  res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "content-length":body.length, "cache-control": "no-store" });
+  res.end(body);
 });
 
 const sseKeepalive = setInterval(() => {

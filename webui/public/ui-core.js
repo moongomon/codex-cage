@@ -72,6 +72,8 @@ export function getComposerAutocomplete(text, cursor = text.length) {
     const start = before.indexOf("/");
     return { type: "slash", query: slash[1], start, end };
   }
+  const skill = before.match(/(?:^|\s)\$([a-zA-Z0-9_.:-]*)$/);
+  if (skill) return {type:"skill",query:skill[1],start:before.lastIndexOf("$"),end};
   const mention = before.match(/(?:^|\s)@([^\s@]*)$/);
   if (!mention) return null;
   const start = before.lastIndexOf("@");

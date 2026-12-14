@@ -28,3 +28,9 @@ describe("browser panel URLs", () => {
     expect(browserSandboxFor("http://127.0.0.1:8899/api/config", app)).not.toContain("allow-same-origin");
   });
 });
+
+import {developerUrls} from '../public/browser-tools.js';
+test('discovers only local development origins printed in the terminal',()=>{
+  expect(developerUrls('Local: http://localhost:5173/\nhttp://0.0.0.0:5173/foo?x=1\nhttps://[::1]:8000/')).toEqual(['http://localhost:5173/','https://[::1]:8000/']);
+  expect(developerUrls('http://127.0.0.1:99999 http://example.org:3030 http://localhost:80@external.org')).toEqual([]);
+});
