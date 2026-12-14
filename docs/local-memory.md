@@ -38,3 +38,13 @@ WebUI 在启动 Codex app-server 时注册 `cage_memory`，通过 stdio 暴露�
 - `memory_manage({action,...})` 返回 `{enabled,items}`。支持 list、add、edit、delete、switch 和 import。条目含 id、version、scope、target、text、enabled、pinned。编辑与删除检查 id 和 version。switch 接收 enabled，import 接收 items。自动 add 额外传入 topic 和 observed，服务应按 scope、target 和 topic 去重，并尊重手动覆盖。详细行为见 `webui/local-memory.js`。
 
 切换只更改服务选择，旧数据原地保留。替代服务离线时聊天跳过召回，管理页可切回内置服务。后台不复制数据。
+
+## 混沌与规则测试
+
+在仓库根目录运行 `python3 scripts/related_tests.py --scope memory`。也可在 webui 目录运行 `bun run test:memory`。测试使用临时 SQLite 库、独立子进程和临时 Unix 套接字，不连接生产工作站。容量耗尽使用 SQLite 页数上限模拟，不填满宿主机磁盘。
+
+- `memory-model.test.js` 遍历 192 种召回组合、规则边界和两个回合的 6 种合法顺序。fast-check 默认用固定种子生成 100 条序列，每条最多 32 步。每步将另一工作站的实际召回与独立状态模型比较。事件包括乱序完成、中断、重启、停用再启用、删除、写锁冲突和导入失败。
+- `memory-chaos.test.js` 在未提交事务期间杀掉专用测试子进程，检查完整性和重新读写。还测试批量写入中途耗尽容量，以及 MCP 截断、挂起和断连。
+- `local-memory.test.js` 验证真实 stdio 工具和 Unix MCP，覆盖停用后才返回的旧召回结果。
+
+在 webui 下扩大随机测试规模可运行 `MEMORY_SEED=318071 MEMORY_RUNS=2000 bun test tests/memory-model.test.js`。失败时 fast-check 输出 seed、path 和缩减后的操作序列。在同一版本下将 seed、path 分别传给 `MEMORY_SEED`、`MEMORY_PATH` 并沿用原来的 `MEMORY_RUNS` 即可复现。固定用例覆盖列出的组合，随机测试不保证穷尽所有状态或进程调度。

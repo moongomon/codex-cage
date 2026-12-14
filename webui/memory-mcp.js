@@ -13,12 +13,17 @@ export class MemoryService {
     this.store=new LocalMemory(home);
     this.socket=join(home,'.cage-memory','provider.sock');
     this.store.db.exec(`CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,provider TEXT,capture INTEGER);
-      INSERT OR IGNORE INTO preferences VALUES(1,'builtin',1)`);
+      INSERT OR IGNORE INTO preferences VALUES(1,'builtin',1);
+      CREATE TABLE IF NOT EXISTS memory_clock(id INTEGER PRIMARY KEY, epoch INTEGER, stamp INTEGER);
+      INSERT OR IGNORE INTO memory_clock SELECT 1,0,coalesce(max(observed),0) FROM rules;
+      CREATE TRIGGER IF NOT EXISTS invalidate_capture AFTER UPDATE ON preferences
+        WHEN OLD.provider<>NEW.provider OR OLD.capture<>NEW.capture
+        BEGIN UPDATE memory_clock SET epoch=epoch+1 WHERE id=1; END;`);
     this.pending=new Map();
   }
   prefs(){
-    const {provider,capture}=this.store.db.query('SELECT provider,capture FROM preferences').get();
-    return {provider,capture:!!capture};
+    const {provider,capture,epoch}=this.store.db.query('SELECT provider,capture,epoch FROM preferences JOIN memory_clock USING(id)').get();
+    return {provider,capture:!!capture,epoch};
   }
   async remote(name,args){
     const client=new Client(identity);
@@ -67,10 +72,11 @@ export class MemoryService {
     }
   }
   async recall({threadId,cwd,query}){
-    const {provider}=this.prefs();
+    const {provider,epoch}=this.prefs();
     if(provider==='off')return [];
     if(provider==='builtin')return this.store.recall({threadId,cwd,query});
     const items=await this.remote('memory_recall',{threadId,cwd,query});
+    if(this.prefs().epoch!==epoch)return [];
     return items.slice(0,8).map(({scope,text})=>({scope,text:validate(text)}))
       .filter(r=>['global','project','session'].includes(r.scope));
   }
@@ -89,16 +95,27 @@ export class MemoryService {
     if(!prefs.capture||prefs.provider==='off'||p.input?.length!==1||p.input[0].type!=='text')return;
     const note=durableRule(p.input[0].text,p.cwd);
     if(!note)return;
-    note.observed=Date.now();
+    // Serialize accepted rules across workers, even on equal or backwards clocks.
+    const clock=this.store.db.query(`UPDATE memory_clock SET stamp=max(stamp+1,?)
+      WHERE id=1 AND epoch=? RETURNING stamp`).get(Date.now(),prefs.epoch);
+    if(!clock)return;
+    note.observed=clock.stamp;
     if(this.pending.size>=256)this.pending.delete(this.pending.keys().next().value);
-    this.pending.set(id,{provider:prefs.provider,note});
+    this.pending.set(id,{epoch:prefs.epoch,note});
   }
   async completed({turn}){
     const next=this.pending.get(turn.id);
     this.pending.delete(turn.id);
     if(!next||turn.status!=='completed')return;
     const prefs=this.prefs();
-    if(prefs.capture&&prefs.provider===next.provider)await this.change(next.note);
+    if(!prefs.capture||prefs.epoch!==next.epoch)return;
+    if(prefs.provider==='builtin'){
+      this.store.db.transaction(()=>{
+        if(this.prefs().epoch===next.epoch)this.store.change(next.note);
+      }).immediate();
+    }else if(prefs.provider==='socket'){
+      await this.remote('memory_manage',next.note);
+    }
   }
 }
 

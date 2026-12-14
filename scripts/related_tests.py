@@ -13,6 +13,7 @@ DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
     "session": "session-tools local-memory server-security",
+    "memory": "local-memory memory-model memory-chaos",
     "extensions": "extensions ui-core server-security",
     "tasks": "task-center account-hub",
     "goals": "goals server-security shared-conversations",
@@ -53,10 +54,10 @@ EXTRA = {
     "browser-tools": "browser",
     "image-viewer": "files ui",
     "session-tools": "session",
-    "local-memory": "session",
-    "memory-mcp": "session",
-    "memory-stdio": "session",
-    "memory-policy": "session",
+    "local-memory": "session memory",
+    "memory-mcp": "session memory",
+    "memory-stdio": "session memory",
+    "memory-policy": "session memory",
     "service-worker": "session",
     "manifest": "session",
     "extensions": "extensions",

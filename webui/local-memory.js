@@ -33,7 +33,7 @@ export class LocalMemory {
   }
   change(p){
     const db=this.db;
-    return db.transaction(()=>{
+    const apply=db.transaction(()=>{
       const {action,id,version}=p;
       const add=({scope,target='',text,enabled=true,pinned=false})=>{
         if(scope==='global')target='';
@@ -80,7 +80,9 @@ export class LocalMemory {
       if(items.length>1000)throw Error('最多保存 1000 条记忆。');
       return {enabled:!!db.query('SELECT enabled FROM settings').get().enabled,
         items:items.map(r=>({...r,enabled:!!r.enabled,pinned:!!r.pinned}))};
-    }).immediate();
+    });
+    // Readers can still see the last commit while another worker holds RESERVED.
+    return p.action==='list'?apply.deferred():apply.immediate();
   }
   root(threadId,cageMemoryRoot){
     const db=this.db;

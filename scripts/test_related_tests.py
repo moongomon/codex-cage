@@ -22,6 +22,12 @@ class Selection(unittest.TestCase):
             browser = self.commands(path, level="browser")
             self.assertEqual(browser[1:], ["bun tests/task-center.e2e.mjs"])
 
+    def test_memory_faults_and_model_run_with_backend(self):
+        for name in ('memory-policy','memory-mcp','local-memory','memory-stdio'):
+            commands = ' '.join(self.commands('webui/' + name + '.js'))
+            for suite in ('local-memory','memory-chaos','memory-model'):
+                self.assertIn(suite + '.test.js', commands)
+
     def test_working_layers(self):
         fast = self.commands("webui/public/turn-clock.js", level="fast")
         self.assertEqual(len(fast), 1)

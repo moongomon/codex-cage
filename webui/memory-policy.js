@@ -19,6 +19,6 @@ export function durableRule(value,cwd){
   if(!cwd)return;
   const project=s.match(/^(?:本项目|这个项目|该项目|此项目|本仓库)(?:以后|今后)?(?:统一|默认|始终|一律)(?:使用|采用|用)\s*(bun|pnpm|npm|yarn)(?:\s*管理依赖)?$/i);
   if(project)return rule('packages','本项目统一使用 '+project[1].toLowerCase()+' 管理依赖。',true);
-  if(/^(?:本项目|本仓库)(?:以后|今后)?(?:默认|只)(?:运行|跑)相关测试$/.test(s))
+  if(/^(?:本项目|本仓库)(?:以后|今后)?(?:默认只?|只)(?:运行|跑)相关测试$/.test(s))
     return rule('testing','本项目默认只运行相关测试。',true);
 }

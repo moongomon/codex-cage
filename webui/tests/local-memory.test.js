@@ -93,12 +93,15 @@ import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotoco
 test('Unix MCP replaces storage for every worker without copying or falling back',()=>fixture(async(a,b)=>{
   await a.change({action:'add',scope:'global',text:'old'});
   const items=[];
+  let delay=false;
+  const received=Promise.withResolvers(),release=Promise.withResolvers();
   const server=Bun.serve({unix:a.socket,async fetch(req){
     if(req.method!=='POST')return new Response(null,{status:405});
     const api=new Server({name:'local',version:'1'},{capabilities:{tools:{}}});
     api.setRequestHandler(ListToolsRequestSchema,async()=>({tools:['memory_recall','memory_manage'].map(name=>({name,inputSchema:{type:'object'}}))}));
     api.setRequestHandler(CallToolRequestSchema,async({params})=>{
       if(params.arguments.action==='add')items.push(params.arguments);
+      if(delay&&params.name==='memory_recall'){received.resolve();await release.promise}
       return {content:[{type:'text',text:JSON.stringify(params.name==='memory_recall'?items:{items,enabled:true})}]};
     });
     const t=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
@@ -109,7 +112,14 @@ test('Unix MCP replaces storage for every worker without copying or falling back
     expect((await a.change({action:'provider',provider:'socket'})).items).toEqual([]);
     await b.change({action:'add',scope:'global',text:'new'});
     expect((await a.recall({threadId:'t',query:''})).map(r=>r.text)).toEqual(['new']);
-  }finally{server.stop(true)}
+    delay=true;
+    const pending=a.recall({threadId:'t',query:''});
+    await received.promise;
+    await b.change({action:'provider',provider:'off'});
+    release.resolve();
+    expect(await pending).toEqual([]);
+    await b.change({action:'provider',provider:'socket'});
+  }finally{release.resolve();server.stop(true)}
   await expect(b.recall({threadId:'t',query:''})).rejects.toThrow();
   expect((await a.change({action:'provider',provider:'builtin'})).items.map(r=>r.text)).toEqual(['old']);
 }),15000);
