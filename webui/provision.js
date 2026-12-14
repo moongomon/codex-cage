@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {readProfiles} from './account-hub.js';
 
 // The host controller is the only writer. No Docker or filesystem operations
@@ -32,6 +33,12 @@ export function createRegistry(profiles, path) {
     const primary=fixed.get('default');
     if(primary&&[...combined.values()].some(p=>p.shared)){
       combined.set('default',{...primary,shared:true});
+    }
+    // In-flight conversations compare profile identity across worker calls.
+    // A no-op registry refresh must not retire an unchanged route.
+    for(const [id,next] of combined){
+      const current=profiles.get(id);
+      if(isDeepStrictEqual(current,next))combined.set(id,current);
     }
     profiles.clear();
     for(const [id,p] of combined) profiles.set(id,p);

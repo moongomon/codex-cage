@@ -33,3 +33,343 @@ fault('lost page and invalid continuation offset allow exact retry',()=>{
   check.deepEqual(read(),first);
   check.deepEqual(collect(rows,2),rows.map(m=>m.text));
 });
+
+import {Conversations} from '../../shared-conversations.js';
+import {temporary} from './support.js';
+
+async function handoff(run,path=':memory:'){
+  const a={id:'a',shared:true},b={id:'b',shared:true},profiles=new Map([[a.id,a],[b.id,b]]);
+  const origin={id:'source',cwd:'/workspace/demo',originator:'codex-webui',status:{type:'idle'},
+    turns:[{id:'t',status:'completed',items:[{type:'userMessage',content:[{type:'text',text:'before'}]}]}]};
+  const target={...origin,id:'copy',turns:[]};
+  const state={origin,target,queue:{items:[]},calls:0};
+  const worker=async(profile,method,p)=>{
+    if(method==='thread/read')return {thread:structuredClone(profile===a?origin:target)};
+    if(method==='host/queue')return state.queue;
+    if(method==='model/list')return {data:[{model:'test'}]};
+    if(method==='thread/start'){await state.onCreate?.();return {thread:target}}
+    if(method==='turn/start'){state.calls++;return state.reply?state.reply():{turn:{id:'accepted'}}}
+    throw Error(method);
+  };
+  const open=()=>new Conversations(profiles,worker,path);
+  let service=open();
+  try{
+    const {thread}=await service.read(b,{threadId:'source',owner:'a'});
+    const send=()=>service.dispatch(b,{id:1,method:'turn/start',params:{threadId:'source',model:'test',
+      input:[{type:'text',text:'next'}],sharedConversation:{owner:'a',revision:'source',digest:thread.cageDigest}}});
+    await run(state,send,()=>service.successor('source'),()=>{service.db.close();service=open()});
+  }finally{service.db.close()}
+}
+generated('handoff retry sequences stop after first uncertain or accepted delivery',
+  fc.array(fc.constantFrom('reject','timeout','ok','empty'),{minLength:1,maxLength:10}),events=>handoff(async(s,send,link)=>{
+    let blocked=false,calls=0;
+    for(const event of events){
+      s.reply=()=>{
+        if(event==='ok')return {turn:{id:'t'}};
+        if(event==='empty')return {};
+        throw Object.assign(Error(event),{rejected:event==='reject'});
+      };
+      const response=await send();
+      check.equal(response.type,!blocked&&event==='ok'?'rpc/result':'rpc/error');
+      if(!blocked){calls++;blocked=event!=='reject';if(blocked)check.equal(link().pending,event==='ok'?0:1)}
+      check.equal(s.calls,calls);
+    }
+  }));
+rules('source status, queue and changes while target is opening',async()=>{
+  for(const [status,queue,change] of matrix(['idle','notLoaded','systemError','active'],['empty','queued','busy'],['none','cwd','text'])){
+    await handoff(async(s,send,link)=>{
+      s.origin.status.type=status;
+      s.queue={items:queue==='queued'?[{}]:[],busy:queue==='busy'};
+      s.onCreate=()=>{
+        if(change==='cwd')s.origin.cwd='/workspace/other';
+        if(change==='text')s.origin.turns[0].items[0].content[0].text='later';
+      };
+      const ok=status!=='active'&&queue==='empty'&&change==='none';
+      check.equal((await send()).type,ok?'rpc/result':'rpc/error',JSON.stringify({status,queue,change}));
+      check.equal(s.calls,Number(ok));check.equal(Boolean(link()),ok);
+    });
+  }
+});
+fault('concurrent send, lost receipt and SQLite reopen do not replay delivery',()=>temporary(root=>handoff(async(s,send,link,restart)=>{
+  const entered=Promise.withResolvers(),gate=Promise.withResolvers();
+  s.reply=()=>{entered.resolve();return gate.promise};
+  const first=send();
+  await entered.promise;
+  check.equal((await send()).type,'rpc/error');
+  gate.reject(Error('disconnect'));
+  check.equal((await first).type,'rpc/error');
+  restart();check.equal(link().pending,1);
+  check.equal((await send()).type,'rpc/error');check.equal(s.calls,1);
+},root+'/links.sqlite')));
+
+import {importThread,recoveryNote} from '../../thread-import.js';
+import {writeFileSync,readFileSync,readdirSync} from 'node:fs';
+
+function importCase(root,items){
+  const files=new Map([['original',root+'/original']]);
+  const header={type:'session_meta',payload:{id:'original'}};
+  const raw=[header,...items].map(x=>JSON.stringify(x)).join('\n')+'\n';
+  writeFileSync(root+'/original',raw);
+  const s={raw,status:'idle',busy:false,queued:false,inProgress:false,resumes:0,names:0};
+  async function request(method,{threadId:id,path}){
+    if(method==='thread/resume'){
+      files.set(id,path);s.resumes++;
+      if(s.fail==='resume')throw Error('lost receipt');
+    }
+    if(method==='thread/name/set'){s.names++;if(s.fail==='rename')throw Error('disk full')}
+    const mismatch=s.fail==='identity'&&id!=='original'&&method==='thread/read';
+    return {thread:{id:mismatch?'wrong':id,sessionId:id,path:files.get(id),status:{type:s.status},
+      turns:[{status:s.inProgress?'inProgress':'completed',items:s.fail==='history'&&id!=='original'?[]:items}]}};
+  }
+  s.run=(id='original')=>importThread(id,root,request,{list:()=>({items:s.queued?[{}]:[],busy:s.busy})});
+  s.content=id=>readFileSync(files.get(id),'utf8');
+  return s;
+}
+generated('reimport adds exactly one recovery note and preserves ordered messages and tool output',
+  fc.array(fc.tuple(fc.constantFrom('response_item','event_msg','compacted'),fc.string({unit:'grapheme',maxLength:20})),{minLength:1,maxLength:10}),
+  entries=>temporary(async root=>{
+    const items=entries.map(([type,text])=>({type,payload:{text}})),s=importCase(root,items);
+    let id='original';
+    for(let i=0;i<2;i++){
+      const next=(await s.run(id)).thread.id;
+      check.notEqual(next,id);id=next;
+      const rows=s.content(id).trim().split('\n').map(JSON.parse);
+      check.equal(rows[1].payload.content[0].text,recoveryNote);
+      check.deepEqual(rows.slice(2).map(({ordinal,...row})=>row),items);
+      check.deepEqual(rows.map(x=>x.ordinal),rows.map((_,i)=>i));
+    }
+    check.equal(s.content('original'),s.raw);
+  }));
+rules('import requires idle source, no unfinished turn and empty queue',()=>temporary(async root=>{
+  const flags=[false,true];
+  for(const [status,busy,queued,inProgress] of matrix(['active','idle','notLoaded','systemError'],flags,flags,flags)){
+    const s=Object.assign(importCase(root,[{type:'event_msg',payload:{}}]),{status,busy,queued,inProgress});
+    const ok=status!=='active'&&!busy&&!queued&&!inProgress;
+    if(ok)await s.run();else await check.rejects(s.run(),/队列/);
+    check.equal(s.resumes,Number(ok));
+  }
+}));
+fault('truncated data, invalid encoding, uncertain import and readback mismatches preserve source',async()=>{
+  for(const fail of ['truncated','encoding','resume','identity','history','rename'])await temporary(async root=>{
+    const s=importCase(root,[{type:'event_msg',payload:{text:'text'}}]);s.fail=fail;
+    const path=root+'/original';
+    if(fail==='truncated')writeFileSync(path,s.raw+'{');
+    if(fail==='encoding')writeFileSync(path,Buffer.concat([Buffer.from(s.raw.split('text"}')[0]),Buffer.from([255]),Buffer.from('"}}\n')]));
+    const before=readFileSync(path);
+    await check.rejects(s.run());
+    check.deepEqual(readFileSync(path),before);
+    check.equal(s.names,Number(fail==='rename'));
+    check.equal(s.resumes,Number(!['encoding','truncated'].includes(fail)));
+    check.ok(!readdirSync(root).some(file=>file.endsWith('.tmp')));
+  });
+});
+
+// Each case owns a fresh link database. Account availability is simulated at
+// the worker operation where it matters, including rejection after creation.
+const userItem=text=>({type:'userMessage',content:[{type:'text',text}]});
+function scenario(){
+  const profiles=new Map(['a','b','c'].map(id=>[id,{id,shared:true}]));
+  const [a,b,c]=profiles.values();
+  const origin={id:'root',originator:'codex-webui',cwd:'/workspace/demo',status:{type:'idle'},
+    turns:[{id:'t0',status:'completed',items:[userItem('original')]}]};
+  const threads=new Map([['root',{owner:a,thread:origin}]]);
+  const s={profiles,a,b,c,origin,threads,offline:new Set(),sends:[],creates:0};
+  const service=new Conversations(profiles,async(profile,method,p)=>{
+    if(s.offline.has(profile.id))throw Error('offline');
+    if(method==='model/list')return {data:s.noModel?[]:[{model:'test'}]};
+    if(method==='thread/start'){
+      s.creates++;
+      if(s.login)throw Error('login_required');
+      const thread={...origin,id:'copy'+s.creates,turns:[],status:{type:'idle'}};
+      threads.set(thread.id,{owner:profile,thread});
+      s.onCreate?.();
+      return {thread:structuredClone(thread)};
+    }
+    const entry=threads.get(p.threadId);
+    if(entry?.owner!==profile)throw Error('wrong worker');
+    if(method==='host/queue')return {items:[]};
+    if(method==='thread/read')return {thread:structuredClone(entry.thread)};
+    if(method==='turn/start'){
+      s.sends.push({owner:profile.id,params:p});
+      if(s.quota)throw Object.assign(Error('usageLimitExceeded'),{rejected:true});
+      if(s.uncertain)throw Error('lost receipt');
+      const turn={id:'t'+s.creates,status:'completed',items:[userItem(p.input[0].text)]};
+      entry.thread.turns.push(turn);
+      return {turn};
+    }
+    throw Error(method);
+  },':memory:');
+  s.service=service;
+  s.view=async target=>(await service.read(target,{threadId:'root',owner:'a',includeActivity:true})).thread;
+  s.send=(target,t,text='next')=>service.dispatch(target,{id:1,method:'turn/start',params:{
+    threadId:'root',model:'test',input:[{type:'text',text}],
+    sharedConversation:{owner:t.cageOwner,revision:t.id,digest:t.cageDigest}}});
+  return s;
+}
+const variants={
+  ordinary:t=>{},
+  imported:t=>{t.name='old · 导入';t.sessionId=t.id},
+  fork:t=>{t.forkedFromId='prior'},
+  home:t=>{t.cwd='/home/dev'},
+  interrupted:t=>{t.turns[0].status='interrupted'},
+  tools:t=>t.turns[0].items.push({type:'commandExecution',command:'pwd',aggregatedOutput:'demo-output'}),
+  question:t=>t.turns[0].items.push({type:'agentMessage',text:'choose',questions:[{title:'color',options:['red','blue']}]}),
+  compacted:t=>t.turns[0].items.push({type:'contextCompaction'}),
+  long:t=>t.turns[0].items.push({type:'agentMessage',text:'界'.repeat(61000)}),
+  empty:t=>{t.turns=[]},
+  hidden:t=>{t.turns[0].items=[{type:'reasoning',summary:'private'}]},
+  unfinished:t=>{t.turns[0].status='inProgress'},
+  child:t=>{t.parentThreadId='parent'},
+  attached:t=>{t.attachedToThreadId='attached'},
+  ephemeral:t=>{t.ephemeral=true},
+  outside:t=>{t.cwd='/tmp/project'},
+  cli:t=>{t.originator='cli'}
+};
+rules('source account × destination account × conversation type',async()=>{
+  const failures=[];
+  for(const [from,to,kind] of matrix(['idle','notLoaded','systemError','active','offline','isolated'],
+    ['ready','isolated','offline','login','quota','noModel'],Object.keys(variants))){
+    const s=scenario();
+    try{
+      variants[kind](s.origin);
+      const transferable=['ordinary','imported','fork','home','interrupted','tools','question','compacted','long'].includes(kind);
+      const eligible=transferable&&['idle','notLoaded','systemError'].includes(from);
+      const ok=eligible&&to==='ready';
+      const visible=!['child','attached','ephemeral','outside','cli'].includes(kind);
+      const view=visible?await s.view(s.b):{id:'root',cageOwner:'a',cageDigest:'stale'};
+      if(from==='isolated')s.a.shared=false;
+      else if(from==='offline')s.offline.add('a');
+      else s.origin.status.type=from;
+      if(to==='isolated')s.b.shared=false;
+      else if(to==='offline')s.offline.add('b');
+      else s[to]=true;
+      if(!visible)await check.rejects(s.view(s.b));
+      const reply=await s.send(s.b,view);
+      if(reply.type!==(ok?'rpc/result':'rpc/error')||Boolean(s.service.successor('root'))!==ok||
+         s.sends.length!==Number(eligible&&['ready','quota'].includes(to))||
+         s.creates!==Number(eligible&&['ready','quota','login'].includes(to)))failures.push([from,to,kind]);
+      if(ok){
+        const {owner,params}=s.sends[0];
+        check.equal(owner,'b');check.equal(params.cageMemoryRoot,'root');
+        const history=params.additionalContext.sharedConversation.value;
+        check.ok(history.includes(kind==='long'?'history_notice':'original'));
+        if(kind==='tools')check.ok(history.includes('demo-output'));
+        if(kind==='question')check.ok(!history.includes('blue'));
+      }
+    }finally{s.service.db.close()}
+  }
+  check.deepEqual(failures,[]);
+});
+generated('multiple writers, return to original account and offline predecessors keep ordered history',
+  fc.array(fc.tuple(fc.boolean(),fc.boolean()),{minLength:2,maxLength:7}),async steps=>{
+    const s=scenario(),texts=['original'];
+    try{
+      let writer=s.a;
+      for(const [reverse,offline] of steps){
+        const choices=[s.a,s.b,s.c].filter(x=>x!==writer),to=choices[Number(reverse)];
+        s.offline.clear();
+        if(offline)s.offline.add(choices[Number(!reverse)].id);
+        const view=await s.view(to),value='message-'+texts.length;
+        check.equal(view.cageOwner,writer.id);
+        check.equal((await s.send(to,view,value)).type,'rpc/result');
+        const sent=s.sends.at(-1);
+        check.equal(sent.owner,to.id);
+        check.deepEqual(JSON.parse(sent.params.additionalContext.sharedConversation.value).map(m=>m.text),texts);
+        check.equal((await s.send(to,view,value)).type,'rpc/error');
+        check.equal(s.sends.length,texts.length);
+        texts.push(value);writer=to;
+      }
+    }finally{s.service.db.close()}
+  });
+fault('unconfirmed first delivery cannot be forwarded to a third account',async()=>{
+  const s=scenario();
+  try{
+    s.uncertain=true;
+    check.equal((await s.send(s.b,await s.view(s.b))).type,'rpc/error');
+    s.uncertain=false;
+    const turns=s.threads.get('copy1').thread.turns;
+    for(const items of [[],[{type:'contextCompaction'}]]){
+      turns.splice(0,1,{id:'placeholder',items,status:'completed'});
+      check.equal((await s.send(s.c,await s.view(s.c))).type,'rpc/error');
+    }
+    check.equal(s.service.successor('root').pending,1);
+    check.equal(s.creates,1);check.equal(s.sends.length,1);
+    turns.splice(0,1,{id:'confirmed',items:[userItem('next')],status:'completed'});
+    check.equal((await s.send(s.c,await s.view(s.c))).type,'rpc/result');
+    check.equal(s.sends.length,2);
+  }finally{s.service.db.close()}
+});
+fault('profile changes while creating the target invalidate both ends of the handoff',async()=>{
+  for(const id of ['a','b']){
+    const s=scenario();
+    try{
+      s.onCreate=()=>s.profiles.set(id,{id,shared:false});
+      check.equal((await s.send(s.b,await s.view(s.b))).type,'rpc/error',id);
+      check.equal(s.sends.length,0);
+    }finally{s.service.db.close()}
+  }
+});
+fault('revoking a contributor prevents forwarding its stored history to a third account',async()=>{
+  const s=scenario();
+  try{
+    check.equal((await s.send(s.b,await s.view(s.b))).type,'rpc/result');
+    const view=await s.view(s.c);
+    s.a.shared=false;
+    await check.rejects(s.view(s.c));
+    check.equal((await s.send(s.c,view)).type,'rpc/error');
+    check.equal(s.sends.length,1);
+  }finally{s.service.db.close()}
+});
+fault('a switch between same-named uploads cannot silently swap on handoff',async()=>{
+  const s=scenario();
+  try{
+    const item=s.origin.turns[0].items[0];
+    const image=n=>({type:'localImage',path:'/home/dev/.local/share/codex-cage/uploads/attachment-'+n+'/plot.png'});
+    item.content.push(image(1));
+    const before=await s.view(s.b);
+    item.content[1]=image(2);
+    const after=await s.view(s.b);
+    check.notEqual(before.cageDigest,after.cageDigest);
+    check.equal((await s.service.read(s.b,{threadId:'root',owner:'a'})).thread.cageDigest,after.cageDigest);
+    check.equal((await s.send(s.b,before)).type,'rpc/error');
+    check.equal(s.creates,0);
+  }finally{s.service.db.close()}
+});
+
+fault('two destinations compete for one source and only the confirmed writer survives',async()=>{
+  for(const first of ['b','c']){
+    const s=scenario();
+    try{
+      const winner=s[first],other=winner===s.b?s.c:s.b;
+      const [left,right]=await Promise.all([s.view(winner),s.view(other)]);
+      const results=await Promise.all([s.send(winner,left),s.send(other,right)]);
+      check.deepEqual(results.map(r=>r.type),['rpc/result','rpc/error']);
+      check.equal(s.creates,1);
+      check.deepEqual(s.sends.map(x=>x.owner),[first]);
+      check.equal((await s.view(other)).cageOwner,first);
+      check.equal((await s.send(other,right)).type,'rpc/error');
+      check.equal(s.sends.length,1);
+    }finally{s.service.db.close()}
+  }
+});
+rules('failure followed by transfer to another destination preserves the original task',async()=>{
+  for(const [problem,kind] of matrix(['login','quota','noModel','offline'],['ordinary','tools','interrupted','long'])){
+    const s=scenario();
+    try{
+      variants[kind](s.origin);
+      const view=await s.view(s.b);
+      if(problem==='offline')s.offline.add('b');else s[problem]=true;
+      check.equal((await s.send(s.b,view,'declined')).type,'rpc/error');
+      check.ok(!s.service.successor('root'));
+      if(problem!=='offline')s[problem]=false;
+      const retry=await s.view(s.c);
+      check.equal(retry.cageOwner,'a');
+      check.equal(retry.cageDigest,view.cageDigest);
+      check.equal((await s.send(s.c,retry,'accepted')).type,'rpc/result');
+      const {owner,params}=s.sends.at(-1);
+      check.equal(owner,'c');check.equal(params.input[0].text,'accepted');
+      check.ok(!params.additionalContext.sharedConversation.value.includes('declined'));
+      check.equal(s.service.successor('root').next,'c');
+    }finally{s.service.db.close()}
+  }
+});

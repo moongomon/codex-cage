@@ -1,4 +1,5 @@
 import {RemoteHosts} from './remote-hosts.js';
+import {importThread} from "./thread-import.js";
 import {ThreadProjects} from './thread-projects.js';
 import {skillFile,mcpAction} from './extensions.js';
 import {textFile} from './text-files.js';
@@ -409,6 +410,7 @@ async function dispatchBrowserMessage(message: any) {
       }
       if(message.method==='host/memory'&&params.topic)throw Error('自动记忆仅由回合钩子写入。');
       const result = message.method === 'host/memory' ? await localMemory().change(params)
+        : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
         : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
         : message.method === "host/edit" ? await editMessage(params)
          : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})

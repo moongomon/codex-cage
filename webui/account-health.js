@@ -9,7 +9,7 @@ const progress=new Set(['item/agentMessage/delta','item/reasoning/textDelta',
 const modelItems=new Set(['agentMessage','reasoning','commandExecution','fileChange','mcpToolCall','webSearch']);
 
 // Read only the structured retry suffix. Never return log bodies or thread IDs.
-export function longRetries(path,since){
+export function longRetries(path,since,until=Infinity){
   let db;
   try{
     db=new Database(path,{readonly:true});
@@ -21,7 +21,7 @@ export function longRetries(path,since){
     for(const {ts,ts_nanos,tail} of rows){
       const match=tail?.match(/\bdelay=(\d+(?:\.\d+)?)(ms|s)\s+error_kind="?server_(?:is_)?overloaded\b/i);
       const at=ts*1000+Math.floor(ts_nanos/1e6);
-      if(match&&at>since&&Number(match[1])*(match[2]==='s'?1000:1)>=240000)times.push(at);
+      if(match&&at>since&&at<=until&&Number(match[1])*(match[2]==='s'?1000:1)>=240000)times.push(at);
     }
     return times;
   }catch{return []}finally{db?.close()}
@@ -40,7 +40,7 @@ export class AccountHealth {
     this.file=join(home,'codex-cage','response-health.json');
     try{
       const saved=JSON.parse(readFileSync(this.file,'utf8'));
-      if(Number.isFinite(saved.after)&&saved.after<=clock())this.state=saved;
+      if(Number.isFinite(saved.after)&&saved.after<=clock()&&(!saved.reason||Number.isFinite(saved.last)&&saved.last<=clock()))this.state=saved;
     }catch{}
   }
   save(){
@@ -95,8 +95,9 @@ export class AccountHealth {
     else this.save();
   }
   record(reason,at,id){
-    if(at<=this.state.after)return;
-    this.samples=this.samples.filter(x=>x.at>=this.clock()-windowMs);
+    const now=this.clock();
+    if(at<=this.state.after||at<now-windowMs||at>now)return;
+    this.samples=this.samples.filter(x=>x.at>=now-windowMs&&x.at<=now);
     if(!this.samples.some(x=>x.id===id))this.samples.push({reason,at,id});
     const hits=this.samples.filter(x=>x.reason===reason);
     if(hits.length>=2||this.state.reason)this.flag(reason,Math.max(...hits.map(x=>x.at)),hits.length);
@@ -109,7 +110,7 @@ export class AccountHealth {
   scan(now){
     if(!this.logs||now-this.lastScan<5000)return;
     this.lastScan=now;
-    const times=longRetries(this.logs,Math.max(now-windowMs,this.state.after));
+    const times=longRetries(this.logs,Math.max(now-windowMs,this.state.after),now);
     if(times.length>=2||(times.length&&this.state.reason))this.flag('backoff',times[0],times.length);
   }
   snapshot(){

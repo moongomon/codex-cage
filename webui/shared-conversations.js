@@ -11,7 +11,7 @@ import { rpcErrorPayload } from './public/bridge-errors.js';
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
 const writable = new Set(['review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
-  'thread/revert','host/thread/project','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
+  'thread/revert','host/thread/import','host/thread/project','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
 
@@ -109,7 +109,14 @@ function context(turns,forDelivery=false) {
   const messages=visibleMessages(turns);
   const value = JSON.stringify(messages);
   const bytes=Buffer.byteLength(value);
-  return {bytes,value:forDelivery && bytes>historyLimit?recentContext(messages):value, count:messages.length, digest:createHash('sha256').update(value).digest('hex')};
+  const hash=createHash('sha256').update(value);
+  // Display text includes only the basename. Bind uploads to their message
+  // position and original reference without adding paths to model input.
+  if(!forDelivery)for(const {id,items} of turns){
+    for(const [index,item] of items.entries())if(item.attachments?.length)
+      hash.update(JSON.stringify([id,index,item.attachments]));
+  }
+  return {bytes,value:forDelivery && bytes>historyLimit?recentContext(messages):value, count:messages.length, digest:hash.digest('hex')};
 }
 
 export class Conversations {
@@ -129,12 +136,17 @@ export class Conversations {
   historyQuery(profile,id,name,args) {
     const link=this.previous(id);
     if(!link||link.next!==profile.id||this.successor(id)||this.profiles.get(profile.id)!==profile)throw Error(stale);
-    // Check all contributors again in case sharing changed after handoff.
-    const owners=this.db.query('SELECT owner FROM links WHERE root=?').all(link.root);
-    for(const {owner} of owners)this.source(profile,owner);
+    this.checkContributors(profile,link);
     const messages=visibleMessages(JSON.parse(link.history));
     if(!messages.length)throw Error(stale);
     return queryHistory(messages,name,args);
+  }
+
+  checkContributors(profile,link){
+    if(this.profiles.get(profile.id)!==profile||!profile.shared)throw Error(stale);
+    if(!link)return;
+    const owners=this.db.query('SELECT DISTINCT owner FROM links WHERE root=?').all(link.root);
+    for(const {owner} of owners)this.source(profile,owner);
   }
 
   async exclusive(id, action) {
@@ -276,8 +288,13 @@ export class Conversations {
     const {thread:t}=await this.call(source,'thread/read',{threadId:id,includeTurns:true});
     if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
     const link=this.previous(id);
+    if(source.id!==profile.id){
+      this.checkContributors(profile,link);
+      if(this.source(profile,source.id)!==source)throw Error(stale);
+    }
+    if(handoff&&t.turns.some(turn=>turn.status==='inProgress'))throw Error(busy);
     const prior=link ? JSON.parse(link.history) : [];
-    if(link?.pending && t.turns.length) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
+    if(link?.pending && t.turns.some(turn=>turn.items?.some(item=>item.type==='userMessage'))) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
     const base=source.id===profile.id?t:{id,cwd:t.cwd,cagePreviousCwd:sharedDirectory(t.cagePreviousCwd)?t.cagePreviousCwd:undefined,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
     const visiblePrior=includeActivity===true?prior:displaySnapshot(prior,{left:2_000_000});
@@ -350,6 +367,13 @@ export class Conversations {
     const id=p.threadId;
     if(source.id===target.id || !p.digest) throw Error('缺少有效的会话版本。');
     if(this.successor(id)) throw Error(stale);
+    const link=this.previous(id);
+    if(link?.pending)throw Error('发送结果待确认，请重新打开会话。');
+    const validate=()=>{
+      this.checkContributors(target,link);
+      if(this.source(target,source.id)!==source||this.successor(id))throw Error(stale);
+    };
+    validate();
     await this.idle(source,id);
     const {thread}=await this.read(target,{...p,includeActivity:true},true);
     if(p.turn.cwd&&p.turn.cwd!==thread.cwd)throw Error('项目已变化，请重新打开会话后发送。');
@@ -360,13 +384,20 @@ export class Conversations {
       throw Error('请选择目标账号可用的模型。');
     const {data}=await this.call(target,'model/list',{limit:200});
     if(!data.some(m=>m.model===model))throw Error('目标账号不支持当前模型。');
+    validate();
     const snapshot=await this.handoffHistory(target,thread.turns);
+    validate();
     const history=context(snapshot,true);
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
       sessionStartSource:'startup',dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
     if(!created?.id || created.cwd!==thread.cwd) throw Error('目标账号无法打开原工作目录。');
     return this.exclusive(created.id,async()=>{
       await this.idle(source,id);
+      // The source may have changed outside the hub during attachment copies or startup.
+      const {thread:latest}=await this.read(target,{threadId:id,owner:source.id},true);
+      validate();
+      if(latest.id!==id||latest.cwd!==thread.cwd||latest.cageDigest!==p.digest||
+         !['idle','notLoaded','systemError'].includes(latest.status?.type))throw Error(stale);
       // Persist before delivery. A lost response must never reopen the old writer.
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,1)').run(id,created.id,
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',JSON.stringify(snapshot));
@@ -374,6 +405,7 @@ export class Conversations {
         const result=await this.call(target,'turn/start',{threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
+        if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
         return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
@@ -414,6 +446,7 @@ export class Conversations {
       }
       else if(writable.has(method) && tid && !(method==='host/queue' && params.action==='list')){
         result=await this.exclusive(tid,async()=>{
+          if(method==='host/thread/import'&&this.previous(tid))throw Error('跨工作站交接历史分散在多个会话中，无法完整导入。');
           if(this.successor(tid))throw Error(stale);
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
             throw Error('发送结果待确认，请重新打开会话。');

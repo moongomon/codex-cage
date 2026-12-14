@@ -130,6 +130,11 @@ export function threadActions({rpc,state,changeProject,removeThread,renderThread
         if(pins.has(pinId))pins.delete(pinId);else pins.add(pinId);
         localStorage.setItem(pinKey,JSON.stringify([...pins]));renderThreads();close();
       }),
+      button('会话消毒（完整导入）',async()=>{
+        if(!confirm('将本地完整历史（含工具记录）导入新的独立会话？开头将加入恢复说明，提醒模型核对工作区和未完成事项。原会话保留，外部文件不会复制。'))return;
+        const result=await rpc('host/thread/import',{threadId});
+        close();await refreshThreadList();await openThread(result.thread.id,result.thread);
+      }),
       button('从这里新开对话',async()=>{
         const result=await rpc('thread/fork',{threadId});
         close();await openThread(result.thread.id,result.thread);await refreshThreadList();

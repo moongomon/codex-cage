@@ -26,6 +26,7 @@ try{
     ws.onMessage(async raw=>{
       const {id,method,params}=JSON.parse(raw);
       let result={data:[]};
+      if(method==='host/thread/import'){assert.equal(params.threadId,'first');result={thread:older}}
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
       if(method==='cage/list'){
         if(params.searchTerm)result={data:params.searchTerm==='needle'?[{...matched,searchSnippet:'the needle'}]:[]};
@@ -139,6 +140,10 @@ try{
   offline=false;await releaseRetry();
   assert.equal(await command.count(),0);
   assert.equal(await prompt.inputValue(),'新任务草稿');
+  await row('first').click({button:'right'});
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByText('会话消毒（完整导入）',{exact:true}).click();
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='older');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}

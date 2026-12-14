@@ -26,7 +26,7 @@ const BROWSER_RPC_METHODS = new Set([
   // 改消息 = thread/revert 回退到该轮之前再重发，不在白名单里前端就调不到
   "thread/revert",
   "host/edit",
-  "host/thread/project", "host/thread/live",
+  "host/thread/import", "host/thread/project", "host/thread/live",
   "host/queue",
   "host/project",
   "host/text",

@@ -130,6 +130,13 @@ test('a complete controller snapshot retires stale startup routes, even after la
       rows=[primary,work];
       await manager.refresh();
       expect(registry.has('work')).toBe(true);
+      const active=registry.get('work'),current=registry.get('default');
+      await manager.refresh();
+      expect(registry.get('work')).toBe(active);
+      expect(registry.get('default')).toBe(current);
+      rows=[primary,{...work,shared:!work.shared}];
+      await manager.refresh();
+      expect(registry.get('work')).not.toBe(active);
       rows=snapshot;
     }
   }finally{await service.stop(true);rmSync(dir,{recursive:true,force:true})}
