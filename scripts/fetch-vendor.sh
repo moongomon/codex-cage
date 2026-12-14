@@ -17,17 +17,10 @@ declare -A SUMS=(
 
 for name in "${!SUMS[@]}"; do
   target="$DIR/$name"
-  if [[ -f "$target" ]]; then
-    echo "已存在 $name"
-  else
-    url="$BASE/$name"
-    # 把 codex-<ver>-… 的命名还原成 release 里的 codex-…
-    if [[ "$name" == codex-${VERSION}-* ]]; then
-      url="$BASE/codex-x86_64-unknown-linux-musl.tar.gz"
-    fi
-    echo "下载 $url"
-    curl -fsSL --retry 5 --retry-delay 3 -o "$target" "$url"
+  url="$BASE/$name"
+  if [[ "$name" == codex-${VERSION}-* ]]; then
+    url="$BASE/codex-x86_64-unknown-linux-musl.tar.gz"
   fi
-  echo "${SUMS[$name]}  $target" | sha256sum -c --quiet
+  "$DIR/../scripts/network-retry.sh" download "$target" "${SUMS[$name]}" "$url"
   echo "校验通过 $name"
 done

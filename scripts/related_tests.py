@@ -117,6 +117,8 @@ PYTHON = {
     "account_broker": ("scripts", "test_account_broker.py"),
     "account_update": ("scripts", "test_account_update.py"),
     "deploy": (DEPLOY, "test_deploy.py"),
+    "network": (DEPLOY, "test_network.py"),
+    "network_retry": ("scripts", "test_network_retry.py"),
     "continuation": (DEPLOY, "test_continuation.py"),
     "related_tests": ("scripts", "test_related_tests.py"),
 }
@@ -219,7 +221,11 @@ def plan(paths, scopes, level="related"):
         name = Path(path).stem
         if path.endswith(".md") or path.startswith("docs/"):
             continue
-        if path in ("cage", "scripts/start.sh", "scripts/fetch-vendor.sh"):
+        if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
+            python.add(PYTHON["network_retry"])
+        if path == DEPLOY+"/deploy.py":
+            python.add(PYTHON["network"])
+        if path in ("cage", "scripts/start.sh", "scripts/fetch-vendor.sh", "scripts/network-retry.sh", "scripts/remote-install.sh"):
             checks.add(("bash" if path != "scripts/start.sh" else "sh", "-n", path))
         if path in (
             "cage",

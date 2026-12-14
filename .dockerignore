@@ -21,6 +21,7 @@ webui/**/*.log
 
 !scripts/
 !scripts/start.sh
+!scripts/network-retry.sh
 !proxy/
 proxy/**
 !proxy/codex-webui.supervisord.conf

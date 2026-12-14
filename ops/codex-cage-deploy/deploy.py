@@ -73,13 +73,90 @@ def write(path, data):
     tmp.replace(path)
 
 
+def network_routes():
+    proxy = os.getenv('DEPLOY_PROXY', '')
+    routes = [('host proxy', proxy, 60)] if proxy else []
+    return (routes + [('direct', '', 120)]) * 3
+
+
+def route_env(env, proxy):
+    result = {k:v for k,v in env.items() if k.lower() not in
+              ('http_proxy','https_proxy','all_proxy','no_proxy')}
+    if proxy:
+        result.update(HTTPS_PROXY=proxy, HTTP_PROXY=proxy, https_proxy=proxy, http_proxy=proxy)
+    else:
+        result.update(NO_PROXY='*', no_proxy='*')
+    return result
+
+
+def build_options():
+    # Docker's predefined proxy args are excluded from image history.
+    proxy = os.getenv('DEPLOY_BUILD_PROXY', '')
+    if not proxy:
+        return []
+    return ['--add-host','host.docker.internal:host-gateway',
+            '--build-arg','HTTPS_PROXY='+proxy,'--build-arg','HTTP_PROXY='+proxy]
+
+
+def fetch_once(proxy, seconds, env):
+    return subprocess.run([
+        'timeout','--kill-after=5s',str(seconds)+'s',
+        'git','-c','http.version=HTTP/1.1','-c','credential.helper=',
+        '-c','credential.username='+os.environ['DEPLOY_USER'],'-c','http.followRedirects=false',
+        '-c','http.proxy='+proxy,'-c','http.lowSpeedLimit=1','-c','http.lowSpeedTime=20',
+        'fetch','--quiet','--no-tags','--no-recurse-submodules',SOURCE,
+        'refs/heads/main:'+REF],cwd=ROOT,env=env,stderr=subprocess.PIPE)
+
+
 def fetch():
     env = dict(os.environ, LC_ALL='C', GIT_TERMINAL_PROMPT='0',
                GIT_ASKPASS=str(Path(__file__).resolve().with_name('askpass')))
-    git('-c', 'credential.helper=', '-c', 'credential.username=' + os.environ['DEPLOY_USER'],
-        '-c', 'http.followRedirects=false', 'fetch', '--quiet', '--no-tags',
-        '--no-recurse-submodules', SOURCE, 'refs/heads/main:' + REF, env=env, timeout=180)
-    return git('rev-parse', REF)
+    routes = network_routes()
+    for index, (route, proxy, seconds) in enumerate(routes):
+        started = time.monotonic()
+        result = fetch_once(proxy, seconds, route_env(env,proxy))
+        elapsed = round(time.monotonic()-started, 1)
+        if result.returncode == 0:
+            log('Fetched main via', route, 'in', elapsed, 'seconds')
+            return git('rev-parse', REF)
+        detail = result.stderr.decode(errors='replace')
+        transient = result.returncode in (124,137) or re.search(
+            r'could not resolve|failed to connect|connection (?:reset|refused|timed out)|'
+            r'timeout|timed out|operation too slow|empty reply|early EOF|'
+            r'TLS connection was non-properly terminated|recv failure|'
+            r'(?:error: |HTTP |response )(?:408|429|50[0234])\b|curl (?:5|6|7|18|28|35|52|55|56|92)\b',
+            detail, re.I)
+        log('Git fetch via',route,'failed after',elapsed,'seconds, exit',result.returncode)
+        if not transient or index == len(routes)-1:
+            sys.stderr.write(detail)
+            raise RuntimeError('Git fetch failed; refusing to use a cached ref')
+        if routes[index+1][0] == routes[0][0]:
+            time.sleep(2)
+
+
+def verified(path, expected):
+    if not path.is_file():
+        return False
+    with path.open('rb') as f:
+        return hashlib.file_digest(f,'sha256').hexdigest() == expected
+
+
+def download_vendor(url, target, expected):
+    routes = network_routes()
+    for index,(route,proxy,_) in enumerate(routes):
+        if index and route == routes[0][0]:
+            time.sleep(2)
+        log('Downloading',target.name,'via',route)
+        try:
+            run('curl','-q','-fsSL','--proto','=https','--proto-redir','=https',
+                '--connect-timeout','12','--max-time','100','--speed-limit','1024',
+                '--speed-time','25','-o',target,url,env=route_env(os.environ,proxy),timeout=110)
+            if verified(target,expected):
+                return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        target.unlink(missing_ok=True)
+    raise RuntimeError('Vendor download or checksum failed: '+target.name)
 
 
 def compose(*args, path=ROOT, timeout=60):
@@ -184,14 +261,12 @@ def vendor(stage):
         name = archive.replace('codex-', 'codex-' + version + '-', 1) if binary == 'codex' else archive
         cached = ROOT / 'vendor' / name
         target = stage / 'vendor' / name
-        if cached.is_file():
+        if verified(cached,sums[name]):
             shutil.copyfile(cached, target)
+            need(verified(target,sums[name]), 'Vendor changed: '+name)
         else:
             url = 'https://github.com/openai/codex/releases/download/rust-v' + version + '/' + archive
-            run('curl', '-fsSL', '--proto', '=https', '--max-time', '260', '-o', target, url, timeout=270)
-        with target.open('rb') as f:
-            need(hashlib.file_digest(f, 'sha256').hexdigest() == sums[name], 'Vendor mismatch: ' + name)
-        if not cached.exists():
+            download_vendor(url,target,sums[name])
             with tempfile.NamedTemporaryFile(dir=cached.parent, delete=False) as tmp:
                 shutil.copyfile(target, tmp.name)
             os.replace(tmp.name, cached)
@@ -233,7 +308,7 @@ def build(target):
                      f'Host layout changed: {name}.{field}. Review on host before migration.')
         vendor(stage)
         log('Building', target)
-        run('docker','build','--pull=false','--label','cage.commit='+target,'--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
+        run('docker','build',*build_options(),'--pull=false','--label','cage.commit='+target,'--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
         candidate = run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG)
         unit_tests(candidate,stage)
         probe(candidate)
@@ -284,7 +359,7 @@ def recover(record):
 
 
 def runtime(path):
-    if path in ['scripts/start.sh','scripts/fetch-vendor.sh','Dockerfile','.dockerignore','docker-compose.yml']:
+    if path in ['scripts/start.sh','scripts/network-retry.sh','scripts/fetch-vendor.sh','Dockerfile','.dockerignore','docker-compose.yml']:
         return True
     if path.startswith('proxy/'):
         return path.endswith('.conf')

@@ -63,7 +63,7 @@ case "${1:-help}" in
     echo 'WebUI, Codex and browser ready' ;;
   update)
     [[ -z "$(git status --porcelain)" ]] || { echo 'Commit or stash local changes first.' >&2; exit 1; }
-    git pull --ff-only
+    ./scripts/network-retry.sh git pull --ff-only
     if [[ -e .cage-accounts.json ]]; then exec ./cage accounts deploy; fi
     exec ./cage up ;;
   *) echo './cage init | up | status | doctor | login | codex [args...] | logs | update | stop | remote-install SSH_ALIAS | accounts --help' ;;

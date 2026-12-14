@@ -13,7 +13,7 @@ for path in sorted(set(sys.stdin.buffer.read().split(b"\0"))):
     name=os.fsdecode(path)[6:]
     if ("/" not in name and (name.endswith((".js",".ts")) or name in ("package.json","bun.lock"))) or name.startswith("public/"):
         sys.stdout.buffer.write(path+b"\0")
-' | tar --null -czf - --files-from=- | ssh -T -o StrictHostKeyChecking=yes "$1" '
+' | tar --null -czf - scripts/network-retry.sh --files-from=- | ssh -T -o StrictHostKeyChecking=yes "$1" '
   set -eu
   umask 077
   export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
@@ -25,10 +25,10 @@ for path in sorted(set(sys.stdin.buffer.read().split(b"\0"))):
   dir=$(mktemp -d "$base/release.XXXXXXXX")
   tar -xzf - -C "$dir"
   cd "$dir/webui"
-  bun install --production --frozen-lockfile --backend copy
+  "$dir/scripts/network-retry.sh" bun install --production --frozen-lockfile --backend copy
   if ! node -e "require(\"node-pty\")" 2>/dev/null; then
     if [ -r /usr/include/node/node.h ]; then export npm_config_nodedir=/usr; fi
-    (cd node_modules/node-pty && bun run install)
+    (cd node_modules/node-pty && "$dir/scripts/network-retry.sh" bun run install)
     node -e "require(\"node-pty\")"
   fi
   bun run check

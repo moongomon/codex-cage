@@ -6,7 +6,8 @@ RUN set -eux; \
     sed -i 's/locale: zh-cn/locale: en/' /usr/local/bin/entrypoint.sh; \
     grep -q 'locale: en' /usr/local/bin/entrypoint.sh
 
-RUN npm install -g node-gyp --prefix /usr/local
+COPY --chmod=755 scripts/network-retry.sh /usr/local/bin/cage-retry
+RUN cage-retry npm install -g node-gyp --prefix /usr/local
 
 ARG CODEX_VERSION=0.177.3
 COPY vendor/codex-${CODEX_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/codex-release.tar.gz
@@ -32,8 +33,8 @@ USER dev
 COPY --chown=1001:1001 webui/package.json webui/bun.lock ./
 RUN --mount=type=cache,target=/home/dev/.bun/install/cache,uid=1001,gid=1001 \
     --mount=type=cache,target=/home/dev/.cache/node-gyp,uid=1001,gid=1001,sharing=locked \
-    npm_config_disturl=https://npmmirror.com/mirrors/node bun install --frozen-lockfile \
- && (cd node_modules/node-pty && npm_config_disturl=https://npmmirror.com/mirrors/node bun run install) \
+    npm_config_disturl=https://npmmirror.com/mirrors/node cage-retry bun install --frozen-lockfile \
+ && (cd node_modules/node-pty && npm_config_disturl=https://npmmirror.com/mirrors/node cage-retry bun run install) \
  && test -f node_modules/node-pty/build/Release/pty.node
 
 USER dev
@@ -44,8 +45,7 @@ USER root
 # Headless screenshots must also work with an empty HOME. Ubuntu Noble, fonts-noto-cjk.
 COPY fonts/64-cage-cjk.conf /etc/fonts/conf.d/64-cage-cjk.conf
 RUN set -eu; \
-    curl -fsSL --retry 3 -o /tmp/noto-cjk.deb https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20230817+repack1-3_all.deb; \
-    echo "7d64b985f6fe128c99eae5610d5c047338e572bdcfb2bb09736be01b824a7f6c  /tmp/noto-cjk.deb" | sha256sum -c -; \
+    cage-retry download /tmp/noto-cjk.deb 7d64b985f6fe128c99eae5610d5c047338e572bdcfb2bb09736be01b824a7f6c https://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20230817+repack1-3_all.deb; \
     dpkg -i /tmp/noto-cjk.deb; \
     rm /tmp/noto-cjk.deb; \
     fc-cache -f; \
