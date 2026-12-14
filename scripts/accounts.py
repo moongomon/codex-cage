@@ -19,12 +19,17 @@ BROWSER = 'codex-browser'
 HUB = 'account-hub'
 
 
+def resource(row):
+    # Pre-created services and volumes keep their physical name after enrollment.
+    return row.get('slot',row['id'])
+
+
 def service(key):
     return PRIMARY if key == 'default' else 'worker-' + key
 
 
 def validate(entries):
-    ids, ports, tokens = set(), set(), set()
+    ids, ports, tokens, resources = set(), set(), set(), set()
     if not entries or entries[0]['id'] != 'default':
         raise ValueError('The first profile must be default')
     for row in entries:
@@ -33,6 +38,11 @@ def validate(entries):
             raise ValueError('Choose a unique lowercase account ID')
         if not title.strip() or len(title) > 60 or not re.fullmatch('[a-f0-9]{64}', token) or token in tokens:
             raise ValueError('Invalid account name or service key')
+        if 'slot' in row and (key=='default' or not re.fullmatch(r'warm-[0-9a-f]{16}',row['slot'])):
+            raise ValueError('Invalid reserved workspace')
+        if resource(row) in resources:
+            raise ValueError('Duplicate workspace')
+        resources.add(resource(row))
         ids.add(key)
         tokens.add(token)
         if type(row.get('shared',False)) is not bool or type(row.get('disabled',False)) is not bool:
@@ -60,7 +70,7 @@ def build(base, entries):
     shared_home = entries[0].get('sharedHome',False)
     sharing = any(row.get('shared') for row in entries[1:])
     for row in entries:
-        key = row['id']
+        key = resource(row)
         first = key == 'default'
         name = service(key)
         desktop = BROWSER if first else 'browser-' + key
@@ -108,7 +118,7 @@ def build(base, entries):
         client['network_mode'] = 'service:' + name
         client['depends_on'] = {name: {'condition':'service_started'}}
         services[name], services[desktop] = worker, client
-        routes.append(dict(id=key,name=row['name'],host=name,secret=row['secret'],
+        routes.append(dict(id=row['id'],name=row['name'],host=name,secret=row['secret'],
                            shared=sharing if first else bool(row.get('shared'))))
     volumes['conversation-index'] = {}
     services[HUB] = {
@@ -222,7 +232,7 @@ def main():
         elif opt.cmd == 'disable':
             if opt.id == 'default':
                 raise ValueError('The default workspace cannot be disabled')
-            compose(build(base,enabled()),'stop','browser-'+opt.id,service(opt.id))
+            compose(build(base,enabled()),'stop','browser-'+resource(row),service(resource(row)))
             row['disabled'] = True
         elif opt.cmd == 'enable':
             row.pop('disabled',None)
@@ -231,7 +241,7 @@ def main():
                 raise ValueError('Account is disabled')
             cmd = ['login'] if opt.cmd == 'login' else opt.args
             compose(build(base,enabled()),'exec',*([] if sys.stdin.isatty() else ['-T']),
-                    '-w','/workspace',service(opt.id),'bash','-ec','''
+                    '-w','/workspace',service(resource(row)),'bash','-ec','''
                 args=()
                 while IFS= read -r setting; do args+=(-c "$setting"); done < <(
                   bun /app/model-limits.js "${CODEX_HOME:-$HOME/.codex}/models_cache.json"
@@ -256,7 +266,7 @@ def main():
             revision=None
             if opt.cmd=='deploy' and (ROOT/'.git').exists() and not subprocess.check_output(['git','status','--porcelain']):
                 revision=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-            update_workers(config['name'],[service(r['id']) for r in enabled()],
+            update_workers(config['name'],[service(resource(r)) for r in enabled()],
                            start if opt.cmd=='deploy' else None, revision)
         else:
             start()
@@ -267,7 +277,7 @@ def main():
     elif opt.cmd == 'doctor':
         compose(config,'exec','-T',HUB,'curl','-fsS','-o','/dev/null','http://127.0.0.1:8899/api/auth/status')
         for account in enabled():
-            compose(config,'exec','-T',service(account['id']),'sh','-ec','''
+            compose(config,'exec','-T',service(resource(account)),'sh','-ec','''
               test -w /workspace
               curl -fsS http://127.0.0.1:8899/api/health | grep -q '"codex":true'
               for attempt in $(seq 1 45); do
@@ -280,6 +290,16 @@ def main():
               exit 1
             ''')
             print(account['id'], 'ready')
+    elif opt.cmd == 'stop':
+        # The unpublished pair is intentionally absent from the account registry.
+        compose(config,'stop')
+        from account_broker import ComposeDriver
+        driver=ComposeDriver(sys.modules[__name__],base)
+        with driver.operation():
+            path=ROOT/'.cage-controller/standby.json'
+            if path.exists():
+                driver.cancel(json.loads(path.read_text()))
+                path.unlink()
     elif opt.cmd == 'logs':
         compose(config,'logs','--tail','100')
     elif opt.cmd != 'check':

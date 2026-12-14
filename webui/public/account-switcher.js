@@ -213,7 +213,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if(fresh){Object.assign(current,fresh);label.textContent=current.name;}
     profiles.splice(0,profiles.length,...next.map(p=>p.id===current.id?current:p));
   }
-  function addForm({nextPort,limits}){
+  function addForm({nextPort,limits,standbyReady}){
     page('添加账号');
     const form=node('form',null,'enroll-form');
     const field=(title,opts)=>{
@@ -234,8 +234,17 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     shared.onchange=()=>{hint.textContent=shared.checked?'登录环境独立。首次发送时会自动携带共享会话的文字历史。':'使用独立项目目录和会话列表。';};
     const error=node('p');error.setAttribute('role','alert');
     const add=button('创建并获取授权链接',null);add.type='submit';add.disabled=!nextPort;
+    const availability=node('small');
+    function updateAvailability(){
+      const useReady=standbyReady&&shared.checked&&(!port.value||Number(port.value)===nextPort);
+      availability.textContent=useReady?'工作站和浏览器已就绪，提交后直接获取授权链接。':'将按所选配置创建工作站和浏览器。';
+      add.textContent=useReady?'获取授权链接':'创建并获取授权链接';
+    }
+    port.oninput=updateAvailability;
+    shared.addEventListener('change',updateAvailability);
+    updateAvailability();
     const footer=node('footer');footer.append(button('返回',show),add);
-    form.append(node('small','留空从已分配的端口递增，自动跳过占用。范围 '+limits.join('–')+'。'),sharing,hint,error,footer);
+    form.append(node('small','留空从已分配的端口递增，自动跳过占用。范围 '+limits.join('–')+'。'),sharing,hint,availability,error,footer);
     form.onsubmit=async e=>{
       e.preventDefault();
       if(add.disabled)return;
@@ -282,7 +291,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }
     }
     function draw(){
-      status.textContent=job.error||({creating:'正在准备工作站和浏览器…',waiting:'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。',publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'})[job.phase]||'正在确认…';
+      status.textContent=job.error||({creating:job.reserved?'正在获取授权链接…':'正在准备工作站和浏览器…',waiting:'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。',publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'})[job.phase]||'正在确认…';
       if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
       last=job.phase;content.dataset.ready=String(Boolean(job.url));
       content.replaceChildren();
@@ -306,7 +315,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       content.append(footer);
     }
     draw();
-    poll=setTimeout(()=>refresh(),1500);
+    poll=setTimeout(()=>refresh(),job.reserved?400:1500);
   }
   async function enroll(){
     page('添加账号');

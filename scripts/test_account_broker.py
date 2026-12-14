@@ -87,3 +87,112 @@ class TestEnrollment(unittest.TestCase):
         self.b.step()
         self.assertEqual(self.b.status()['job']['jobId'],failed['jobId'])
         self.assertEqual(self.b.status()['job']['phase'],'waiting')
+
+    def warm(self):
+        self.driver.prepare=self.driver.create
+        self.driver.claimed=[]
+        self.driver.claim=lambda e:self.driver.claimed.append(e['slot'])
+        self.driver.healthy=lambda e:True
+        self.b.step()
+        self.assertTrue(self.b.status()['standbyReady'])
+        return self.b.standby
+
+    def test_standby_claim_and_refill(self):
+        original=self.warm()
+        self.b.step()
+        self.assertEqual(len(self.driver.created),1)
+        self.assertEqual(len(self.driver.rows),1)
+        self.assertIsNone(self.b.status()['job'])
+        self.assertNotIn(original['secret'],json.dumps(self.b.status()))
+        self.b.action('start',self.data)
+        self.assertIsNone(self.b.standby)
+        self.b.step()
+        self.assertEqual(self.driver.created,[original['id']])
+        self.assertEqual(self.driver.claimed,[original['slot']])
+        self.assertEqual(self.b.status()['job']['phase'],'waiting')
+        self.driver.authorized=True
+        self.b.step()
+        self.driver.authorized=False
+        self.b.step()
+        self.assertEqual(self.driver.rows[-1]['id'],'work')
+        self.assertEqual(self.driver.rows[-1]['secret'],original['secret'])
+        self.assertNotEqual(self.b.standby['secret'],original['secret'])
+        self.assertNotEqual(self.b.standby['port'],original['port'])
+
+    def test_restart_and_interrupted_claim(self):
+        old=self.warm()
+        self.b=Broker(self.driver,self.path,(3002,3030),clock=lambda:self.clock)
+        self.b.step()
+        self.assertEqual(self.b.standby,old)
+        self.b.action('start',self.data)
+        self.b.standby_path.write_text(json.dumps(old))
+        self.b=Broker(self.driver,self.path,(3002,3030),clock=lambda:self.clock)
+        self.assertIsNone(self.b.standby)
+        self.b.step()
+        self.clock+=1000
+        self.b.step()
+        self.b.step()
+        self.assertNotEqual(self.b.standby['slot'],old['slot'])
+        self.assertEqual(self.driver.cancelled,['work'])
+
+    def test_custom_port_and_isolation_keep_reservation(self):
+        old=self.warm()
+        for opts in [dict(shared=False),dict(port=3020)]:
+            self.b.action('start',dict(self.data,**opts))
+            self.b.step()
+            self.assertNotEqual(self.b.job['entry']['port'],old['port'])
+            self.assertNotIn('slot',self.b.job['entry'])
+            self.b.action('cancel',self.b.status()['job'])
+            self.b.step()
+            self.assertEqual(self.b.standby,old)
+
+    def test_full_pool_and_stale_login(self):
+        self.warm()
+        self.driver.authorized=True
+        self.b.action('start',self.data)
+        self.b.step()
+        self.assertEqual(self.b.job['phase'],'failed')
+        self.assertEqual(len(self.driver.rows),1)
+        self.b.action('cancel',self.b.status()['job'])
+        self.b.step()
+        self.b.maximum=1
+        self.b.step()
+        self.assertIsNone(self.b.standby)
+
+    def test_dead_reservation_repaired_before_claim(self):
+        old=self.warm()
+        self.driver.healthy=lambda e:False
+        self.b.action('start',self.data)
+        self.b.step()
+        self.assertEqual(len(self.driver.created),2)
+        self.assertEqual(self.driver.claimed,[old['slot']])
+
+    def test_explicit_isolated_port_releases_standby_first(self):
+        old=self.warm()
+        self.b.action('start',dict(self.data,shared=False,port=old['port']))
+        self.b.step()
+        self.assertEqual(self.driver.cancelled,[old['id']])
+        self.assertNotIn('slot',self.b.job['entry'])
+        self.assertEqual(self.b.job['phase'],'waiting')
+
+    def test_last_capacity_is_not_exceeded_by_custom_port(self):
+        self.b.maximum=2
+        old=self.warm()
+        self.b.action('start',dict(self.data,port=3017))
+        self.b.step()
+        self.assertEqual(self.driver.cancelled,[old['id']])
+        self.assertIsNone(self.b.standby)
+
+    def test_start_during_warmup_joins_the_same_creation(self):
+        def prepare(entry):
+            self.driver.create(entry)
+            self.assertFalse(self.b.status()['standbyReady'])
+            self.b.action('start',self.data)
+        self.driver.prepare=prepare
+        self.driver.healthy=lambda e:True
+        self.driver.claim=lambda e:None
+        self.b.step()
+        self.b.step()
+        self.assertEqual(self.driver.created,[self.b.job['entry']['slot']])
+        self.assertEqual(self.b.job['phase'],'waiting')
+        self.assertIsNone(self.b.standby)

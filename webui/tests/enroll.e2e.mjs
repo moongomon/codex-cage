@@ -27,7 +27,7 @@ try{
           job={...body,jobId:'fixture-id',id:body.id||'example',port:body.port||3002,phase:'creating'};
         }else if(body.action==='cancel')job.phase='cancelled';
       }
-      return json({limits:[3002,3020],nextPort:3002,job});
+      return json({limits:[3002,3020],nextPort:3002,standbyReady:profiles.length>1,job});
     }
     if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
     if(path.endsWith('/api/account'))return json({type:'unknown'});
@@ -62,9 +62,11 @@ try{
   assert.equal(await page.locator('.account-switcher section').count(),2);
   assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
   await page.click('.enroll-add');
+  assert.equal(await form.locator('[type=submit]').innerText(),'获取授权链接');
   await form.locator('[name=name]').fill('测试');
   await form.locator('[name=id]').fill('test-two');
   await form.locator('[name=port]').fill('3010');
+  assert.equal(await form.locator('[type=submit]').innerText(),'创建并获取授权链接');
   await form.locator('[name=shared]').uncheck();
   await form.locator('[type=submit]').click();
   await page.getByRole('button',{name:'取消添加'}).click();

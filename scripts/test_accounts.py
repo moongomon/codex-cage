@@ -92,5 +92,20 @@ class Accounts(unittest.TestCase):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 build(self.base,[self.rows[0],dict(self.rows[1],**bad)])
 
+    def test_claim_preserves_service_names_and_volumes(self):
+        slot='warm-'+'a'*16
+        self.rows[0]['sharedHome']=True
+        self.rows[1].update(slot=slot,shared=True)
+        planned=build(self.base,[self.rows[0],dict(self.rows[1],id=slot,name=slot)])
+        claimed=build(self.base,self.rows)
+        for name in ['worker-'+slot,'browser-'+slot]:
+            self.assertEqual(planned['services'][name],claimed['services'][name])
+        self.assertEqual(planned['volumes'],claimed['volumes'])
+        route=json.loads(claimed['services']['account-hub']['environment']['CAGE_PROFILES'])[1]
+        self.assertEqual(route['id'],'work')
+        self.assertEqual(route['host'],'worker-'+slot)
+        with self.assertRaises(ValueError):
+            validate([*self.rows,dict(self.rows[1],id='duplicate',port=4100,secret='c'*64)])
+
 if __name__=='__main__':
     unittest.main()

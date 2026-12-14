@@ -80,6 +80,81 @@ class Broker:
         self.job=json.loads(self.state.read_text()) if self.state.exists() else None
         self.url=None
         self.error=None
+        self.wake=threading.Event()
+        self.standby_path=self.state.with_name('standby.json')
+        self.standby=json.loads(self.standby_path.read_text()) if self.standby_path.exists() else None
+        # A crash after committing a claim must never return that slot to the pool.
+        if self.standby and self.job and (self.job['entry']['secret']==self.standby['secret']
+                                          or self.job.get('retire')==self.standby):
+            self.clear_standby()
+        self.ready=False
+        self.preparing=False
+        self.check_at=0
+
+    def clear_standby(self):
+        self.standby_path.unlink(missing_ok=True)
+        self.standby=None
+        self.ready=False
+        self.preparing=False
+        self.check_at=0
+
+    def maintain(self):
+        if not hasattr(self.driver,'prepare') or self.clock()<self.check_at:
+            return
+        try:
+            with self.driver.operation():
+                with self.lock:
+                    if self.job and self.job['phase'] not in ('cancelled','done'):
+                        return
+                    rows=self.driver.entries()
+                    slot=self.standby
+                    if slot and any(e.get('secret')==slot['secret'] for e in rows):
+                        self.clear_standby()
+                        slot=None
+                    full=len(rows)>=self.maximum
+                    if not slot and not full:
+                        key='warm-'+secrets.token_hex(8)
+                        slot=allocate(dict(id=key,name=key),rows,self.limits)
+                        slot['slot']=key
+                        tmp=self.standby_path.with_suffix('.tmp')
+                        tmp.write_text(json.dumps(slot))
+                        os.replace(tmp,self.standby_path)
+                        self.standby=slot
+                    if not slot:
+                        self.check_at=self.clock()+30
+                        return
+                    discard=full or any(e['port']==slot['port'] for e in rows)
+                    if discard:self.ready=False
+                    self.preparing=not discard
+                if discard:
+                    self.driver.cancel(slot)
+                    with self.lock:self.clear_standby()
+                    return
+                # Docker startup runs outside the HTTP lock. No login or route until claimed.
+                if not self.ready or not self.driver.healthy(slot):
+                    with self.lock:self.ready=False
+                    self.driver.prepare(slot)
+                if self.driver.signed_in(slot):
+                    with self.lock:
+                        if self.standby is not slot:return
+                        self.preparing=False
+                        self.ready=False
+                    self.driver.cancel(slot)
+                    with self.lock:self.clear_standby()
+                    return
+                with self.lock:
+                    if self.standby is slot:
+                        self.ready=True
+                        self.check_at=self.clock()+60
+        except BlockingIOError:
+            return
+        except Exception as error:
+            print('Standby:',type(error).__name__,flush=True)
+            with self.lock:
+                self.ready=False
+                self.check_at=self.clock()+60
+        finally:
+            with self.lock:self.preparing=False
 
     def persist(self):
         tmp=self.state.with_suffix('.tmp')
@@ -94,8 +169,26 @@ class Broker:
                 rows=self.driver.entries()
                 if len(rows)>=self.maximum:
                     raise ValueError('已达到工作站数量上限。')
-                entry=allocate(data,rows,self.limits)
+                if not isinstance(data,dict):
+                    raise ValueError('账号参数无效。')
+                slot=self.standby
+                match=bool(slot and (self.ready or self.preparing) and data.get('shared',True) is True
+                           and data.get('port') in (None,slot['port']))
+                retire=slot and not match and (data.get('port')==slot['port'] or len(rows)+1>=self.maximum)
+                if match:
+                    data=dict(data,port=slot['port'])
+                def free(port):
+                    if slot and port==slot['port']:
+                        return match or retire
+                    return available(port)
+                entry=allocate(data,rows,self.limits,free)
+                if match:
+                    entry.update(secret=slot['secret'],slot=slot['slot'])
                 self.job=dict(jobId=secrets.token_hex(16),entry=entry,phase='creating',expires=self.clock()+TTL)
+                if match:
+                    self.job['reserved']=True
+                    self.job['preparing']=not self.ready
+                if retire:self.job['retire']=slot
             else:
                 job=self.job
                 if not job or job['jobId']!=data.get('jobId') or job['phase'] in ('done','cancelled','publishing'):
@@ -109,6 +202,9 @@ class Broker:
             self.url=None
             self.error=None
             self.persist()
+            if action=='start' and (match or retire):
+                self.clear_standby()
+            self.wake.set()
 
     def status(self):
         with self.lock:
@@ -121,17 +217,28 @@ class Broker:
                     used.add(entry['port'])
                 status=dict(jobId=job['jobId'],phase=job['phase'],expires=job['expires'],
                             **{k:entry[k] for k in ('id','name','shared','port')})
+                if job.get('reserved') and not job.get('preparing'):status['reserved']=True
                 if job['phase']=='waiting' and self.url:
                     status.update(url=self.url,browser=self.driver.browser(entry))
                 if self.error:
                     status['error']=self.error
+            slot=self.standby
+            ready=bool(slot and self.ready and slot['port'] not in used)
+            if slot:used.add(slot['port'])
             try:
-                suggestion=choose_port(None,used,self.limits)
+                suggestion=slot['port'] if ready or self.preparing else choose_port(None,used,self.limits)
             except ValueError:
                 suggestion=None
-            return dict(job=status,nextPort=suggestion,limits=self.limits)
+            return dict(job=status,nextPort=suggestion,limits=self.limits,standbyReady=ready)
 
     def step(self):
+        with self.lock:
+            idle=not self.job or self.job['phase'] in ('done','cancelled')
+        if idle:
+            return self.maintain()
+        self.process()
+
+    def process(self):
         with self.lock:
             job=self.job
             if not job or job['phase'] in ('done','cancelled'):
@@ -145,8 +252,23 @@ class Broker:
         try:
             # Only one background thread calls step. The web handler stays responsive.
             with self.driver.operation():
+                if job.get('retire'):
+                    self.driver.cancel(job['retire'])
+                    with self.lock:
+                        del job['retire']
+                        self.persist()
                 if phase=='creating':
-                    self.driver.create(entry)
+                    if job.get('reserved'):
+                        if not self.driver.healthy(entry):
+                            self.driver.prepare(entry)
+                        if self.driver.signed_in(entry):
+                            raise RuntimeError('Standby already authorized')
+                        self.driver.claim(entry)
+                        with self.lock:
+                            job['reserved']=False
+                            self.persist()
+                    else:
+                        self.driver.create(entry)
                     with self.lock:
                         if job['phase']=='cancelling':return
                 if phase=='cancelling':
@@ -177,6 +299,8 @@ class Broker:
                     self.persist()
                 if result!='waiting':
                     self.url=None
+                    self.check_at=0
+                    self.wake.set()
         except BlockingIOError:
             return
         except Exception as error:
@@ -225,7 +349,8 @@ def serve(broker, endpoint, private_dir=False, alive=None):
         while True:
             try:broker.step()
             except Exception as e:print('Account broker:',type(e).__name__,flush=True)
-            time.sleep(3)
+            broker.wake.wait(3)
+            broker.wake.clear()
 
     if endpoint.exists():
         if not stat.S_ISSOCK(endpoint.lstat().st_mode):raise RuntimeError('Invalid socket path')
@@ -272,7 +397,9 @@ class ComposeDriver:
 
     @contextlib.contextmanager
     def operation(self):
-        with (self.a.REGISTRY.parent/'.cage-controller/operation.lock').open('a') as lock:
+        directory=self.a.REGISTRY.parent/'.cage-controller'
+        directory.mkdir(mode=0o700,exist_ok=True)
+        with (directory/'operation.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             yield
 
@@ -290,8 +417,9 @@ class ComposeDriver:
         return ids[0]
 
     def create(self,entry):
-        key=entry['id']
-        if any(r['id']==key and r['secret']!=entry['secret'] for r in self.registry()):
+        key=self.a.resource(entry)
+        if any((self.a.resource(r)==key or r['id']==entry['id']) and r['secret']!=entry['secret']
+               for r in self.registry()):
             raise ValueError('Conflicting account')
         doc=self.config(entry)
         self.a.compose(doc,'up','--no-build','--pull','never','--no-deps','-d','--wait',
@@ -304,18 +432,41 @@ class ComposeDriver:
             time.sleep(2)
         raise RuntimeError('Browser not ready')
 
+    def prepare(self,entry):
+        self.create(entry)
+        if not self.healthy(entry):raise RuntimeError('Worker not ready')
+
+    def healthy(self,entry):
+        key=self.a.resource(entry)
+        try:
+            worker=self.container(self.a.service(key))
+            self.container('browser-'+key)
+            image=self.base['services'][self.a.PRIMARY]['image']
+            def inspect(kind,name,field):
+                return subprocess.check_output(['docker',kind,'inspect','-f',field,name],text=True,timeout=10).strip()
+            return (inspect('container',worker,'{{.Image}}')==inspect('image',image,'{{.Id}}')
+                    and local_api(worker,'health').get('codex') is True
+                    and subprocess.run(['docker','exec',worker,'curl','-ks','--max-time','3',
+                                        '-o','/dev/null','https://127.0.0.1:3001/']).returncode==0)
+        except (RuntimeError,subprocess.SubprocessError):
+            return False
+
+    def claim(self,entry):
+        # Logical ID and display name only affect the hub route, not the pair.
+        pass
+
     def browser(self,entry):
         return f"https://localhost:{entry['port']}/"
 
     def signed_in(self,entry):
-        return local_api(self.container(self.a.service(entry['id'])),'profile/signed-in')['ready'] is True
+        return local_api(self.container(self.a.service(self.a.resource(entry))),'profile/signed-in')['ready'] is True
 
     def login(self,entry):
-        return local_api(self.container(self.a.service(entry['id'])),'profile/login',True)['url']
+        return local_api(self.container(self.a.service(self.a.resource(entry))),'profile/login',True)['url']
 
     def cancel(self,entry):
-        if any(e['id']==entry['id'] for e in self.registry()):return
-        key=entry['id']
+        if any(self.a.resource(e)==self.a.resource(entry) for e in self.registry()):return
+        key=self.a.resource(entry)
         self.a.compose(self.config(entry),'rm','--stop','--force',self.a.service(key),'browser-'+key)
 
     def publish(self,entry):
@@ -323,7 +474,7 @@ class ComposeDriver:
         existing=next((r for r in rows if r['id']==entry['id']),None)
         if existing and existing['secret']!=entry['secret']: raise RuntimeError('Account ID conflict')
         hub=self.container(self.a.HUB)
-        network=self.project+'_account-'+entry['id']
+        network=self.project+'_account-'+self.a.resource(entry)
         nets=json.loads(subprocess.check_output(['docker','inspect','--format','{{json .NetworkSettings.Networks}}',hub]))
         if network not in nets:
             subprocess.run(['docker','network','connect','--alias',self.a.HUB,network,hub],check=True)
