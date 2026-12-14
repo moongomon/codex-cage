@@ -1,4 +1,6 @@
 # 本机配置
+/.agents/
+/AGENTS.md
 .env
 .env.*
 !.env.example
