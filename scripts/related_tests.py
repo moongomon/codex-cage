@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -307,6 +308,12 @@ def plan(paths, scopes, level="related"):
                 ),
             )
         ] + [(WEB, ("bun", f"tests/{name}.e2e.mjs")) for name in sorted(browser)]
+    if level == "resilience":
+        units.intersection_update({"memory-chaos", "memory-model"})
+        python.intersection_update({feature_tests})
+        checks.clear()
+        if not (units or python or resilience):
+            raise ValueError("No resilience suite matched. Select a mapped scope.")
     result = [(WEB if cmd[0] == "bun" else ROOT, cmd) for cmd in sorted(checks)]
     for folder, file in sorted(python):
         result.append(
@@ -342,7 +349,7 @@ def main():
         "--path", action="append", help="Repository-relative changed path, repeatable"
     )
     parser.add_argument(
-        "--level", choices=["fast", "related", "browser"], default="related"
+        "--level", choices=["fast", "related", "resilience", "browser"], default="related"
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
@@ -369,7 +376,8 @@ def main():
         )
     if args.ci and any(cwd == WEB for cwd, _ in commands):
         commands.insert(0, (WEB, ("bun", "install", "--frozen-lockfile")))
-    for cwd, cmd in commands:
+    started = time.perf_counter()
+    for index, (cwd, cmd) in enumerate(commands, 1):
         print(f"[{cwd.relative_to(ROOT)}] {shlex.join(cmd)}", flush=True)
         if not args.dry_run:
             env = os.environ.copy()
@@ -378,7 +386,12 @@ def main():
                 env["GIT_CONFIG_GLOBAL"] = os.devnull
             if cmd[0] == "docker":
                 env.update(WEBUI_PASSWORD="fixture", BROWSER_PASSWORD="fixture")
-            subprocess.run(cmd, cwd=cwd, env=env, check=True)
+            step = time.perf_counter()
+            try:
+                subprocess.run(cmd, cwd=cwd, env=env, check=True)
+            finally:
+                now = time.perf_counter()
+                print(f"[{index}/{len(commands)}] {now-step:.2f}s · total {now-started:.2f}s", flush=True)
 
 
 if __name__ == "__main__":

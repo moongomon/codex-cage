@@ -1,5 +1,5 @@
 import {test} from 'bun:test';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,existsSync,renameSync,mkdirSync,rmdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import * as fc from 'fast-check';
@@ -29,4 +29,16 @@ export async function temporary(run){
 export function storage(){
   const data=new Map();
   return {getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+}
+
+// Substitute a directory for the destination so rename fails even as root.
+// Restore the last durable snapshot before checking retries or restarting.
+export function blockCommit(path,operation){
+  const original=existsSync(path);
+  if(original)renameSync(path,path+'.old');
+  mkdirSync(path);
+  try{operation()}finally{
+    rmdirSync(path);
+    if(original)renameSync(path+'.old',path);
+  }
 }

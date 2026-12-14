@@ -1,4 +1,4 @@
-import {fc,check,generated,rules,fault,matrix} from './support.js';
+import {fc,check,generated,rules,fault,matrix,temporary,blockCommit} from './support.js';
 import {TurnQueue} from '../../turn-queue.js';
 function setup(start){
   const q=new TurnQueue(start,()=>{});
@@ -41,3 +41,114 @@ fault('transport fails during send, late acceptance reconciles exactly once',asy
   for(let i=0;i<2;i++)q.accepted({threadId:'x',turnId:'b',item:{type:'userMessage',clientId:first.id}});
   check.deepEqual(q.list('x').items.map(x=>x.text),['second']);
 });
+
+fault('completion beats RPC reply, with duplicate notifications and optional late receipt',async()=>{
+  for(const [receipt,status] of matrix([false,true],['completed','interrupted'])){
+    const gate=Promise.withResolvers(),calls=[];
+    const q=setup(p=>{
+      calls.push(p.input[0].text);
+      return calls.length===1?gate.promise:{turn:{id:'c'}};
+    });
+    const first=add(q,'first').items[0];
+    add(q,'second');
+    const pending=done(q);
+    q.started({threadId:'x',turn:{id:'b'}});
+    await done(q,'b',status);
+    await done(q,'b',status);
+    if(receipt)q.accepted({threadId:'x',turnId:'b',item:{type:'userMessage',clientId:first.id}});
+    gate.resolve({turn:{id:'b'}});
+    await pending;
+    check.deepEqual(calls,status==='completed'?['first','second']:['first']);
+    check.equal(q.activity().running,Number(status==='completed'));
+    check.equal(!!q.list('x').error,status!=='completed');
+  }
+});
+
+fault('failed queue commit followed by retry and restart cannot duplicate a message',()=>temporary(root=>{
+  const file=root+'/queue.json',load=()=>new TurnQueue(check.fail,()=>{},file);
+  const q=load();
+  q.started({threadId:'x',turn:{id:'a'}});
+  add(q,'first');
+  blockCommit(file,()=>check.throws(()=>add(q,'retry')));
+  add(q,'retry');
+  check.deepEqual(load().list('x').items.map(m=>m.text),['first','retry']);
+}));
+
+fault('disconnect, retry same message and settle the old RPC during the new attempt',async()=>{
+  for(const late of ['success','failure']){
+    const gates=[Promise.withResolvers(),Promise.withResolvers()];
+    let attempts=0;
+    const q=setup(()=>gates[attempts++].promise);
+    const {id}=add(q,'once').items[0];
+    const pending=done(q);
+    q.disconnected();
+    q.change({action:'retry',threadId:'x',id});
+    if(late==='success')gates[0].resolve({turn:{id:'old'}});
+    else gates[0].reject(Error('old timeout'));
+    await pending;
+    check.equal(q.list('x').busy,true);
+    gates[1].resolve({turn:{id:'fresh'}});
+    await Promise.resolve();
+    await done(q,'fresh');
+    check.equal(q.hasWork(),false);
+    check.equal(attempts,2);
+  }
+});
+
+fault('failed edits, removal and reordering match the durable queue after restart',()=>temporary(root=>{
+  const file=root+'/queue.json',load=()=>new TurnQueue(check.fail,()=>{},file);
+  const q=load();
+  q.started({threadId:'x',turn:{id:'a'}});
+  add(q,'first');
+  const {items}=add(q,'last');
+  for(const action of ['edit','up','remove']){
+    blockCommit(file,()=>check.throws(()=>q.change({action,id:items[1].id,threadId:'x',text:'changed'})));
+    check.deepEqual(q.list('x').items,items);
+    check.deepEqual(load().list('x').items,items);
+  }
+}));
+
+generated('burst of unrelated events during delivery cannot skip or replay accepted items',
+  fc.record({
+    noise:fc.array(fc.constantFrom('stale','foreign','duplicate','otherReceipt'),{maxLength:16}),
+    acceptedFirst:fc.boolean(),rpcFails:fc.boolean(),status:fc.constantFrom('completed','failed','interrupted')
+  }),async({noise,acceptedFirst,rpcFails,status})=>{
+    const gate=Promise.withResolvers(),calls=[];
+    const q=setup(p=>{
+      calls.push(p.clientUserMessageId);
+      return calls.length===1?gate.promise:{turn:{id:'c'}};
+    });
+    const first=add(q,'same').items[0],second=add(q,'same').items[1];
+    const pending=done(q);
+    q.started({threadId:'x',turn:{id:'b'}});
+    const ack=clientId=>q.accepted({threadId:'x',turnId:'b',item:{type:'userMessage',clientId}});
+    if(acceptedFirst)ack(first.id);
+    for(const action of noise){
+      if(action==='stale')await done(q,'a');
+      if(action==='foreign')await q.completed({threadId:'y',turn:{id:'b',status:'completed'}});
+      if(action==='duplicate')q.started({threadId:'x',turn:{id:'b'}});
+      if(action==='otherReceipt')ack('unrelated');
+    }
+    await done(q,'b',status);
+    await ack(first.id);
+    if(rpcFails)gate.reject(Error('late response'));else gate.resolve({turn:{id:'b'}});
+    await pending;
+    check.deepEqual(calls,status==='completed'?[first.id,second.id]:[first.id]);
+    check.deepEqual(q.list('x').items,status==='completed'?[]:[second]);
+  });
+
+fault('disk outage during acceptance plus late timeout pauses the tail without replaying the head',()=>temporary(async root=>{
+  const file=root+'/queue.json',gate=Promise.withResolvers(),calls=[];
+  const q=new TurnQueue(p=>{calls.push(p.clientUserMessageId);return gate.promise},()=>{},file);
+  q.started({threadId:'x',turn:{id:'a'}});
+  const first=add(q,'first').items[0],tail=add(q,'tail').items[1];
+  const pending=done(q);
+  q.started({threadId:'x',turn:{id:'b'}});
+  blockCommit(file,()=>q.accepted({threadId:'x',turnId:'b',item:{type:'userMessage',clientId:first.id}}));
+  gate.reject(Error('timeout'));
+  await pending;
+  await done(q,'b');
+  check.deepEqual(calls,[first.id]);
+  check.ok(q.list('x').error);
+  check.deepEqual(new TurnQueue(check.fail,()=>{},file).list('x').items,[tail]);
+}));

@@ -1,4 +1,4 @@
-import {fc,check,generated,rules,fault,matrix,temporary} from './support.js';
+import {fc,check,generated,rules,fault,matrix,temporary,blockCommit} from './support.js';
 import {Schedules} from '../../schedules.js';
 const base={action:'add',text:'fixture',time:'08:30'};
 generated('daily schedule accepts only valid times',fc.tuple(fc.integer({min:0,max:30}),fc.integer({min:0,max:70})),([hh,mm])=>temporary(root=>{
@@ -31,4 +31,51 @@ fault('restart during unresolved run pauses future executions',()=>temporary(asy
   await restored.tick(new Date(2026,1,2,8,30));
   check.equal(restored.jobs[0].enabled,false);
   check.equal(restored.jobs[0].runs.length,1);
+}));
+
+fault('a rejected add cannot become a runnable job when storage comes back',()=>temporary(async root=>{
+  const file=root+'/daily.json',calls=[];
+  const s=new Schedules(file,[root],async method=>{calls.push(method);return {thread:{id:'t'}}});
+  blockCommit(file,()=>check.throws(()=>s.change({...base,cwd:root})));
+  await s.tick(new Date(2026,1,1,8,30));
+  check.deepEqual(calls,[]);
+  s.change({...base,cwd:root});
+  check.equal(new Schedules(file,[root],check.fail).jobs.length,1);
+}));
+
+fault('a failed dispatch checkpoint leaves one-shot work retryable',()=>temporary(async root=>{
+  const file=root+'/once.json',calls=[];
+  const s=new Schedules(file,[root],async method=>{calls.push(method);return {thread:{id:'t'}}});
+  s.change({...base,cwd:root,frequency:'once',date:'2026-02-01'});
+  const now=new Date(2026,1,1,8,30);
+  let failed;
+  blockCommit(file,()=>{failed=s.tick(now)});
+  await check.rejects(failed);
+  check.deepEqual(calls,[]);
+  await s.tick(now);
+  check.deepEqual(calls,['thread/start','turn/start']);
+}));
+
+fault('terminal event followed by late RPC timeout, duplicate tick and restart',()=>temporary(async root=>{
+  for(const status of ['completed','failed','interrupted']){
+    const file=root+'/'+status+'.json',gate=Promise.withResolvers(),sent=Promise.withResolvers();
+    const calls=[];
+    const load=()=>new Schedules(file,[root],async method=>{
+      calls.push(method);
+      if(method==='thread/start')return {thread:{id:'current'}};
+      sent.resolve();
+      return gate.promise;
+    });
+    const s=load(),now=new Date(2026,1,1,8,30);
+    s.change({...base,cwd:root});
+    const pending=s.tick(now);
+    await sent.promise;
+    s.completed({threadId:'current',turn:{id:'t',status}});
+    gate.reject(Error('late timeout'));
+    await pending;
+    const restored=load();
+    await restored.tick(now);
+    check.equal(restored.jobs[0].runs[0].status,status);
+    check.deepEqual(calls,['thread/start','turn/start']);
+  }
 }));

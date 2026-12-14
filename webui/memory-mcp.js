@@ -47,8 +47,11 @@ export class MemoryService {
   async change(p){
     if(p.action==='provider'){
       if(!providers.includes(p.provider))throw Error('不支持该记忆服务。');
+      const {epoch}=this.prefs();
       if(p.provider==='socket')await this.remote();
-      this.store.db.query('UPDATE preferences SET provider=?').run(p.provider);
+      const update=this.store.db.query(`UPDATE preferences SET provider=?
+        WHERE id=1 AND (SELECT epoch FROM memory_clock WHERE id=1)=?`).run(p.provider,epoch);
+      if(!update.changes)throw Error('记忆设置已变化，请刷新后重新选择。');
       p={action:'list'};
     }
     if(p.action==='capture'&&typeof p.capture==='boolean'){
@@ -64,11 +67,13 @@ export class MemoryService {
     if(p.action==='import')p.items.forEach(item=>validate(item.text));
     try{
       const result=prefs.provider==='builtin'?this.store.change(p):await this.remote('memory_manage',p);
+      if(prefs.provider==='socket'&&this.prefs().epoch!==prefs.epoch)
+        throw Error('记忆设置已变化，请刷新后检查结果。');
       if(!Array.isArray(result.items)||typeof result.enabled!=='boolean')throw Error('无效的记忆服务响应。');
       return {...result,...prefs};
     }catch(e){
       if(p.action!=='list')throw e;
-      return {...prefs,error:e.message,items:[],enabled:false};
+      return {...this.prefs(),error:e.message,items:[],enabled:false};
     }
   }
   async recall({threadId,cwd,query}){

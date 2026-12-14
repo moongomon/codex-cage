@@ -18,6 +18,7 @@ python3 scripts/related_tests.py --path scripts/accounts.py
 | --- | --- |
 | `fast` | Affected logic and configuration checks, skipping the heavy app DOM fixtures |
 | `related` (default) | Affected tests including relevant DOM fixtures, with build checks for entrypoints |
+| `resilience` | Only mapped fault, rule and generated suites. Skips the build and heavy app DOM fixtures |
 | `browser` | Selected standalone Playwright tests only. Requires Chromium and its system libraries |
 
 From `webui/`, `bun run test` uses the same selector. Use `--help` to list scopes. Repeat `--scope` or `--path` to combine features or paths. Paths are repository-relative. A preview lists commands without executing them. An empty plan does not establish coverage. Review the plan for changes to large entrypoints and update the selector when adding a feature. Tests that use a running workspace or model require separate setup.
@@ -35,6 +36,10 @@ python3 scripts/related_tests.py --all-offline --level browser
 ```
 
 The first command includes the WebUI build check, mapped Bun suites and Python fixtures. It requires Git and Docker Compose for local fixtures. The browser command runs only the standalone browser fixtures. Neither command starts a production deployment or sends prompts to a live model.
+
+For a quick combination check, run `python3 scripts/related_tests.py --scope queue --scope schedules --level resilience`. Increase `CAGE_RUNS` and change `CAGE_SEED` to explore different traces. The selector reports elapsed time per command and cumulative wall time, including a failed command. Dry runs only list the plan. Compare like-for-like scopes and run counts. A focused run does not replace the related regression.
+
+The queue fixtures combine duplicate notifications, completion before the RPC response, late failures, disconnects, retries and disk write failures. The scheduler fixtures check whether a failed save can launch a rejected job or consume a one-shot job. Memory fixtures hold provider responses until a second workstation has disabled memory. These orderings use explicit promise gates instead of sleeping.
 
 The generated WebUI properties default to 80 cases per test with seed 20261214. To replay a failure, run the failing file and test name alone, with the printed seed and shrink path and the original run count. For example, from `webui/` use `CAGE_SEED=42005 CAGE_RUNS=500 CAGE_PATH='0:1' bun test ./tests/resilience/queue.test.js -t 'generated: add'`, replacing the example values with those from the failure. Memory uses its [own replay variables](docs/local-memory.md). Python fixtures use a fixed seed and temporary directories.
 

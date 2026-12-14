@@ -1,11 +1,16 @@
-import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 
 export function saveState(file,data){
   mkdirSync(dirname(file),{recursive:true,mode:0o700});
   const tmp=file+'.'+crypto.randomUUID();
-  writeFileSync(tmp,JSON.stringify(data),{flag:'wx',mode:0o600});
-  renameSync(tmp,file);
+  try{
+    writeFileSync(tmp,JSON.stringify(data),{flag:'wx',mode:0o600});
+    renameSync(tmp,file);
+  }catch(error){
+    if(error.code!=='EEXIST')try{unlinkSync(tmp)}catch{}
+    throw error;
+  }
 }
 
 export function accountState(home,codexHome,worker){

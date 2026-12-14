@@ -23,6 +23,14 @@ class Selection(unittest.TestCase):
             browser = self.commands(path, level="browser")
             self.assertEqual(browser[1:], ["bun tests/task-center.e2e.mjs"])
 
+    def test_resilience_excludes_unrelated_dom_and_build_steps(self):
+        commands = self.commands(scopes=['queue', 'schedules', 'memory'], level='resilience')
+        self.assertEqual(len(commands), 1)
+        for name in ('resilience/queue', 'resilience/schedules', 'memory-chaos', 'memory-model'):
+            self.assertIn(name + '.test.js', commands[0])
+        self.assertNotIn('turn-working', commands[0])
+        self.assertIn('test_feature_resilience.py', self.commands(scopes=['tools'], level='resilience')[0])
+
     def test_memory_faults_and_model_run_with_backend(self):
         for name in ('memory-policy','memory-mcp','local-memory','memory-stdio'):
             commands = ' '.join(self.commands('webui/' + name + '.js'))

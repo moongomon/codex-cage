@@ -11,7 +11,7 @@ export class TurnQueue {
   }
   disconnected(){
     for(const [id,queue] of this.#threads){
-      queue.turn=null;
+      queue.turn=null;queue.earlyEnd=null;
       if(queue.sending)queue.items.unshift(queue.sending);
       queue.sending=null;
       queue.busy=null;
@@ -32,9 +32,21 @@ export class TurnQueue {
     }
     saveState(this.#file,{revision:this.#revision,entries});
   }
-  #publish(id){
+  #publish(id,rollback){
     this.#revision++;
-    this.#persist();
+    try{this.#persist()}catch(error){
+      if(rollback){
+        this.#revision--;
+        rollback();
+        throw error;
+      }
+      // Server events cannot be undone. Pause delivery until storage recovers.
+      const q=this.#threads.get(id);
+      if(q){
+        if(q.sending){q.items.unshift(q.sending);q.sending=q.busy=null}
+        q.error='队列保存失败，请核对历史消息后重试。';
+      }
+    }
     const snapshot=this.list(id);
     this.notify(snapshot);
     return snapshot;
@@ -62,6 +74,7 @@ export class TurnQueue {
     const queue=this.#threads.get(threadId);
     if(action==='list')return this.list(threadId);
     if(!queue)throw Error('任务已结束，请直接发送。');
+    const previous=queue.items.slice();
     if(action==='add'){
       if(!turnId||queue.turn!==turnId||queue.error)throw Error('任务状态已变化，请刷新会话。');
       if(queue.items.length>=20||!input?.[0]?.text?.trim())throw Error('请检查队列长度和消息内容。');
@@ -70,7 +83,10 @@ export class TurnQueue {
       const i=queue.items.findIndex(item=>item.id===id);
       if(i<0||queue.busy)throw Error('队列已变化。');
       if(action==='remove')queue.items.splice(i,1);
-      else if(action==='edit'&&text?.trim())queue.items[i].input[0].text=text.trim();
+      else if(action==='edit'&&text?.trim()){
+        const item=queue.items[i];
+        queue.items[i]={...item,input:[{...item.input[0],text:text.trim()},...item.input.slice(1)]};
+      }
       else if(action==='up'&&i>0)queue.items.splice(i-1,0,queue.items.splice(i,1)[0]);
       else if(action==='retry'&&i===0&&queue.error&&!queue.turn){
         void this.advance(threadId,queue);
@@ -79,7 +95,10 @@ export class TurnQueue {
       else throw Error('无法更新队列。');
       if(!queue.items.length&&!queue.turn)this.#threads.delete(threadId);
     }
-    return this.#publish(threadId);
+    return this.#publish(threadId,()=>{
+      queue.items=previous;
+      this.#threads.set(threadId,queue);
+    });
   }
   started({threadId,turn}){
     if(!threadId||!turn?.id)return;
@@ -97,6 +116,7 @@ export class TurnQueue {
       queue.sending=null;
       if(!queue.turn)queue.turn=turnId;
       this.#publish(threadId);
+      if(queue.earlyEnd&&queue.earlyEnd.id===turnId)return this.completed({threadId,turn:queue.earlyEnd});
     }else if(queue.error&&queue.items[0]?.id===item.clientId){
       queue.items.shift();
       queue.error=null;
@@ -105,34 +125,45 @@ export class TurnQueue {
   }
   async completed({threadId,turn}){
     const queue=this.#threads.get(threadId);
-    if(!queue||queue.turn!==turn?.id)return;
+    if(!queue||!turn?.id||queue.turn!==turn.id)return;
+    // Wait for the exact client receipt or start response before advancing.
+    if(queue.busy){queue.earlyEnd={id:turn.id,status:turn.status};return}
+    queue.earlyEnd=null;
     this.#lastFinished={id:turn.id,status:turn.status};
     queue.turn=null;
     if(!queue.items.length){this.#threads.delete(threadId);return;}
     if(turn.status==='completed'&&!queue.error)return this.advance(threadId,queue);
-    queue.error='上一轮没有正常完成，队列已暂停';
+    queue.error??='上一轮没有正常完成，队列已暂停';
     this.#publish(threadId);
   }
   async advance(threadId,queue){
     if(queue.busy||!queue.items.length)return;
-    const item=queue.items.shift();
+    // Retries reuse the client ID. Object identity distinguishes RPC attempts.
+    const item={...queue.items.shift()};
     queue.busy=item.id;queue.sending=item;queue.error=null;
     // Publish before awaiting the app-server. A turn can start before its RPC returns.
     this.#publish(threadId);
+    if(queue.sending!==item)return;
     try{
       const {model,effort,collaborationMode}=item.settings||{};
       const result=await this.start({threadId,clientUserMessageId:item.id,input:item.input,model,effort,collaborationMode});
-      if(queue.busy===item.id&&!queue.turn){
+      if(queue.sending===item&&queue.earlyEnd&&result?.turn?.id===queue.earlyEnd.id){
+        queue.busy=queue.sending=null;
+        this.#publish(threadId);
+        return this.completed({threadId,turn:queue.earlyEnd});
+      }
+      if(queue.sending===item&&!queue.turn){
         if(!result?.turn?.id)throw Error('未能确认任务是否已启动，请先检查对话。');
         queue.turn=result.turn.id;
       }
     }catch(e){
-      if(queue.busy===item.id){
+      if(queue.sending===item){
+        if(queue.earlyEnd?.id===queue.turn){queue.turn=null;queue.earlyEnd=null}
         queue.items.unshift(item);
         queue.error=e.message;
       }
     }finally{
-      if(queue.busy===item.id){
+      if(queue.sending===item){
         queue.busy=null;
         queue.sending=null;
         this.#publish(threadId);

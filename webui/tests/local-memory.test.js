@@ -5,7 +5,11 @@ import {join} from 'node:path';
 import {MemoryService} from '../memory-mcp.js';
 
 async function fixture(run){
-  const dir=mkdtempSync(join(tmpdir(),'memory-'));
+  // These tests need a shared file, not disk latency. Crash recovery still uses
+  // the regular temporary filesystem in memory-chaos.test.js.
+  let dir;
+  try{dir=mkdtempSync('/dev/shm/cage-memory-')}
+  catch{dir=mkdtempSync(join(tmpdir(),'memory-'))}
   const a=new MemoryService(dir),b=new MemoryService(dir);
   try{await run(a,b)}finally{a.store.db.close();b.store.db.close();rmSync(dir,{recursive:true,force:true})}
 }

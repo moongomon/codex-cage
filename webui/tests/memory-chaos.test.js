@@ -75,3 +75,30 @@ test('MCP truncated JSON, stall and disconnect never replace a working provider'
   expect(api.prefs().provider).toBe('builtin');
   expect(await list(api)).toEqual(['keep']);
 }),10000);
+
+test('a delayed provider probe cannot undo another worker disabling memory',()=>isolated(async(api,home)=>{
+  const other=new MemoryService(home),gate=Promise.withResolvers();
+  try{
+    api.remote=async name=>name?{enabled:true,items:[]}:gate.promise;
+    const switching=api.change({action:'provider',provider:'socket'});
+    await other.change({action:'provider',provider:'off'});
+    gate.resolve();
+    await expect(switching).rejects.toThrow();
+    expect(other.prefs().provider).toBe('off');
+  }finally{other.store.db.close()}
+}));
+
+test('in-flight MCP listings are discarded after a cross-worker switch',()=>isolated(async(api,home)=>{
+  const other=new MemoryService(home),gate=Promise.withResolvers();
+  try{
+    api.remote=async()=>({enabled:true,items:[]});
+    await api.change({action:'provider',provider:'socket'});
+    api.remote=()=>gate.promise;
+    const stale=api.change({action:'list'});
+    await other.change({action:'provider',provider:'off'});
+    gate.resolve({enabled:true,items:[{text:'old'}]});
+    const result=await stale;
+    expect(result.items).toEqual([]);
+    expect(result.provider).toBe('off');
+  }finally{other.store.db.close()}
+}));

@@ -25,6 +25,9 @@ export class Schedules {
   snapshot(){return {jobs:this.jobs,zone:Intl.DateTimeFormat().resolvedOptions().timeZone}}
   change(params){
     const {action,id,cwd,text,time,frequency='daily',date,weekday,model,effort,worktree}=params;
+    // Keep live job/run references intact if a concurrent run is awaiting RPC.
+    const previous=this.jobs.slice();
+    let undo=()=>{this.jobs=previous};
     if(action==='add'){
       if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!text?.trim()||text.length>8000||this.jobs.length>=30)
         throw Error('请检查任务内容、时间和数量。');
@@ -46,12 +49,16 @@ export class Schedules {
         this.jobs.splice(this.jobs.indexOf(job),1);
       }else if(action==='toggle'){
         if(job.frequency==='once'&&job.runs.some(r=>!r.manual))throw Error('该一次性任务已执行，可手动再次运行。');
+        const old={...job};
+        undo=()=>Object.assign(job,old);
         job.enabled=!job.enabled;delete job.needsOwner;
       }else if(action==='read'){
+        const flags=job.runs.map(r=>r.unread);
+        undo=()=>job.runs.forEach((run,i)=>{run.unread=flags[i]});
         for(const run of job.runs)if(!params.runId||run.id===params.runId)run.unread=false;
       }else throw Error('未知操作');
     }
-    if(action!=='list')this.save();
+    if(action!=='list')try{this.save()}catch(error){undo();throw error}
     return this.snapshot();
   }
   async tick(now=new Date()){
@@ -70,9 +77,14 @@ export class Schedules {
   async start(job,now,manual){
     if(job.runs.some(active))throw Error('此任务正在运行。');
     const run={id:crypto.randomUUID(),day:now.toDateString(),startedAt:now.getTime(),manual,status:'启动中'};
+    const previousRuns=job.runs.slice(),wasEnabled=job.enabled;
     job.runs.unshift(run);job.runs.length=Math.min(job.runs.length,30);
     if(job.frequency==='once'&&!manual)job.enabled=false;
-    this.save();
+    try{this.save()}catch(error){
+      job.runs=previousRuns;
+      job.enabled=wasEnabled;
+      throw error;
+    }
     try{
       let cwd=this.directory(job.cwd);
       if(job.worktree){
@@ -92,8 +104,11 @@ export class Schedules {
       const response=await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}],...model,...(job.effort?{effort:job.effort}:{})});
       run.turnId=response?.turn?.id;
     }catch(e){
-      if(e.code==='login_required'||job.worktree)job.enabled=false;
-      run.status='启动失败 · '+e.message;run.unread=true;run.endedAt=Date.now();
+      // A completed notification can arrive before the start RPC times out.
+      if(active(run)){
+        if(e.code==='login_required'||job.worktree)job.enabled=false;
+        run.status='启动失败 · '+e.message;run.unread=true;run.endedAt=Date.now();
+      }
     }
     this.save();
   }
