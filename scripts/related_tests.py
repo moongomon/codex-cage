@@ -19,7 +19,7 @@ UNITS = {
     "tasks": "task-center account-hub",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
-    "accounts": "account-hub account-health profile-security profile-service",
+    "accounts": "account-hub account-health quota-history profile-security profile-service",
     "history": "thread-import shared-conversations history-mcp turn-working",
     "queue": "turn-queue turn-working",
     "drafts": "turn-working",

@@ -8,6 +8,7 @@ import {serveHistory,historyCall} from './history-mcp.js';
 import {historyTools} from './history-tools.js';
 import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
+import {QuotaHistory} from './quota-history.js';
 import {AccountHealth} from './account-health.js';
 import {MemoryService} from './memory-mcp.js';
 import {Conversations} from "./shared-conversations.js";
@@ -116,6 +117,7 @@ const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
 const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+const quotaHistory=worker?new QuotaHistory(codexHome):null;
 const accountHealth=worker?new AccountHealth(codexHome):null;
 if(accountHealth)setInterval(()=>{
   if(accountHealth.turns.size)accountHealth.snapshot();
@@ -409,6 +411,11 @@ async function dispatchBrowserMessage(message: any) {
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       if(message.method==='host/memory'&&params.topic)throw Error('自动记忆仅由回合钩子写入。');
+      if(message.method==='account/rateLimits/read'&&params.includeUsageHistory===true){
+        const usage=await request(message.method,{});
+        const estimate=await quotaHistory?.summary(usage).catch(()=>null);
+        return {type:'rpc/result',id,result:{...usage,cageUsageEstimate:estimate}};
+      }
       const result = message.method === 'host/memory' ? await localMemory().change(params)
         : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
         : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)

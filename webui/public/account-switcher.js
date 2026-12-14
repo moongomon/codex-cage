@@ -28,6 +28,19 @@ export function usageText(usage) {
     }).join('\n');
 }
 
+export function cumulativeUsage(estimate){
+  if(!Number.isFinite(estimate?.percent)||!Number.isFinite(estimate.usd))return null;
+  const since=new Date(estimate.since*1000).toISOString().slice(0,10);
+  const amount=(value,count)=>count===0?'无记录':value.toFixed(1)+'%';
+  const notes=['自 '+since+' 起的可用记录（UTC）',
+    '累计周额度 '+amount(estimate.weekly,estimate.weekCount)+' · 5 小时额度 '+amount(estimate.short,estimate.shortCount),
+    '1 个月按 4.348 周、20 美元折算。重叠时只计周额度，累计可超过 100%。'];
+  if(estimate.extra>0)notes.push('缺少周记录时，按 5 小时用量的 15.65% 换算，累计补计 '+estimate.extra.toFixed(1)+'% 周额度。');
+  if(estimate.partial)notes.push('部分记录读取或保存失败。');
+  notes.push('仅估算 Plus 订阅额度等值，不代表实际扣费。历史缺失可能导致低估。');
+  return {label:'累计约用掉月额度的 '+estimate.percent.toFixed(1)+'% · 折合 '+estimate.usd.toFixed(2)+' 美元',detail:notes.join('\n')};
+}
+
 export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages}) {
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
@@ -136,8 +149,14 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         const quota=node('small');
         quota.append(skeleton('正在读取额度…','inline'));
         card.insertBefore(quota,actions);
-        const usage=await rpc(profile,'account/rateLimits/read').catch(()=>null);
+        const usage=await rpc(profile,'account/rateLimits/read',{includeUsageHistory:true}).catch(()=>null);
         quota.textContent=usageText(usage)||'暂无额度数据';
+        const estimate=cumulativeUsage(usage?.cageUsageEstimate);
+        if(estimate){
+          const history=node('details');
+          history.append(node('summary',estimate.label),node('small',estimate.detail));
+          card.insertBefore(history,actions);
+        }else if(usage&&identity.planType==='plus')quota.append('\n累计月用量估算暂不可用');
       }
     } catch { detail.textContent='工作站离线或无法读取状态'; }
   }

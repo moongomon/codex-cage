@@ -33,7 +33,15 @@ try{
     if(path.endsWith('/api/profile/activity'))return json({connected:true,running:0,
       health:path.startsWith('/_profiles/default/')?health:null});
     if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
-    if(path.endsWith('/api/account'))return json({type:'unknown'});
+    if(path.endsWith('/api/account'))return json({type:'chatgpt',displayName:'ChatGPT',planType:'plus'});
+    if(path.endsWith('/api/rpc')&&req.postDataJSON().method==='account/rateLimits/read'){
+      assert.equal(req.postDataJSON().params.includeUsageHistory,true);
+      const weekly=path.startsWith('/_profiles/default/')?450:75;
+      return json({type:'rpc/result',result:{
+        rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
+        cageUsageEstimate:{weekly,short:90,since:1797174000,percent:weekly/4.348,usd:weekly/4.348*0.2}
+      }});
+    }
     if(path.endsWith('/api/rpc'))return json({type:'rpc/result',result:{data:[]}});
     if(path.startsWith('/_profiles/'))return json({});
     if(!/^\/[a-z.0-9-]*$/.test(path))return route.fulfill({status:404});
@@ -76,6 +84,11 @@ try{
   await page.locator('.account-switcher section').nth(1).filter({hasText:'工作'}).waitFor();
   assert.equal(await page.locator('.account-switcher section').count(),2);
   assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
+  const total=modal.locator('.current summary').filter({hasText:'103.5% · 折合 20.70 美元'});
+  await total.click();
+  await modal.locator('.current').getByText(/累计周额度 450.0%/).waitFor();
+  await modal.locator('section:not(.current) summary').filter({hasText:'17.2% · 折合 3.45 美元'}).waitFor();
+  await total.click();
   const marker=modal.locator('.current .account-health');
   await marker.getByText('疑似软封禁').waitFor();
   assert.equal(await modal.locator('section:not(.current) .account-health:visible').count(),0);
