@@ -416,11 +416,17 @@
   <div class="image-viewer-card">
     <div class="image-viewer-toolbar">
       <div class="image-viewer-heading"><strong id="imageViewerTitle">Image</strong><span id="imageViewerPath"></span></div>
+      <div class="image-zoom">
+        <button type="button" class="icon-button" id="imageZoomOut" title="Zoom out" aria-label="Zoom out"><span class="icon-slot" data-icon="minus"></span></button>
+        <output id="imageScale" aria-live="off">100%</output>
+        <button type="button" class="icon-button" id="imageZoomIn" title="Zoom in" aria-label="Zoom in"><span class="icon-slot" data-icon="plus"></span></button>
+        <button type="button" class="icon-button" id="imageReset" title="Reset view" aria-label="Reset view"><span class="icon-slot" data-icon="fitView"></span></button>
+      </div>
       <a class="icon-button" id="imageViewerOriginal" target="_blank" rel="noopener noreferrer" title="Open original" aria-label="Open original"><span class="icon-slot" data-icon="externalLink"></span></a>
       <button class="icon-button" id="closeImageViewer" type="button" aria-label="Close image viewer"><span class="icon-slot" data-icon="x"></span></button>
     </div>
     <div class="image-viewer-stage">
-      <img id="imageViewerImage" alt="">
+      <img id="imageViewerImage" alt="" draggable="false" hidden>
       <div class="image-viewer-error" id="imageViewerError" hidden>Image could not be loaded.</div>
     </div>
   </div>

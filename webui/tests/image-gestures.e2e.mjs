@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import {withPanel} from './panel-fixture.mjs';
+
+await withPanel(()=>undefined,async page=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const png=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=600;canvas.height=400;
+    canvas.getContext('2d').fillRect(30,20,20,20);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.route('**/api/images/local?*',route=>route.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')}));
+  await page.click('#toggleSidePanel');await page.click('#newTab');
+  await page.click('[data-side-panel-action=files]');
+  const preview=page.locator('.file-actions').getByText('预览');
+  const image=page.locator('#imageViewerImage');
+  await preview.click();
+  await image.waitFor();
+  const first=await image.boundingBox();
+  assert.equal(first.width,600);
+  for(const selector of ['#imageViewer','.image-viewer-stage','#imageViewerImage']){
+    assert.equal(await page.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  }
+  const x=first.x+180,y=first.y+100;
+  await page.mouse.move(x,y);
+  await page.mouse.wheel(0,-250);
+  await page.waitForFunction(()=>document.querySelector('#imageViewerImage').getBoundingClientRect().width>600);
+  const zoomed=await image.boundingBox();
+  assert.ok(Math.abs(zoomed.x+zoomed.width*.3-x)<1);
+  assert.ok(Math.abs(zoomed.y+zoomed.height*.25-y)<1);
+  await page.mouse.down();
+  await page.mouse.move(x+100,y-55,{steps:4});
+  await page.mouse.up();
+  const dragged=await image.boundingBox();
+  assert.ok(Math.abs(dragged.x-zoomed.x-100)<1&&Math.abs(dragged.y-zoomed.y+55)<1);
+  await page.mouse.wheel(0,250);
+  await page.waitForFunction(()=>document.querySelector('#imageScale').textContent==='100%');
+  await page.mouse.dblclick(x,y);
+  assert.deepEqual(await image.boundingBox(),first);
+  await page.click('#imageZoomIn');
+  assert.equal((await image.boundingBox()).width,750);
+  await page.keyboard.press('Escape');
+  await preview.click();
+  await image.waitFor();
+  assert.deepEqual(await image.boundingBox(),first);
+  await page.setViewportSize({width:320,height:480});
+  assert.ok((await image.boundingBox()).width<=320);
+  await page.click('#imageZoomIn');
+  await page.click('#imageReset');
+  assert.equal(await page.locator('#imageScale').textContent(),'100%');
+  const mobile=await image.boundingBox();
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  const touch=(type,...xs)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y:240,id}))});
+  await touch('touchStart',120,200);
+  await touch('touchMove',80,240);
+  await touch('touchEnd');
+  await page.waitForFunction(()=>document.querySelector('#imageScale').textContent==='200%');
+  assert.ok(Math.abs((await image.boundingBox()).width-mobile.width*2)<1);
+  await page.keyboard.press('0');
+  assert.deepEqual(await image.boundingBox(),mobile);
+  await cdp.detach();
+  assert.ok(await page.locator('#imageViewer .image-viewer-toolbar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+},path=>path==='/api/folders'?{json:{folders:[],files:[{name:'alpha.png',path:'/workspace/demo/alpha.png'}]}}:undefined);
+console.log('PASS transparent file preview, cursor zoom, pan, pinch, reset and narrow screens');

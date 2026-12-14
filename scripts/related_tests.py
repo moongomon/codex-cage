@@ -47,10 +47,11 @@ BROWSERS = {
     "history": "history-drafts questions",
     "drafts": "history-drafts file-download",
     "queue": "history-drafts questions",
-    "files": "file-download",
+    "files": "file-download image-gestures",
 }
 EXTRA = {
     "browser-tools": "browser",
+    "image-viewer": "files ui",
     "session-tools": "session",
     "service-worker": "session",
     "manifest": "session",

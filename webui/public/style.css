@@ -1392,3 +1392,23 @@ dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:h
   :where(button,[role=status])[aria-busy=true]:not(:has(.skeleton)){animation:busy-line 1.2s ease-in-out infinite alternate}
 }
 @keyframes busy-line{to{background-position:100% 100%}}
+
+/* Keep transparent pixels clear over a dimmed view of the workspace. */
+#imageViewer,#imageViewer .image-viewer-stage,#imageViewerImage{
+  background:transparent;box-shadow:none;border:0;
+}
+#imageViewer::backdrop{background:rgb(12 14 18 / 55%);backdrop-filter:blur(6px)}
+#imageViewer .image-viewer-toolbar{background:rgb(20 21 24 / 82%);gap:4px}
+#imageViewer .image-viewer-stage{
+  grid-template:100% / 100%;overflow:clip;touch-action:none;user-select:none;
+}
+#imageViewer .image-viewer-stage:has(img:not([hidden])){cursor:grab}
+#imageViewer .image-viewer-stage.dragging{cursor:grabbing}
+#imageViewerImage{transform-origin:center;user-select:none}
+.image-zoom{display:flex;align-items:center;flex:none;gap:2px}
+#imageScale{min-width:5ch;text-align:center;font:12px var(--mono);font-variant-numeric:tabular-nums}
+@media(max-width:480px){
+  #imageViewer .image-viewer-toolbar{gap:0;padding-inline:8px}
+  #imageViewer .image-zoom{gap:0}
+  #imageViewer .icon-button{flex:0 0 34px;width:34px}
+}
