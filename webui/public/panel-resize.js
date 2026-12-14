@@ -12,17 +12,23 @@ export function panelLayout(width, {left, right}, {overlay, split, mobile, open}
   };
 }
 
+export function bottomLayout(viewport, saved) {
+  const min = 104;
+  const max = Math.max(min, Math.floor(viewport) - 260);
+  return {height: clamp(saved ?? Math.min(0.34 * viewport, 300), min, max), min, max};
+}
+
 export function installPanelResize() {
   const body = document.body;
-  const widths = {};
+  const sizes = {};
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    for (const side of ['left', 'right']) {
-      if (Number.isFinite(saved?.[side])) widths[side] = saved[side];
+    for (const side of ['left', 'right', 'bottom']) {
+      if (Number.isFinite(saved?.[side])) sizes[side] = saved[side];
     }
   } catch { /* Use the defaults when storage is unavailable. */ }
   function save() {
-    try { localStorage.setItem(storageKey, JSON.stringify(widths)); } catch { /* Session only. */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(sizes)); } catch { /* Session only. */ }
   }
 
   const handles = [];
@@ -33,24 +39,26 @@ export function installPanelResize() {
     const overlay = width <= 1200;
     const open = body.matches('.side-panel-open,.summary-panel-open');
     const split = body.classList.contains('review-split-open');
-    layout = panelLayout(width, widths, {mobile, overlay, open, split});
+    layout = panelLayout(width, sizes, {mobile, overlay, open, split});
+    layout.bottom = bottomLayout(window.visualViewport?.height ?? window.innerHeight, sizes.bottom);
+    body.style.setProperty('--bottom-panel-size', layout.bottom.height + 'px');
     if (width <= 720) {
       for (const prop of ['--sidebar-w', '--right-panel-w', '--overlay-width']) body.style.removeProperty(prop);
-      return;
+    } else {
+      body.style.setProperty('--sidebar-w', layout.left.width + 'px');
+      body.style.setProperty('--right-panel-w', (open && !overlay ? layout.right.width : 0) + 'px');
+      body.style.setProperty('--overlay-width', layout.right.width + 'px');
     }
-    body.style.setProperty('--sidebar-w', layout.left.width + 'px');
-    body.style.setProperty('--right-panel-w', (open && !overlay ? layout.right.width : 0) + 'px');
-    body.style.setProperty('--overlay-width', layout.right.width + 'px');
     for (const {handle, side} of handles) {
       const range = layout[side];
-      handle.setAttribute('aria-valuenow', range.width);
+      handle.setAttribute('aria-valuenow', range.height ?? range.width);
       handle.setAttribute('aria-valuemin', range.min);
       handle.setAttribute('aria-valuemax', range.max);
     }
   }
   function resize(side, value) {
     const {min, max} = layout[side];
-    widths[side] = clamp(value, min, max);
+    sizes[side] = clamp(value, min, max);
     update();
   }
   function finish(cancel = false) {
@@ -58,42 +66,48 @@ export function installPanelResize() {
     const {side, previous, handle, id} = drag;
     drag = null;
     if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
-    if (cancel) widths[side] = previous;
+    if (cancel) sizes[side] = previous;
     else save();
-    body.classList.remove('resizing-panel');
+    body.classList.remove('resizing-panel', 'resizing-bottom');
     update();
   }
   function addHandle(panelId, side, label) {
     const panel = document.getElementById(panelId);
+    const bottom = side === 'bottom';
+    const axis = bottom ? 'clientY' : 'clientX';
+    const dimension = bottom ? 'height' : 'width';
     const handle = document.createElement('div');
     handle.className = 'panel-resizer';
     handle.tabIndex = 0;
     handle.setAttribute('role', 'separator');
-    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
     handle.setAttribute('aria-controls', panelId);
     handle.setAttribute('aria-label', label);
-    handle.title = '拖动调整宽度，双击恢复默认';
+    handle.title = bottom ? '拖动调整高度，双击恢复默认' : '拖动调整宽度，双击恢复默认';
     const direction = side === 'left' ? 1 : -1;
     handle.onpointerdown = e => {
       if (drag || !e.isPrimary || e.button !== 0) return;
       e.preventDefault();
       handle.setPointerCapture(e.pointerId);
-      drag = {handle, side, id: e.pointerId, start: e.clientX,
-        width: panel.getBoundingClientRect().width, previous: widths[side]};
+      drag = {handle, side, id: e.pointerId, start: e[axis],
+        size: panel.getBoundingClientRect()[dimension], previous: sizes[side]};
       body.classList.add('resizing-panel');
+      body.classList.toggle('resizing-bottom', bottom);
     };
     handle.onpointermove = e => {
-      if (drag?.id === e.pointerId) resize(side, drag.width + direction * (e.clientX - drag.start));
+      if (drag?.id === e.pointerId) resize(side, drag.size + direction * (e[axis] - drag.start));
     };
     handle.onpointerup = handle.onlostpointercapture = e => {
       if (drag?.id === e.pointerId) finish();
     };
     handle.onpointercancel = e => { if (drag?.id === e.pointerId) finish(true); };
-    handle.ondblclick = () => { delete widths[side]; update(); save(); };
+    handle.ondblclick = () => { delete sizes[side]; update(); save(); };
     handle.onkeydown = e => {
-      const {width, min, max} = layout[side];
+      const {[dimension]: size, min, max} = layout[side];
       const step = (e.shiftKey ? 40 : 10) * direction;
-      const keys = {ArrowLeft: width - step, ArrowRight: width + step, Home: min, End: max};
+      const keys = bottom
+        ? {ArrowUp: size - step, ArrowDown: size + step, Home: min, End: max}
+        : {ArrowLeft: size - step, ArrowRight: size + step, Home: min, End: max};
       if (!Object.hasOwn(keys, e.key)) return;
       e.preventDefault();
       resize(side, keys[e.key]);
@@ -105,6 +119,8 @@ export function installPanelResize() {
   addHandle('sidebar', 'left', '项目栏宽度');
   addHandle('sidePanel', 'right', '工具栏宽度');
   addHandle('summaryPanel', 'right', '摘要栏宽度');
+  addHandle('bottomPanel', 'bottom', '底栏高度');
+  window.visualViewport?.addEventListener('resize', update);
   window.addEventListener('blur', () => finish());
   window.addEventListener('resize', () => { finish(); update(); });
   window.addEventListener('keydown', e => {

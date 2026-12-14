@@ -23,7 +23,7 @@ export function matchShortcut(event,bindings){
   if(event.isComposing||event.repeat||event.altKey||!event.shiftKey||!(event.metaKey||event.ctrlKey))return;
   return Object.keys(bindings).find(action=>bindings[action]&&event.code==='Key'+bindings[action]);
 }
-export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,settings,activeTurn,taskNotifyEnabled,setTaskNotifyEnabled}){
+export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,foreign,settings,activeTurn}){
   const key=preferenceKey('workspace-appearance');
   const defaults={find:'F',voice:'V',prefs:'U',tasks:'T'};
   let prefs={};
@@ -35,7 +35,6 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
   };
   const save=()=>{localStorage.setItem(key,JSON.stringify(prefs));apply()};
   apply();
-  const options=document.querySelector('#userOptions');
   let recording=null,prediction,version=0,watched;
   function recordingState(active){
     const el=document.querySelector('#voiceInput');
@@ -83,22 +82,30 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
     }catch(e){container.append(node('small','记忆不可用 · '+e.message))}
   }
   function settingsControls(container,section){
-    const theme=choice('主题',[['auto','跟随系统'],['light','浅色'],['dark','深色']],prefs.theme||'auto');
-    const size=choice('对话字号',[12,14,15,16,17,18,20,22,24].map(n=>[String(n),n+' px']),String(prefs.size||16));
-    const lang=choice('识别语言',[['zh-CN','普通话'],['en-US','英语'],['zh-TW','繁体中文']],prefs.lang);
-    const voiceHint=node('small','语音由浏览器识别，可能使用其在线服务。识别结果保存在草稿中。');
-    theme.onchange=()=>{prefs.theme=theme.value;save()};
-    size.onchange=()=>{prefs.size=Number(size.value);save()};
-    lang.onchange=()=>{prefs.lang=lang.value;save()};
-    const notices=field('后台完成通知','','checkbox');
-    notices.checked=taskNotifyEnabled()&&window.Notification?.permission==='granted';
-    notices.onchange=async()=>{
-      await setTaskNotifyEnabled(notices.checked);
-      notices.checked=taskNotifyEnabled()&&window.Notification?.permission==='granted';
-    };
+    if(section==='general'){
+      const lang=choice('识别语言',[['zh-CN','普通话'],['en-US','英语'],['zh-TW','繁体中文']],prefs.lang);
+      lang.className='settings-select';
+      lang.onchange=()=>{prefs.lang=lang.value;save()};
+      const voice=node('label',null,'settings-row settings-select-row');
+      const copy=node('span');
+      copy.append(node('strong','语音识别语言'),node('small','浏览器可能使用在线服务识别语音，结果会加入草稿。'));
+      voice.append(copy,lang);
+      const memories=group('当前会话记忆');
+      memories.ontoggle=()=>{if(memories.open&&memories.childElementCount===1)void memory(memories,state.active)};
+      container.replaceChildren(node('div','语音与记忆','settings-section-title settings-section-spaced'),voice,memories);
+      return;
+    }
+    if(section==='appearance'){
+      const theme=choice('主题',[['auto','跟随系统'],['light','浅色'],['dark','深色']],prefs.theme||'auto');
+      const size=choice('对话字号',[12,14,15,16,17,18,20,22,24].map(n=>[String(n),n+' px']),String(prefs.size||16));
+      theme.onchange=()=>{prefs.theme=theme.value;save()};
+      size.onchange=()=>{prefs.size=Number(size.value);save()};
+      container.replaceChildren(row('主题',theme,'字号',size));
+      return;
+    }
     const shortcuts=group('快捷键 · Ctrl / ⌘ + Shift + 字母');
     const inputs={};
-    for(const [id,label] of Object.entries({find:'对话工具',voice:'语音输入',prefs:'偏好设置',tasks:'任务中心'})){
+    for(const [id,label] of Object.entries({find:'对话工具',voice:'语音输入',prefs:'设置',tasks:'任务中心'})){
       const input=field(label,bindings[id]);input.maxLength=1;inputs[id]=input;
       shortcuts.append(row(label,input));
     }
@@ -109,20 +116,8 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
       if(used.some(v=>!/^[A-Z]$/.test(v))||new Set(used).size!==used.length)throw Error('字母无效或重复。留空可取消绑定。');
       bindings=prefs.keys=next;save();shortcutStatus.textContent='快捷键已保存';
     },error=>shortcutStatus.textContent=error.message),shortcutStatus);
-    const memories=group('记忆');
-    memories.ontoggle=()=>{if(memories.open&&memories.childElementCount===1)void memory(memories,state.active)};
-    const appearance=row('主题',theme,'字号',size);
-    if(section==='appearance'){container.replaceChildren(appearance);return}
-    if(section==='shortcuts'){shortcuts.open=true;container.replaceChildren(shortcuts);return}
-    const label=node('label',null,'tool-row');
-    label.append(notices,'后台完成通知');
-    container.replaceChildren(row(node('strong','偏好设置'),button('关闭',()=>options.close())),
-      appearance,row('语音',lang),voiceHint,label,shortcuts,memories,
-      button('扩展与账号设置',()=>{options.close();settings()}));
-  }
-  function preferences(){
-    settingsControls(options);
-    if(!options.open)options.showModal();
+    shortcuts.open=true;
+    container.replaceChildren(shortcuts);
   }
   function observe(method,p){
     if(method==='thread/prediction/updated'&&prediction&&p.threadId===prediction.id&&p.sourceTurnId===prediction.turn){
@@ -157,7 +152,7 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
     });
     const mic=button(recording?'停止录音':'语音输入',voice);mic.id='voiceInput';
     panel.replaceChildren(row(picker,button('刷新',()=>load())),search,actions,row(mic,predict),predicted,info,results);
-    let thread,sequence=0,limit=60;
+    let thread,sequence=0,limit=60,syncing=false;
     async function resume(t){
       if(t.status?.type==='notLoaded')await rpc('thread/resume',{threadId:t.id,excludeTurns:true});
     }
@@ -172,13 +167,13 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
       if(!thread)return;
       const term=search.value.toLocaleLowerCase();
       const matches=messages(thread).filter(item=>item.text.toLocaleLowerCase().includes(term));
-      info.textContent=matches.length+' 条消息 · '+(thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8));
+      info.textContent=(syncing?'同步中 · ':'')+matches.length+' 条消息 · '+(thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8));
       results.replaceChildren();
       if(!matches.length)results.append(node('small',term?'没有找到匹配的消息，请换一个关键词。':'这段会话还没有文字消息。'));
       if(matches.length>limit)results.append(button('显示更早的消息',()=>{limit+=60;display()}));
       for(const message of matches.slice(-limit)){
         const bar=row(node('strong',message.role),button('引用',()=>draft('> '+message.text.replaceAll('\n','\n> ')+'\n')));
-        if(message.turnId&&!foreign(thread)&&thread.turns.some(t=>t.id===message.turnId&&t.status!=='inProgress'&&!t.id.startsWith('shared-'))){
+        if(!syncing&&message.turnId&&!foreign(thread)&&thread.turns.some(t=>t.id===message.turnId&&t.status!=='inProgress'&&!t.id.startsWith('shared-'))){
           bar.append(button('从此轮分叉',async()=>{
             const source=thread;
             const {thread:fork}=await rpc('thread/fork',{threadId:source.id,lastTurnId:message.turnId});
@@ -197,29 +192,36 @@ export function sessionTools({panel,state,rpc,open,draft,show,notify,foreign,set
       info.textContent=id?'读取中…':'请先选择会话';
       if(!id)return;
       const source=state.threads.find(t=>t.id===id)||current;
+      syncing=true;
+      if(source?.id===id){
+        thread=current?.id===id&&state.active?.id===id&&state.active.turns?.length?state.active:preview?.(source);
+        if(thread)display();
+      }
       try{
         const result=accounts?.current.shared?await rpc('cage/read',{threadId:id,owner:source?.cageOwner||accounts.current.id}):
           await rpc('thread/read',{threadId:id,includeTurns:true});
         if(seq!==sequence||ticket!==version)return;
-        thread=result.thread;
+        syncing=false;thread=result.thread;
         predict.disabled=thread.id!==current?.id||foreign(thread)||thread.turns?.at(-1)?.status!=='completed';
         predict.title=predict.disabled?'请先打开已完成的本账号会话。':'';
         actions.append(button('导出 Markdown',()=>exportAs('md')),button('导出 JSON',()=>exportAs('json')));
         if(thread.id!==current?.id)actions.append(button('切换到此会话',()=>open(thread.id,thread)));
         display();
-      }catch(e){if(seq===sequence)info.textContent=e.message}
+      }catch(e){
+        if(seq!==sequence||ticket!==version)return;
+        syncing=false;thread=null;results.replaceChildren();info.textContent=e.message;
+      }
     }
     picker.onchange=load;search.oninput=()=>{limit=60;display()};
     await load();
   }
-  document.querySelector('#workspaceOptions').onclick=preferences;
   document.querySelector('#sessionButton').onclick=show;
   window.addEventListener('keydown',event=>{
     if(document.querySelector('dialog[open]')||event.target.closest?.('.terminal-host'))return;
     const action=matchShortcut(event,bindings);
     if(!action)return;
     event.preventDefault();event.stopImmediatePropagation();
-    try{({find:show,voice,prefs:preferences,tasks:()=>document.querySelector('#taskCenterButton').click()})[action]()}
+    try{({find:show,voice,prefs:settings,tasks:()=>document.querySelector('#taskCenterButton').click()})[action]()}
     catch(error){notify(error.message)}
   },true);
   return {render,observe,voice,settingsControls};

@@ -33,7 +33,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
-    "ui": "usability",
+    "ui": "usability panel-resize",
     "auth": "usability",
     "browser": "browser-tools",
     "session": "session-tools",

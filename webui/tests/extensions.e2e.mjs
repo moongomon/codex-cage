@@ -19,7 +19,14 @@ await withPanel((method,params)=>{
   await page.click('#modelButton');
   await page.click('[data-value=persistent]');
   assert.equal(await page.inputValue('#effortSelect'),'persistent');
+  const skillReads=()=>calls.filter(c=>c.method==='skills/list').length;
+  const before=skillReads();
+  await page.fill('#prompt','use $e');
+  await page.locator('#composerAutocomplete .autocomplete-item').waitFor();
+  await page.fill('#prompt','use $ex');
   await page.fill('#prompt','use $exa');
+  await page.locator('#composerAutocomplete .autocomplete-item').waitFor();
+  assert.equal(skillReads(),before+1);
   await page.click('#composerAutocomplete .autocomplete-item');
   assert.equal((await page.inputValue('#prompt')).trim(),'use $example');
   await page.press('#prompt','Enter');

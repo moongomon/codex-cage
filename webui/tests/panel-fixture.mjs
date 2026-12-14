@@ -52,7 +52,7 @@ export async function withPanel(mock,run,api=()=>undefined){
     });
     await page.goto('https://cage-fixture.test/');
     await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
-    await run(page,calls,send);
+    await run(page,calls,(...args)=>send(...args));
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 }

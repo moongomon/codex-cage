@@ -1,13 +1,8 @@
 import { strict as assert } from 'node:assert';
-import { chromium } from 'playwright';
-import { launchOptions } from './browser-runtime.mjs';
+import {withPanel} from './panel-fixture.mjs';
 
-const browser = await chromium.launch(launchOptions());
-try {
-  const page = await browser.newPage({viewport:{width:1440,height:820}});
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+await withPanel(()=>undefined,async page=>{
+  await page.setViewportSize({width:1440,height:820});
   const width = async id => Math.round((await page.locator(id).boundingBox()).width);
   const handle = id => page.locator(id + ' > .panel-resizer');
   async function drag(id, dx) {
@@ -18,7 +13,27 @@ try {
     await page.mouse.move(x + dx, 240, {steps:8});
     await page.mouse.up();
   }
-  await page.goto(process.env.CODEX_WEBUI_TEST_URL || 'http://127.0.0.1:8899');
+  await page.routeWebSocket('**/terminal?*',()=>{});
+  const bottom=handle('#bottomPanel');
+  const height=async()=>Math.round((await page.locator('#bottomPanel').boundingBox()).height);
+  async function dragBottom(dy,cancel=false){
+    const box=await bottom.boundingBox();
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x,y+dy,{steps:6});
+    if(cancel)await page.keyboard.press('Escape');
+    await page.mouse.up();
+  }
+  await page.click('#toggleBottomPanel');
+  assert.equal(await height(),279);
+  await dragBottom(-100);
+  assert.equal(await height(),379);
+  await dragBottom(60,true);
+  assert.equal(await height(),379);
+  await bottom.press('ArrowUp');
+  assert.equal(await height(),389);
+  await page.click('#closeBottomPanel');
   await handle('#sidebar').waitFor();
   await drag('#sidebar', 60);
   assert.equal(await width('#sidebar'),335);
@@ -27,6 +42,17 @@ try {
   await drag('#sidePanel', -140);
   assert.equal(await width('#sidePanel'),480);
   await page.reload();
+  await page.click('#toggleBottomPanel');
+  assert.equal(await height(),389);
+  await bottom.dblclick();
+  assert.equal(await height(),279);
+  await page.click('[data-bottom-panel-action=terminal]');
+  await page.waitForFunction(()=>window.__codexTerminal?.term.rows>0);
+  await page.waitForTimeout(250);
+  const rows=await page.evaluate(()=>window.__codexTerminal.term.rows);
+  await dragBottom(-100);
+  await page.waitForFunction(n=>window.__codexTerminal.term.rows>n,rows);
+  await page.click('#closeBottomPanel');
   await handle('#sidebar').waitFor();
   await page.click('#openPreview');
   await page.waitForTimeout(550);
@@ -47,8 +73,24 @@ try {
   await page.setViewportSize({width:390,height:720});
   assert.equal(await handle('#summaryPanel').isVisible(),false);
   assert.equal(await width('#summaryPanel'),390);
-  assert.deepEqual(errors,[]);
-  console.log('Panel drag, reload, keyboard, reset, overlay and mobile checks passed');
-} finally {
-  await browser.close();
-}
+  await page.click('#closeSummaryPanel');
+  await page.click('#toggleBottomPanel');
+  await bottom.press('End');
+  assert.equal(await height(),460);
+  await dragBottom(70);
+  assert.equal(await height(),390);
+  await page.setViewportSize({width:390,height:490});
+  await page.waitForFunction(()=>document.querySelector('#bottomPanel').offsetHeight===230);
+  await page.setViewportSize({width:390,height:720});
+  await page.waitForFunction(()=>document.querySelector('#bottomPanel').offsetHeight===390);
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  const box=await bottom.boundingBox();
+  const touch=(type,dy=0)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:
+    [{x:box.x+box.width/2,y:box.y+box.height/2+dy}]});
+  await touch('touchStart');
+  await touch('touchMove',50);
+  await touch('touchEnd');
+  assert.equal(await height(),340);
+  console.log('Panel drag, reload, keyboard, reset, terminal, overlay and mobile checks passed');
+});

@@ -155,8 +155,8 @@ const goals=installGoals({rpc,state,foreignThread,toast});
 const refreshAttention=installAttention({state,openThread,onRequest:onServerRequest,foreignThread});
 installTaskCenter(openThread);
 const editText=textEditor(rpc);
-const sessionView=sessionTools({panel:$('#sessionPanel'),rpc,state,open:openThread,draft:appendDraft,
-  show:()=>openUtilityPanel('session'),notify:toast,foreign:foreignThread,settings:()=>openSettings('general'),activeTurn:activeTurnId,taskNotifyEnabled,setTaskNotifyEnabled});
+const sessionView=sessionTools({panel:$('#sessionPanel'),rpc,state,preview:historyPreview,open:openThread,draft:appendDraft,
+  show:()=>openUtilityPanel('session'),notify:toast,foreign:foreignThread,settings:()=>openSettings('general'),activeTurn:activeTurnId});
 function appendDraft(text){
   const input=$('#prompt');
   input.value+=(input.value?'\n':'')+text;
@@ -301,13 +301,19 @@ function renderSettingsPlaceholder(page){const definition=settingsPages[page],ti
   void renderIntegration(page,rows,rpc,cwd);
   void renderProject(page,rows,rpc,cwd,path=>{hideSettings();setWorkspace(path);startNewTask()});}
 function setSettingsPage(page='general-settings',{updateRoute=true}={}){const selected=normalizeSettingsPage(page),contentPage=['general-settings','profile','keyboard-shortcuts'].includes(selected)?selected:'placeholder';for(const button of document.querySelectorAll('[data-settings-page]'))button.classList.toggle('active',button.dataset.settingsPage===selected);for(const content of document.querySelectorAll('[data-settings-content]'))content.hidden=content.dataset.settingsContent!==contentPage;if(contentPage==='placeholder')renderSettingsPlaceholder(selected);else $('#settingsPlaceholderRows').replaceChildren();
+  if(selected==='general-settings')sessionView.settingsControls($('#generalPreferences'),'general');
   if(selected==='keyboard-shortcuts')sessionView.settingsControls($('#shortcutOptions'),'shortcuts');
   if($('#settingsDialog').open&&matchMedia('(max-width:480px)').matches){
     $('#settingsDialog').dataset.mobilePage='true';
     $('.settings-page:not([hidden]) .settings-mobile-back').focus();
   }
   $('#settingsPageTitle').textContent=t(settingsPages[selected].title);$('#settingsContent')?.scrollTo({top:0});if(updateRoute&&settingsRoutePage())history.replaceState({...history.state,codexWebuiSettings:true},'',`/settings/${selected}`+location.search)}
-function filterSettingsNavigation(query=''){const normalized=query.trim().toLocaleLowerCase(),clear=$('#clearSettingsSearch');let visible=0;if(clear)clear.hidden=!normalized;for(const group of document.querySelectorAll('[data-settings-group]')){let groupVisible=0;for(const button of group.querySelectorAll('[data-settings-page]')){const available=button.dataset.settingsAvailable!=='false',matches=!normalized||button.textContent.toLocaleLowerCase().includes(normalized);button.hidden=!available||!matches;if(!button.hidden){groupVisible++;visible++}}group.hidden=groupVisible===0}$('#settingsNavEmpty').hidden=visible!==0}
+const settingsKeywords={
+  'general-settings':'语音 识别 语言 通知 记忆 偏好设置 voice speech language notification memory preferences',
+  appearance:'主题 字号 深色 浅色 theme font size',
+  'keyboard-shortcuts':'快捷键 shortcuts'
+};
+function filterSettingsNavigation(query=''){const normalized=query.trim().toLocaleLowerCase(),clear=$('#clearSettingsSearch');let visible=0;if(clear)clear.hidden=!normalized;for(const group of document.querySelectorAll('[data-settings-group]')){let groupVisible=0;for(const button of group.querySelectorAll('[data-settings-page]')){const available=button.dataset.settingsAvailable!=='false',matches=!normalized||button.textContent.toLocaleLowerCase().includes(normalized)||Boolean(settingsKeywords[button.dataset.settingsPage]?.includes(normalized));button.hidden=!available||!matches;if(!button.hidden){groupVisible++;visible++}}group.hidden=groupVisible===0}$('#settingsNavEmpty').hidden=visible!==0}
 function clearSettingsSearch(){const input=$('#settingsSearch');input.value='';filterSettingsNavigation();input.focus()}
 function showSettingsMobileNavigation(){const dialog=$('#settingsDialog');dialog.dataset.mobilePage='false';requestAnimationFrame(()=>$('#settingsSearch').focus())}
 function syncSettingsResponsiveLayout(){const mobile=matchMedia('(max-width:480px)').matches;if(mobile===settingsMobileLayout)return;settingsMobileLayout=mobile;const dialog=$('#settingsDialog');if(dialog.open)dialog.dataset.mobilePage=String(mobile)}
@@ -630,7 +636,28 @@ function openFolderPicker(target=null){
   dialog.showModal();
   loadFolders(path);
 }
-async function syncWorkspaceContext(path){const requestId=workspaceContextRequestGate.next();try{const response=await apiFetch(`/api/workspace/context?cwd=${encodeURIComponent(path)}`,{cache:'no-store'}),context=await response.json();if(!response.ok)throw new Error(context.error||'Workspace context unavailable');if(!workspaceContextRequestGate.isCurrent(requestId)||state.projectless)return;state.workspaceContext=context;if(!state.active)showEmpty()}catch{if(workspaceContextRequestGate.isCurrent(requestId)&&!state.projectless){state.workspaceContext={cwd:path,project:path.split('/').filter(Boolean).at(-1)||path,environment:'Local',branch:'No branch'};if(!state.active)showEmpty()}}}
+// Opening a conversation sets its workspace from the summary and then the full read.
+const workspaceReads=new Map();
+function readWorkspace(path){
+  if(!workspaceReads.has(path)){
+    const request=apiFetch('/api/workspace/context?cwd='+encodeURIComponent(path),{cache:'no-store'})
+      .then(response=>{
+        if(!response.ok)throw Error('Workspace context unavailable');
+        return response.json();
+      }).finally(()=>workspaceReads.delete(path));
+    workspaceReads.set(path,request);
+  }
+  return workspaceReads.get(path);
+}
+async function syncWorkspaceContext(path){
+  const requestId=workspaceContextRequestGate.next();
+  let context;
+  try{context=await readWorkspace(path)}
+  catch{context={cwd:path,project:path.split('/').filter(Boolean).at(-1)||path,environment:'Local',branch:'No branch'}}
+  if(!workspaceContextRequestGate.isCurrent(requestId)||state.projectless)return;
+  state.workspaceContext=context;
+  if(!state.active)showEmpty();
+}
 function syncProjectControl(){const button=$('#composerProjectButton'),label=$('#composerProjectLabel');button.hidden=Boolean(state.active);label.textContent=state.projectless?'Tasks':($('#projectName').textContent||'Project')}
 function refreshComposerPlaceholder(){const followUpType=state.active?(state.active.source==='cloud'?'cloud':'local'):undefined;$('#prompt').placeholder=t(resolveComposerPlaceholder({followUpType,composerMode:state.composerMode,cloudStartingState:state.cloudStartingState,isBackgroundSubagentsPanelVisible:state.backgroundAgentsVisible,isGoalModeActive:state.goalMode,isPlanModeActive:state.planMode,placeholderText:state.placeholderText,isHome:!state.active}))}
 function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;preferences.setItem('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();renderSideFiles()}
@@ -715,6 +742,7 @@ function sidebarProjectName(key){if(key==='__tasks__')return'Tasks';if(key===sta
 function currentSidebarProjectKey(){if(state.projectless)return'__tasks__';return String(state.active?.cwd||state.workspaceContext?.cwd||$('#projectPath').textContent||'').replace(/^~/,state.config.home).replace(/\/+$/,'')}
 function saveSidebarProjectExpansion(){preferences.setItem(SIDEBAR_PROJECT_EXPANSION_KEY,JSON.stringify(sidebarProjectExpansion))}
 function removeThread(thread){
+  forgetHistory(thread);
   historyPages.remove(thread);
   state.threads=state.threads.filter(item=>item.id!==thread.id);
   renderThreads();
@@ -810,12 +838,52 @@ async function subscribeToLoadedThread(thread) {
     pendingThreadSubscriptions.delete(thread.id);
   }
 }
+// One RPC destination per tab. Keep only confirmed reads, never drafts or DOM.
+const recentThreads=new Map();
+const historyKey=thread=>preferenceKey(JSON.stringify([thread.cageOwner||'',thread.id]));
+let cachedUnits=0;
+function historyPreview(thread){
+  const cached=recentThreads.get(historyKey(thread));
+  return cached?{...thread,turns:JSON.parse(cached)}:null;
+}
+function forgetHistory(thread){
+  const key=historyKey(thread);
+  cachedUnits-=recentThreads.get(key)?.length||0;
+  recentThreads.delete(key);
+}
+function rememberHistory(thread){
+  forgetHistory(thread);
+  if(!thread.turns?.length)return;
+  const data=JSON.stringify(thread.turns);
+  // Bound both the number of conversations and UTF-16 storage.
+  if(data.length>8_000_000)return;
+  while(recentThreads.size>=12||cachedUnits+data.length>16_000_000){
+    const oldest=recentThreads.keys().next().value;
+    cachedUnits-=recentThreads.get(oldest).length;
+    recentThreads.delete(oldest);
+  }
+  recentThreads.set(historyKey(thread),data);
+  cachedUnits+=data.length;
+}
 async function openThread(id,fallbackSummary=null){
   setMobileSidebarOpen(false);
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
-  if(!deferTransition){resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(id);if(summary){state.active=summary;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='<div class="list-state conversation-loading">Loading conversation…</div>'}}
-  const view=switcher?.takeView(id),openingGeneration=composerDraftId;
-  if(!deferTransition)restoreDraft(threadDraftKey(summary||{id}),view);
+  const cached=listedSummary&&recentThreads.get(historyKey(listedSummary));
+  const view=switcher?.takeView(id);
+  if(!deferTransition){
+    resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(id);
+    if(summary){
+      state.active=cached?{...summary,turns:JSON.parse(cached)}:summary;
+      state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();
+      resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();
+      if(cached){
+        renderThread(state.active);
+        scrollOpenedThreadToBottom();
+      }else $('#conversation').innerHTML='<div class="list-state conversation-loading">Loading conversation…</div>';
+    }
+    restoreDraft(threadDraftKey(summary||{id}),view);
+  }
+  const openingGeneration=composerDraftId;
   try{const result=sharedMode
     ? await rpc('cage/read',{includeActivity:true,threadId:id,owner:summary?.cageOwner||view?.owner||preferences.getItem('owner:'+id)||accounts.current.id})
     : await rpc('thread/read',{threadId:id,includeTurns:true});
@@ -825,13 +893,27 @@ async function openThread(id,fallbackSummary=null){
       preferences.setItem('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
     }
     const thread={...(summary||{}),...result.thread};
+    const keepView=cached&&thread.id===id&&historyKey(thread)===historyKey(summary);
+    const position=keepView&&!conversationViewport.following?$('#conversation').scrollTop:null;
+    const windowStart=keepView?state.turnWindow?.start:undefined;
+    rememberHistory(thread);
     const transition=deferTransition||draftKey!==threadDraftKey(thread);
     resetActiveThreadSync();
     if(transition)beginComposerDraft();
-    setActiveTurnId('');state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML='';if(thread.turns?.length){
-      if(Number.isSafeInteger(view?.windowStart)&&!view.bottom)state.turnWindow={threadId:thread.id,start:view.windowStart};
-      renderThread(thread);
-    }else{$('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>'}if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(thread.turns?.at(-1));
+    state.active=thread;rememberActiveThread(thread.cageRoot||thread.id);
+    renderHeader();renderThreads();
+    if(!keepView||cached!==recentThreads.get(historyKey(thread))){
+      setActiveTurnId('');state.turnWindow=null;clearConversationRuntime();state.changes.clear();
+      resetReviewState();closeComposerAutocomplete();
+      if(thread.turns?.length){
+        const start=view&&!view.bottom?view.windowStart:position!==null?windowStart:undefined;
+        if(Number.isSafeInteger(start))state.turnWindow={threadId:thread.id,start};
+        renderThread(thread);
+      }else $('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>';
+    }
+    if(transition)state.composerMentions=[];
+    renderContextTray();renderContextUsage();
+    if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(thread.turns?.at(-1));
     if(transition)restoreDraft(threadDraftKey(thread),view);
     if(view){
       if(state.models.some(m=>m.model===view.model)){
@@ -840,6 +922,7 @@ async function openThread(id,fallbackSummary=null){
       setPlanMode(view.plan);
     }
     if(view&&!view.bottom)conversationViewport.restore(view.top);
+    else if(position!==null)conversationViewport.restore(position);
     else scrollOpenedThreadToBottom();
     refreshAttention();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
   catch(error){
@@ -851,8 +934,9 @@ async function openThread(id,fallbackSummary=null){
     const retry=document.createElement('button');
     retry.type='button';retry.className='cage-action';retry.textContent='重新读取';
     retry.onclick=()=>openThread(id,fallbackSummary);
-    notice.append('没有读到会话记录，请检查工作站连接。',retry);
-    $('#conversation').replaceChildren(notice);
+    notice.append(cached?'同步失败，当前显示的是缓存记录。':'没有读到会话记录，请检查工作站连接。',retry);
+    if(cached)$('#conversation').append(notice);
+    else $('#conversation').replaceChildren(notice);
     return false;
   }
 }
@@ -1190,6 +1274,11 @@ function onNotification(method,p){
     if(latestPlans.size>100)latestPlans.delete(latestPlans.keys().next().value);
     if(p.threadId===state.active?.id&&!$('#summaryPanel').hidden)syncSummaryPanel();
   }
+  if(method==='skills/changed'){
+    skillLookup=null;
+    if(autocompleteState.match?.type==='skill')void searchSkillSuggestions(autocompleteState.match);
+  }
+  if(method==='turn/completed'||(method==='item/completed'&&p.item?.type==='fileChange'))refreshVisibleFolders();
   if(method==='turn/completed')maybeNotifyTaskCompleted(p);
   goals.notify(method,p);
   if(method==='thread/compacted'||(p.item?.type==='contextCompaction'&&['item/started','item/completed'].includes(method))){
@@ -1285,21 +1374,27 @@ const slashCommandCatalog=[
   {id:'compact',title:'Compact',description:"Compact this task's context",icon:'list',requiresThread:true},
   {id:'status',title:'Status',description:'Show task id, context usage, and rate limits',icon:'info',requiresThread:true},
 ];
-function closeComposerAutocomplete(){const menu=$('#composerAutocomplete');autocompleteState.requestId++;menu.hidden=true;menu.replaceChildren();delete menu.dataset.type;autocompleteState.match=null;autocompleteState.items=[];autocompleteState.selected=0;autocompleteState.message=''}
+let skillLookup;
+function closeComposerAutocomplete(){skillLookup=null;const menu=$('#composerAutocomplete');autocompleteState.requestId++;menu.hidden=true;menu.replaceChildren();delete menu.dataset.type;autocompleteState.match=null;autocompleteState.items=[];autocompleteState.selected=0;autocompleteState.message=''}
 function renderComposerAutocomplete(){const menu=$('#composerAutocomplete'),items=autocompleteState.items;menu.innerHTML='';menu.dataset.type=autocompleteState.match?.type||'';menu.setAttribute('aria-label',autocompleteState.match?.type==='slash'?'Slash command menu':'Mention menu');if(!items.length){const empty=document.createElement('div');empty.className='autocomplete-empty';empty.textContent=autocompleteState.message||(autocompleteState.match?.type==='mention'?'Type to search for files':'No commands');menu.append(empty)}else for(const[index,item]of items.entries()){const button=document.createElement('button');button.type='button';button.className='autocomplete-item'+(index===autocompleteState.selected?' selected':'');button.dataset.autocompleteId=item.id;button.role='option';button.setAttribute('aria-selected',String(index===autocompleteState.selected));button.innerHTML=`${codexIcon(item.icon||'file')}<span class="autocomplete-copy"><strong class="autocomplete-title">${escapeHtml(item.title)}</strong><small class="autocomplete-description">${escapeHtml(item.description)}</small></span>`;button.onpointerdown=event=>event.preventDefault();button.onclick=()=>selectComposerAutocomplete(index);menu.append(button)}menu.hidden=false}
 function currentComposerCwd(){if(state.projectless&&!state.active)return'';const path=state.active?.cwd||$('#projectPath').textContent||state.config.defaultCwd;return path.startsWith('~')?state.config.home+path.slice(1):path}
 async function searchMentionSuggestions(match){const query=match.query.trim(),requestId=++autocompleteState.requestId;if(!query){autocompleteState.items=[];autocompleteState.message=state.projectless&&!state.active?'Choose a project to mention files':'Type to search for files';renderComposerAutocomplete();return}const tasks=state.threads.filter(thread=>titleOf(thread).toLowerCase().includes(query.toLowerCase())).slice(0,5).map(thread=>({id:`task:${thread.id}`,source:'task',threadId:thread.id,title:titleOf(thread),description:`Task · ${shortPath(thread.cwd)}`,icon:'messageSquare'})),cwd=currentComposerCwd();if(!cwd){autocompleteState.items=[{id:'choose-project',source:'action',title:'Choose project',description:'Select a project to mention files',icon:'folderOpen'},...tasks];autocompleteState.selected=0;autocompleteState.message='';renderComposerAutocomplete();return}autocompleteState.items=[];autocompleteState.message='Searching files…';renderComposerAutocomplete();try{const response=await apiFetch(`/api/files/search?cwd=${encodeURIComponent(cwd)}&query=${encodeURIComponent(query)}`,{cache:'no-store'}),data=await response.json();if(!response.ok)throw new Error(data.error||'File search unavailable');if(requestId!==autocompleteState.requestId||autocompleteState.match?.type!=='mention'||autocompleteState.match.query!==match.query)return;const files=(data.items||[]).map(item=>{const parts=item.path.split('/');return{id:`${item.kind}:${item.path}`,source:item.kind,path:item.path,title:parts.at(-1),description:parts.length>1?parts.slice(0,-1).join('/'):(item.kind==='folder'?'Folder':'File'),icon:item.kind==='folder'?'folderOpen':'file'}});autocompleteState.items=[...files,...tasks];autocompleteState.selected=0;autocompleteState.message=autocompleteState.items.length?'':'No files or tasks found';renderComposerAutocomplete()}catch(error){if(requestId!==autocompleteState.requestId)return;autocompleteState.items=tasks;autocompleteState.message=tasks.length?'':error.message;renderComposerAutocomplete()}}
 async function searchSkillSuggestions(match){
   const request=++autocompleteState.requestId;
-  autocompleteState.items=[];autocompleteState.message='正在读取技能…';renderComposerAutocomplete();
+  const cwd=permissionProfileCwd();
+  // Share the list only while typing a single skill token. New menus read again.
+  if(!skillLookup||skillLookup.cwd!==cwd||performance.now()-skillLookup.started>2000){
+    skillLookup={cwd,started:performance.now(),list:rpc('skills/list',{cwds:cwd?[cwd]:[]})};
+    autocompleteState.items=[];autocompleteState.message='正在读取技能…';renderComposerAutocomplete();
+  }
   try{
-    const items=await skillSuggestions(rpc,permissionProfileCwd(),match.query);
+    const items=await skillSuggestions(rpc,cwd,match.query,skillLookup.list);
     if(request!==autocompleteState.requestId)return;
     autocompleteState.items=items;autocompleteState.message='没有匹配的技能';
-  }catch(error){if(request!==autocompleteState.requestId)return;autocompleteState.message=error.message}
+  }catch(error){if(request!==autocompleteState.requestId)return;skillLookup=null;autocompleteState.message=error.message}
   renderComposerAutocomplete();
 }
-function updateComposerAutocomplete(){const input=$('#prompt'),match=getComposerAutocomplete(input.value,input.selectionStart??input.value.length);if(!match){closeComposerAutocomplete();return}autocompleteState.match=match;autocompleteState.selected=0;if(match.type==='skill'){void searchSkillSuggestions(match);return}if(match.type==='slash'){autocompleteState.requestId++;const query=match.query.trim().toLowerCase();autocompleteState.items=slashCommandCatalog.filter(item=>(!item.requiresThread||state.active)&&(item.id!=='goal'||!foreignThread(state.active))&&(item.id.includes(query)||item.title.toLowerCase().includes(query)));autocompleteState.message='';renderComposerAutocomplete();return}searchMentionSuggestions(match)}
+function updateComposerAutocomplete(){const input=$('#prompt'),match=getComposerAutocomplete(input.value,input.selectionStart??input.value.length);if(!match){closeComposerAutocomplete();return}autocompleteState.match=match;autocompleteState.selected=0;if(match.type==='skill'){void searchSkillSuggestions(match);return}skillLookup=null;if(match.type==='slash'){autocompleteState.requestId++;const query=match.query.trim().toLowerCase();autocompleteState.items=slashCommandCatalog.filter(item=>(!item.requiresThread||state.active)&&(item.id!=='goal'||!foreignThread(state.active))&&(item.id.includes(query)||item.title.toLowerCase().includes(query)));autocompleteState.message='';renderComposerAutocomplete();return}searchMentionSuggestions(match)}
 function moveComposerAutocomplete(delta){if(!autocompleteState.items.length)return;autocompleteState.selected=(autocompleteState.selected+delta+autocompleteState.items.length)%autocompleteState.items.length;renderComposerAutocomplete()}
 function collaborationSettings(){
   if(!state.selectedModel)return {};
@@ -2001,6 +2096,7 @@ async function openUserMessageEditor(el,item,turnId){
       }});
       refreshThreadsSoon();
       if(state.active?.id!==threadId)return;
+      forgetHistory(state.active);
       const draft=$('#prompt').value,images=new Map(markedImages),mentions=state.composerMentions,files=state.attachments;
       const opened=await openThread(result.threadId);
       if(!opened){toast('消息已提交，请重新打开会话查看。');return;}
@@ -2079,6 +2175,7 @@ async function runActiveThreadSync(){
     if(signature===activeThreadSyncSignature)return;
     activeThreadSyncSignature=signature;
     syncTurnSnapshot(turn,threadId);
+    if(turn.status!=='inProgress')rememberHistory(state.active);
     if(turn.restartInterrupted||turn.staleLive){
       if(!interruptedNotices.has(turn.id)){
         interruptedNotices.add(turn.id);
@@ -2165,56 +2262,94 @@ function showFileTreeStatus(container,message){
   status.textContent=t(message);
   container.replaceChildren(status);
 }
-async function loadFileTreeLevel(container,root,path,signal){
-  showFileTreeStatus(container,'Loading files…');
+// Cache directory names only. File previews, downloads and edits read from the worker.
+const folderListings=new Map();
+let folderRefresh;
+function refreshVisibleFolders(){
+  if(!sideFilesRoot||$('#filesPanel').hidden||$('#sidePanel').hidden)return;
+  clearTimeout(folderRefresh);
+  const root=sideFilesRoot,signal=sideFilesController.signal;
+  folderRefresh=setTimeout(()=>{
+    if(signal.aborted||$('#filesPanel').hidden||$('#sidePanel').hidden)return;
+    const tree=$('#filesTree');
+    void loadFileTreeLevel(tree,root,root,signal,true);
+    for(const directory of tree.querySelectorAll('details[open]')){
+      if(directory.getClientRects().length)void loadFileTreeLevel(directory.lastElementChild,root,directory.folderPath,signal,true);
+    }
+  },120);
+}
+async function loadFileTreeLevel(container,root,path,signal,background=false){
+  const key=preferenceKey(JSON.stringify([root,path]));
+  const cached=folderListings.get(key);
+  const ticket=container.listingTicket=Symbol();
+  const current=()=>!signal.aborted&&ticket===container.listingTicket;
+  if(!background){
+    if(cached)drawFileTree(container,root,JSON.parse(cached),signal);
+    else showFileTreeStatus(container,'Loading files…');
+  }
   try{
     const query=new URLSearchParams({workspaceRoot:root,path});
-    const response=await apiFetch(`/api/folders?${query}`,{signal,cache:'no-store'});
-    if(!response.ok)throw new Error('Could not load files');
+    const response=await apiFetch('/api/folders?'+query,{signal,cache:'no-store'});
+    if(!response.ok)throw Error('Could not load files');
     const {folders,files=[]}=await response.json();
-    if(signal.aborted)return false;
-    const entries=document.createDocumentFragment();
-    for(const folder of folders){
-      const directory=document.createElement('details');
-      const summary=document.createElement('summary');
-      summary.className='files-tree-row';
-      summary.innerHTML=`${codexIcon('chevronRight','files-tree-chevron')}${codexIcon('folderOpen')}<span>${escapeHtml(folder.name)}</span>`;
-      const children=document.createElement('div');
-      children.className='files-tree-children';
-      directory.append(summary,children);
-      directory.ontoggle=async()=>{
-        if(!directory.open||directory.dataset.loaded||signal.aborted)return;
-        directory.dataset.loaded='true';
-        if(!await loadFileTreeLevel(children,root,folder.path,signal))delete directory.dataset.loaded;
-      };
-      entries.append(directory);
+    if(!current())return;
+    const names=rows=>rows.map(({name,path})=>({name,path}));
+    const listing={folders:names(folders),files:names(files)};
+    const value=JSON.stringify(listing);
+    folderListings.delete(key);
+    if(value.length<=100000){
+      folderListings.set(key,value);
+      if(folderListings.size>32)folderListings.delete(folderListings.keys().next().value);
     }
-    for(const file of files){
-      const link=document.createElement('a');
-      link.className='files-tree-row files-tree-file';
-      link.href=localDownloadUrl(encodeURIComponent(file.path),root);
-      link.download=file.name;
-      link.innerHTML=`${codexIcon('file')}<span>${escapeHtml(file.name)}</span>`;
-      const bar=document.createElement('div');bar.className='file-actions';
-      const preview=document.createElement('button'),edit=document.createElement('button');
-      preview.className=edit.className='cage-action';preview.type=edit.type='button';
-      preview.textContent='预览';edit.textContent='编辑';
-      preview.onclick=()=>{
-        const copy=link.cloneNode(true);
-        copy.dataset.filePreview=link.href;copy.dataset.fileReference=file.path;
-        if(/\.md(?:own)?$/i.test(file.name))copy.dataset.fileMarkdown='';
-        void openFilePreview(copy);
-      };
-      edit.onclick=()=>editText(file.path);
-      bar.append(link,preview,edit);entries.append(bar);
-    }
-    if(entries.childNodes.length)container.replaceChildren(entries);
-    else showFileTreeStatus(container,'This folder is empty');
-    return true;
+    if(value!==cached||container.querySelector(':scope > .files-tree-status'))drawFileTree(container,root,listing,signal);
   }catch{
-    if(!signal.aborted)showFileTreeStatus(container,'Could not load files');
-    return false;
+    if(!current())return;
+    folderListings.delete(key);
+    showFileTreeStatus(container,'Could not load files');
   }
+}
+function drawFileTree(container,root,{folders,files},signal){
+  const existing=new Map([...container.children].filter(el=>el.folderSignal===signal)
+    .map(el=>[el.folderPath,el]));
+  const entries=document.createDocumentFragment();
+  for(const folder of folders){
+    const previous=existing.get(folder.path);
+    if(previous){entries.append(previous);continue}
+    const directory=document.createElement('details');
+    directory.folderPath=folder.path;
+    directory.folderSignal=signal;
+    const summary=document.createElement('summary');
+    summary.className='files-tree-row';
+    summary.innerHTML=`${codexIcon('chevronRight','files-tree-chevron')}${codexIcon('folderOpen')}<span>${escapeHtml(folder.name)}</span>`;
+    const children=document.createElement('div');
+    children.className='files-tree-children';
+    directory.append(summary,children);
+    directory.ontoggle=()=>{
+      if(directory.open&&!signal.aborted)void loadFileTreeLevel(children,root,folder.path,signal);
+    };
+    entries.append(directory);
+  }
+  for(const file of files){
+    const link=document.createElement('a');
+    link.className='files-tree-row files-tree-file';
+    link.href=localDownloadUrl(encodeURIComponent(file.path),root);
+    link.download=file.name;
+    link.innerHTML=`${codexIcon('file')}<span>${escapeHtml(file.name)}</span>`;
+    const bar=document.createElement('div');bar.className='file-actions';
+    const preview=document.createElement('button'),edit=document.createElement('button');
+    preview.className=edit.className='cage-action';preview.type=edit.type='button';
+    preview.textContent='预览';edit.textContent='编辑';
+    preview.onclick=()=>{
+      const copy=link.cloneNode(true);
+      copy.dataset.filePreview=link.href;copy.dataset.fileReference=file.path;
+      if(/\.md(?:own)?$/i.test(file.name))copy.dataset.fileMarkdown='';
+      void openFilePreview(copy);
+    };
+    edit.onclick=()=>editText(file.path);
+    bar.append(link,preview,edit);entries.append(bar);
+  }
+  if(entries.childNodes.length)container.replaceChildren(entries);
+  else showFileTreeStatus(container,'This folder is empty');
 }
 function renderSideFiles(force=false){
   void gitView.render();
@@ -2358,7 +2493,7 @@ $('#productModeButton').onclick=()=>{
   const menu=document.createElement('dialog');
   menu.className='cage-menu';menu.setAttribute('aria-label','Codex · 快捷操作');
   menu.onclose=()=>menu.remove();
-  for(const [caption,id] of [['新建对话','newTask'],['搜索会话','sidebarSearchButton'],['任务中心','taskCenterButton'],['对话工具','sessionButton'],['浏览器','openPreview'],['偏好设置','workspaceOptions'],['关闭',null]]){
+  for(const [caption,id] of [['新建对话','newTask'],['搜索会话','sidebarSearchButton'],['任务中心','taskCenterButton'],['对话工具','sessionButton'],['浏览器','openPreview'],['设置','accountSettings'],['关闭',null]]){
     const action=document.createElement('button');
     action.type='button';action.className='cage-action';action.textContent=caption;
     action.onclick=()=>{menu.close();if(id)document.getElementById(id).click()};

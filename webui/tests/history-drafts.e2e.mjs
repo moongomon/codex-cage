@@ -123,7 +123,7 @@ try{
   await command.click();
   await page.locator('.command-shell-output pre').filter({hasText:'old content'}).waitFor();
   assert.deepEqual(await page.locator('.command-shell-command code').allTextContents(),['pwd','cat README.md']);
-  assert.match(await page.locator('#sharedHistoryNotice').innerText(),/188,?876.*仅发送最近.*180,?000.*按需检索/);
+  assert.match(await page.locator('#sharedHistoryNotice').innerText(),/188,?876.*优先发送近期记录.*180,?000.*按需检索/);
   assert.equal(await prompt.inputValue(),'重试期间的草稿');
   assert(await chosen.isChecked());
   assert.equal(await command.count(),1);

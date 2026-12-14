@@ -8,8 +8,8 @@ function trackChanges(container,fields){
   fields.forEach(field=>field.addEventListener('input',update));
 }
 const pretty=value=>node('pre',JSON.stringify(value,null,2));
-export async function skillSuggestions(rpc,cwd,query){
-  const {data}=await rpc('skills/list',{cwds:cwd?[cwd]:[]});
+export async function skillSuggestions(rpc,cwd,query,list=rpc('skills/list',{cwds:cwd?[cwd]:[]})){
+  const {data}=await list;
   const needle=query.toLowerCase();
   return data.flatMap(s=>s.skills).filter(s=>s.enabled&&s.name.toLowerCase().includes(needle)).slice(0,20).map(s=>({
     id:'skill:'+s.path,source:'skill',name:s.name,path:s.path,icon:'wrench',title:'$'+s.name,description:s.description

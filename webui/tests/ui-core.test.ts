@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { panelLayout } from "../public/panel-resize.js";
+import { bottomLayout, panelLayout } from "../public/panel-resize.js";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
 
 describe("conversation turn window", () => {
@@ -117,4 +117,12 @@ describe('resizable side panels', () => {
     expect(overlay.left.width).toBe(300);
     expect(panelLayout(900, {}, {...desktop,mobile:true,overlay:true}).left.width).toBe(0);
   });
+});
+
+test('bottom panel limits the height without losing the saved size', () => {
+  expect(bottomLayout(1000).height).toBe(300);
+  expect(bottomLayout(600).height).toBe(204);
+  expect(bottomLayout(720, 800).height).toBe(460);
+  expect(bottomLayout(320, 800)).toEqual({height:104,min:104,max:104});
+  expect(bottomLayout(1100, 800).height).toBe(800);
 });

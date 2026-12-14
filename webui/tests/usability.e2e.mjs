@@ -18,11 +18,12 @@ await withPanel((method,params)=>{
   await page.locator('.history-load-error').waitFor({state:'detached'});
   assert.equal(await page.inputValue('#prompt'),'重试时保留');
   await click('#openPreview');
-  await click('#workspaceOptions');
+  await click('#accountButton');
+  await page.locator('#settingsDialog').waitFor();
   await page.keyboard.press('Control+k');
   assert.equal(await page.innerText('#threadTitle'),'Demo');
   await page.keyboard.press('Escape');
-  await page.locator('#userOptions').waitFor({state:'hidden'});
+  await page.locator('#settingsDialog').waitFor({state:'hidden'});
   assert(await page.isVisible('#browserPanel'));
   await click('#modelButton');
   await page.keyboard.press('Escape');
@@ -202,3 +203,43 @@ await withPanel((method,params,thread)=>{
   assert.equal(await page.inputValue('#prompt'),'unsent');
   console.log('PASS change active project, keep draft, edit most recent user message');
 },(path,req)=>path==='/api/folders'?{json:{path:new URL(req.url()).searchParams.get('path'),folders:[]}}:undefined);
+
+{
+  let block,fail=false,version='首次记录';
+  const threads=['one','two'].map((id,index)=>({id,cwd:'/workspace/demo',name:index?'Second':'Demo',status:{type:'idle'}}));
+  await withPanel(async(method,p)=>{
+    if(method==='thread/list')return {data:threads};
+    if(method!=='thread/read'||!p.includeTurns)return;
+    const one=p.threadId==='one';
+    if(one&&block)await block.promise;
+    if(one&&fail)throw Error('offline');
+    return {thread:{...threads[one?0:1],turns:[{id:'turn-'+p.threadId,status:'completed',items:[
+      {id:'msg-'+p.threadId,type:'agentMessage',text:one?version:'第二条记录'}
+    ]}]}};
+  },async page=>{
+    const root=page.locator('#conversation');
+    const seen=text=>root.getByText(text,{exact:true}).first().waitFor();
+    const open=name=>page.locator('.thread-name').filter({hasText:name}).first().click();
+    await seen(version);
+    await open('Second');await seen('第二条记录');
+    block=Promise.withResolvers();
+    await open('Demo');await seen(version);
+    assert.equal(await root.locator('.conversation-loading').count(),0);
+    await page.fill('#prompt','同步期间的草稿');
+    version='服务器更新';block.resolve();block=null;
+    await seen(version);
+    assert.equal(await page.inputValue('#prompt'),'同步期间的草稿');
+    await open('Second');await seen('第二条记录');
+    fail=true;await open('Demo');
+    await root.locator('.history-load-error').waitFor();
+    await seen(version);
+    fail=false;block=Promise.withResolvers();
+    await root.locator('.history-load-error button').click();
+    await open('Second');await seen('第二条记录');
+    version='迟到的回复';block.resolve();
+    await page.waitForTimeout(150);
+    assert.equal(await root.getByText(version).count(),0);
+    await seen('第二条记录');
+  });
+  console.log('PASS instant conversation cache, background refresh, draft, offline retry and stale response');
+}
