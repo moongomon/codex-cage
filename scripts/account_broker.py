@@ -74,8 +74,8 @@ def local_api(container, path, post=False):
 
 
 class Broker:
-    def __init__(self, driver, state, limits, maximum=8, clock=time.time):
-        self.driver,self.state,self.limits,self.maximum,self.clock=driver,Path(state),limits,maximum,clock
+    def __init__(self, driver, state, limits, *, clock=time.time):
+        self.driver,self.state,self.limits,self.clock=driver,Path(state),limits,clock
         self.lock=threading.Lock()
         self.job=json.loads(self.state.read_text()) if self.state.exists() else None
         self.url=None
@@ -111,8 +111,7 @@ class Broker:
                     if slot and any(e.get('secret')==slot['secret'] for e in rows):
                         self.clear_standby()
                         slot=None
-                    full=len(rows)>=self.maximum
-                    if not slot and not full:
+                    if not slot:
                         key='warm-'+secrets.token_hex(8)
                         slot=allocate(dict(id=key,name=key),rows,self.limits)
                         slot['slot']=key
@@ -120,10 +119,7 @@ class Broker:
                         tmp.write_text(json.dumps(slot))
                         os.replace(tmp,self.standby_path)
                         self.standby=slot
-                    if not slot:
-                        self.check_at=self.clock()+30
-                        return
-                    discard=full or any(e['port']==slot['port'] for e in rows)
+                    discard=any(e['port']==slot['port'] for e in rows)
                     if discard:self.ready=False
                     self.preparing=not discard
                 if discard:
@@ -167,14 +163,12 @@ class Broker:
                 if self.job and self.job['phase'] not in ('done','cancelled'):
                     raise ValueError('已有待处理的账号，请先完成或取消。')
                 rows=self.driver.entries()
-                if len(rows)>=self.maximum:
-                    raise ValueError('已达到工作站数量上限。')
                 if not isinstance(data,dict):
                     raise ValueError('账号参数无效。')
                 slot=self.standby
                 match=bool(slot and (self.ready or self.preparing) and data.get('shared',True) is True
                            and data.get('port') in (None,slot['port']))
-                retire=slot and not match and (data.get('port')==slot['port'] or len(rows)+1>=self.maximum)
+                retire=slot and not match and data.get('port')==slot['port']
                 if match:
                     data=dict(data,port=slot['port'])
                 def free(port):

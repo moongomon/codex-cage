@@ -1,5 +1,8 @@
+import {codexIcon} from './codex-icons.js';
+import {controlModel,createControl,setIconLabel} from './standard-controls.js';
+export {createControl,autoRefresh,bindControl,controlModel,model,resource,showState,valueState} from './standard-controls.js';
 export function node(tag,text,cls){
-  const el=document.createElement(tag);
+  const el=['button','input','select','textarea'].includes(tag)?createControl(tag):document.createElement(tag);
   if(text!=null)el.textContent=text;
   if(cls)el.className=cls;
   return el;
@@ -9,7 +12,9 @@ export function field(label,value='',type='text'){
   if(type!=='textarea')input.type=type;
   input.setAttribute('aria-label',label);
   input.placeholder=label;
-  input.value=value;
+  if(type==='checkbox')input.checked=Boolean(value);
+  else input.value=value??'';
+  if(type!=='password'&&type!=='file')controlModel(input);
   return input;
 }
 export function choice(label,values,current){
@@ -20,6 +25,7 @@ export function choice(label,values,current){
     select.add(new Option(title,value));
   }
   if(current!=null)select.value=current;
+  controlModel(select);
   return select;
 }
 export function row(...items){
@@ -29,14 +35,30 @@ export function row(...items){
 }
 export function button(title,action,onError=error=>alert(error.message)){
   const el=node('button',title,'cage-action');
-  el.type='button';
+  if(!action)return el;
   el.onclick=async event=>{
     if(el.disabled)return;
     el.disabled=true;
-    try{await action(event)}catch(error){onError(error)}finally{el.disabled=false}
+    el.setAttribute('aria-busy','true');
+    try{await action(event)}catch(error){onError(error)}finally{el.disabled=false;el.removeAttribute('aria-busy')}
   };
   return el;
 }
+export function iconButton(icon,label,action){
+  const el=button('',action);
+  el.className='icon-button small';
+  setIconLabel(el,label);
+  el.innerHTML=codexIcon(icon);
+  return el;
+}
+
+export function dialogHeader(dialog,title,...actions){
+  const header=node('header',null,'dialog-header');
+  dialog.setAttribute('aria-label',title);
+  header.append(node('strong',title),...actions,iconButton('x','关闭',()=>dialog.close()));
+  return header;
+}
+
 export function group(title,...items){
   const box=node('details');
   box.append(node('summary',title),...items);

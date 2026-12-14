@@ -146,7 +146,7 @@ class TestEnrollment(unittest.TestCase):
             self.b.step()
             self.assertEqual(self.b.standby,old)
 
-    def test_full_pool_and_stale_login(self):
+    def test_stale_login_is_not_reused(self):
         self.warm()
         self.driver.authorized=True
         self.b.action('start',self.data)
@@ -155,9 +155,9 @@ class TestEnrollment(unittest.TestCase):
         self.assertEqual(len(self.driver.rows),1)
         self.b.action('cancel',self.b.status()['job'])
         self.b.step()
-        self.b.maximum=1
+        self.driver.authorized=False
         self.b.step()
-        self.assertIsNone(self.b.standby)
+        self.assertTrue(self.b.status()['standbyReady'])
 
     def test_dead_reservation_repaired_before_claim(self):
         old=self.warm()
@@ -175,13 +175,46 @@ class TestEnrollment(unittest.TestCase):
         self.assertNotIn('slot',self.b.job['entry'])
         self.assertEqual(self.b.job['phase'],'waiting')
 
-    def test_last_capacity_is_not_exceeded_by_custom_port(self):
-        self.b.maximum=2
+    def seed_eight_accounts(self):
+        self.driver.rows.extend(dict(id=f'user{i}',name=f'User {i}',port=3000+i)
+                                for i in range(2,9))
+
+    def test_ninth_account_and_standby_refill(self):
+        self.seed_eight_accounts()
+        standby=self.warm()
+        self.assertEqual(standby['port'],3009)
+        self.b.action('start',self.data)
+        self.b.step()
+        self.assertEqual(self.b.status()['job']['phase'],'waiting')
+        self.assertEqual(len(self.driver.rows),8)
+        self.driver.authorized=True
+        self.b.step()
+        self.assertEqual(len(self.driver.rows),9)
+        self.assertEqual(self.driver.rows[-1]['slot'],standby['slot'])
+        self.driver.authorized=False
+        self.b.step()
+        self.assertTrue(self.b.status()['standbyReady'])
+        self.assertEqual(self.b.status()['nextPort'],3010)
+
+    def test_custom_port_after_eight_accounts_keeps_standby(self):
+        self.seed_eight_accounts()
         old=self.warm()
         self.b.action('start',dict(self.data,port=3017))
         self.b.step()
-        self.assertEqual(self.driver.cancelled,[old['id']])
-        self.assertIsNone(self.b.standby)
+        self.assertEqual(self.driver.cancelled,[])
+        self.assertEqual(self.b.standby,old)
+        self.assertEqual(self.b.status()['job']['port'],3017)
+
+    def test_enrollment_uses_available_ports_not_account_count(self):
+        self.seed_eight_accounts()
+        self.b.limits=(3002,3009)
+        self.b.action('start',dict(self.data,shared=False))
+        self.driver.authorized=True
+        self.b.step()
+        self.assertEqual(self.driver.rows[-1]['port'],3009)
+        self.assertIsNone(self.b.status()['nextPort'])
+        with self.assertRaisesRegex(ValueError,'没有可用的浏览器端口'):
+            self.b.action('start',dict(self.data,name='Next',id='next'))
 
     def test_start_during_warmup_joins_the_same_creation(self):
         def prepare(entry):

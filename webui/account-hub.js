@@ -48,7 +48,7 @@ export function forwardHttp(req, res, {profile,path}) {
   }
   const upstream = (profile.tls?secureRequest:request)({hostname:profile.host, port:profile.port, path, method:req.method, headers}, source => {
     const out = {'cache-control':'no-store','x-content-type-options':'nosniff'};
-    for (const field of ['content-type','content-length','content-disposition','x-accel-buffering','cross-origin-resource-policy']) {
+    for (const field of ['content-type','content-length','content-disposition','x-cage-file-error','x-accel-buffering','cross-origin-resource-policy']) {
       if (source.headers[field]) out[field]=source.headers[field];
     }
     res.writeHead(source.statusCode,out);

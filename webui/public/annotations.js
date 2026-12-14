@@ -1,3 +1,4 @@
+import {createControl,controlModel} from './standard-controls.js';
 const $ = id => document.getElementById(id);
 const clamp = x => Math.max(0, Math.min(1, x));
 export function region(a, b) {
@@ -180,11 +181,11 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     marks.forEach((mark,i)=>{
       const row=document.createElement('div'), number=document.createElement('b');
       number.textContent='#'+(i+1);
-      const input=document.createElement('input');
+      const input=createControl('input');
       input.setAttribute('aria-label','标注 '+(i+1)+' 的修改说明');
       input.value=mark.note; input.placeholder=mark.selector||'你想怎么改？'; input.maxLength=1000;
-      input.oninput=()=>{mark.note=input.value;};
-      const del=document.createElement('button'); del.type='button'; del.textContent='删除';
+      controlModel(input).subscribe(value=>mark.note=value);
+      const del=createControl('button'); del.type='button'; del.textContent='删除';
       del.setAttribute('aria-label','删除标注 '+(i+1));
       del.onclick=()=>{marks.splice(i,1);render();};
       row.append(number,input,del); notes.append(row);

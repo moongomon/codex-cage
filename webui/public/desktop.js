@@ -1,21 +1,16 @@
+import {button as actionButton,controlModel,dialogHeader} from './panel-kit.js';
+import {createControl,model} from './standard-controls.js';
+import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
 import {preferenceKey,accounts} from './account-routing.js';
-function button(label, click){
-  const el=document.createElement('button');
-  el.className='cage-action'; el.type='button'; el.textContent=label;
-  el.onclick=async event=>{
-    event.stopPropagation();
-    el.disabled=true;
-    try{await click();}catch(error){window.alert(error.message);}
-    finally{el.disabled=false;}
-  };
-  return el;
+function button(label,click){
+  return actionButton(label,event=>{event.stopPropagation();return click()});
 }
 
 export function userQuestions(questions,submit){
   const card=document.createElement('form'),read=[];
   card.className='cage-questions';
   card.setAttribute('aria-label','回答 Codex 的问题');
-  const send=document.createElement('button'),error=document.createElement('div');
+  const send=createControl('button'),error=document.createElement('div');
   error.setAttribute('role','alert');
   send.type='submit';send.className='cage-action';send.textContent='提交回答';
   let pending=false;
@@ -33,16 +28,19 @@ export function userQuestions(questions,submit){
     }
     title.append(q.question||q.title||'请回答');
     field.append(title);
-    const text=document.createElement('input');
-    text.type=q.isSecret?'password':'text';text.autocomplete='off';
+    const selected=model(null),answer=q.isSecret?null:model('');
+    const text=createControl('input',{type:q.isSecret?'password':'text',autocomplete:'off'},answer);
     text.placeholder=q.options?.length?'或填写其他回答':'填写回答';
     text.setAttribute('aria-label',text.placeholder);
     for(const choice of q.options||[]){
       const option=typeof choice==='string'?{label:choice}:choice;
       if(!option?.label)continue;
-      const label=document.createElement('label'),radio=document.createElement('input');
-      radio.type='radio';radio.name='choice-'+index;radio.value=option.label;
-      radio.onchange=()=>{text.value='';update()};
+      const label=document.createElement('label');
+      const radio=createControl('input',{type:'radio',name:'choice-'+index,value:option.label},selected);
+      radio.onchange=()=>{
+        if(answer)answer.value='';else text.value='';
+        update();
+      };
       const copy=document.createElement('span');
       copy.textContent=option.label;
       if(option.description){
@@ -53,11 +51,11 @@ export function userQuestions(questions,submit){
       label.append(radio,copy);field.append(label);
     }
     text.oninput=()=>{
-      if(text.value)field.querySelectorAll('input[type=radio]').forEach(node=>node.checked=false);
+      if(text.value)selected.value=null;
       update();
     };
     field.append(text);card.append(field);
-    read.push(()=>[id,{answers:[field.querySelector(':checked')?.value||text.value.trim()]}]);
+    read.push(()=>[id,{answers:[selected.value??text.value.trim()]}]);
   }
   card.append(error,send);update();
   card.onsubmit=async event=>{
@@ -89,9 +87,7 @@ export function threadActions({rpc,state,changeProject,removeThread,renderThread
   document.body.append(dialog);
   const close=()=>dialog.close();
   function show(title,items){
-    const heading=document.createElement('strong');heading.textContent=title;
-    dialog.setAttribute('aria-label',title);
-    dialog.replaceChildren(heading,...items,button('关闭',close));
+    dialog.replaceChildren(dialogHeader(dialog,title),...items);
     if(!dialog.open)dialog.showModal();
   }
   async function archived(cursor=null,previous=[]){
@@ -137,14 +133,27 @@ export {renderIntegration} from './extensions.js';
 export async function renderProject(page,rows,rpc,cwd,open){
   if(!['git-settings','worktrees'].includes(page))return;
   const list=document.createElement('div');list.className='cage-project';list.textContent='读取项目…';rows.replaceChildren(list);
+  const origin=cwd;
+  cwd=repositoryFor(origin);
+  const choose=path=>{
+    if(!list.isConnected)return;
+    cwd=path;
+    draft=author='';
+    list.textContent='读取项目…';
+    return load();
+  };
   let draft='',author='';
   const act=async(action,params={})=>{
     const result=await rpc('host/project',{cwd,action,...params});
     if(!list.isConnected)return;
+    if(action==='status')rememberRepository(origin,cwd);
     if(result.target){open(result.target);return;}
     if(action==='commit')draft='';
     list.replaceChildren();
-    const line=document.createElement('strong');line.textContent=cwd+' · '+(result.branch||'HEAD');list.append(line);
+    const line=document.createElement('strong');line.textContent=cwd+' · '+(result.branch||'HEAD');list.append(line,button('切换仓库',()=>{
+      if(draft&&!confirm('放弃未提交的说明并切换仓库？'))return;
+      list.replaceChildren(repositoryPicker(rpc,choose));
+    }));
     if(page==='worktrees'){
       const info=document.createElement('pre');info.textContent=result.worktrees;
       list.append(info,button('从当前提交创建独立工作目录',()=>{
@@ -165,18 +174,23 @@ export async function renderProject(page,rows,rpc,cwd,open){
       if(![' ','?'].includes(file[0]))row.append(button('取消暂存',()=>act('unstage',{path})));
       list.append(row);
     }
-    const identity=document.createElement('select');
+    const identity=createControl('select');
     identity.append(new Option('使用 Git 配置',''),...(result.identities||[]).map(id=>new Option(id)));
     identity.setAttribute('aria-label','提交身份');
-    identity.value=author;identity.onchange=()=>author=identity.value;
-    const message=document.createElement('textarea');message.placeholder='提交说明';
-    message.setAttribute('aria-label','提交说明');message.value=draft;message.oninput=()=>draft=message.value;
+    identity.value=author;controlModel(identity).subscribe(value=>author=value);
+    const message=createControl('textarea');message.placeholder='提交说明';
+    message.setAttribute('aria-label','提交说明');message.value=draft;controlModel(message).subscribe(value=>draft=value);
     list.append(identity,message,button('提交已暂存文件',()=>{
       if(!message.value.trim())throw Error('请填写说明');
       if(confirm('以 '+(identity.value||'Git 默认身份')+' 提交到 '+result.branch+'？'))return act('commit',{identity:identity.value,message:message.value});
     }));
   };
-  try{await act('status');}catch(e){list.textContent=e.message;}
+  async function load(){
+    try{await act('status')}catch(e){
+      if(list.isConnected)list.replaceChildren(repositoryPicker(rpc,choose,e));
+    }
+  }
+  await load();
 }
 
 export {renderSchedules} from './schedules.js';

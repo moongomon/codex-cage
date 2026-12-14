@@ -9,7 +9,7 @@ try{
   page.setDefaultTimeout(10000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  const base='http://localhost:8899';
+  const base='http://cage-fixture.test';
   const profiles=[{id:'default',name:'主账号',shared:true},{id:'two',name:'第二账号',shared:true}];
   const summary=(id,owner='default')=>({id,cageRoot:id,cageOwner:owner,cageShared:true,cwd:'/workspace/demo',
     name:'任务 '+id,updatedAt:1700000000,gitInfo:{branch:'feat/'+id},status:{type:'notLoaded'}});
@@ -123,6 +123,8 @@ try{
   await command.click();
   await page.locator('.command-shell-output pre').filter({hasText:'old content'}).waitFor();
   assert.deepEqual(await page.locator('.command-shell-command code').allTextContents(),['pwd','cat README.md']);
+  assert.equal(await page.locator('#sharedHistoryNotice input').count(),0);
+  assert.match(await page.locator('#sharedHistoryNotice').innerText(),/自动复制附件/);
   assert.match(await page.locator('#sharedHistoryNotice').innerText(),/188,?876.*优先发送近期记录.*180,?000.*按需检索/);
   assert.equal(await prompt.inputValue(),'重试期间的草稿');
   assert(await chosen.isChecked());

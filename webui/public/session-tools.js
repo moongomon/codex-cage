@@ -1,4 +1,4 @@
-import {node,button,choice,field,row,group} from './panel-kit.js';
+import {node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
 import {accounts,preferenceKey} from './account-routing.js';
 import {agentMessageText} from './rendering.js';
 
@@ -32,9 +32,34 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
   const apply=()=>{
     document.documentElement.dataset.appearance=prefs.theme||'auto';
     if(prefs.size)document.documentElement.style.setProperty('--codex-chat-font-size',prefs.size+'px');
+    else document.documentElement.style.removeProperty('--codex-chat-font-size');
   };
   const save=()=>{localStorage.setItem(key,JSON.stringify(prefs));apply()};
   apply();
+  const preferenceControls=new Map();
+  let receiving=false;
+  function bindPreference(name,el,parse=String){
+    const source=controlModel(el);
+    preferenceControls.set(name,source);
+    let initial=true;
+    source.subscribe(value=>{
+      if(!initial&&!receiving){prefs[name]=parse(value);save()}
+      initial=false;
+    });
+  }
+  window.addEventListener('storage',event=>{
+    if(event.key!==key&&event.key!==null)return;
+    try{prefs=JSON.parse(event.newValue)||{}}catch{return}
+    bindings={...defaults,...prefs.keys};
+    receiving=true;
+    try{
+      for(const [name,value] of Object.entries({theme:prefs.theme??'auto',size:String(prefs.size??16),lang:prefs.lang??'zh-CN'})){
+        const source=preferenceControls.get(name);
+        if(source)source.value=value;
+      }
+      apply();
+    }finally{receiving=false}
+  });
   let recording=null,prediction,version=0,watched;
   function recordingState(active){
     const el=document.querySelector('#voiceInput');
@@ -85,7 +110,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     if(section==='general'){
       const lang=choice('识别语言',[['zh-CN','普通话'],['en-US','英语'],['zh-TW','繁体中文']],prefs.lang);
       lang.className='settings-select';
-      lang.onchange=()=>{prefs.lang=lang.value;save()};
+      bindPreference('lang',lang);
       const voice=node('label',null,'settings-row settings-select-row');
       const copy=node('span');
       copy.append(node('strong','语音识别语言'),node('small','浏览器可能使用在线服务识别语音，结果会加入草稿。'));
@@ -98,8 +123,8 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     if(section==='appearance'){
       const theme=choice('主题',[['auto','跟随系统'],['light','浅色'],['dark','深色']],prefs.theme||'auto');
       const size=choice('对话字号',[12,14,15,16,17,18,20,22,24].map(n=>[String(n),n+' px']),String(prefs.size||16));
-      theme.onchange=()=>{prefs.theme=theme.value;save()};
-      size.onchange=()=>{prefs.size=Number(size.value);save()};
+      bindPreference('theme',theme);
+      bindPreference('size',size,Number);
       container.replaceChildren(row('主题',theme,'字号',size));
       return;
     }
@@ -152,7 +177,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     });
     const mic=button(recording?'停止录音':'语音输入',voice);mic.id='voiceInput';
     panel.replaceChildren(row(picker,button('刷新',()=>load())),search,actions,row(mic,predict),predicted,info,results);
-    let thread,sequence=0,limit=60,syncing=false;
+    let thread,sequence=0,limit=60,syncing=false,failed;
     async function resume(t){
       if(t.status?.type==='notLoaded')await rpc('thread/resume',{threadId:t.id,excludeTurns:true});
     }
@@ -167,13 +192,15 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       if(!thread)return;
       const term=search.value.toLocaleLowerCase();
       const matches=messages(thread).filter(item=>item.text.toLocaleLowerCase().includes(term));
-      info.textContent=(syncing?'同步中 · ':'')+matches.length+' 条消息 · '+(thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8));
+      info.setAttribute('aria-busy',String(syncing));
+      info.dataset.state=failed?'stale':syncing?'refreshing':matches.length?'ready':'empty';
+      info.textContent=(failed?'更新失败，显示上次结果 · '+failed+' · ':syncing?'同步中 · ':'')+matches.length+' 条消息 · '+(thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8));
       results.replaceChildren();
       if(!matches.length)results.append(node('small',term?'没有找到匹配的消息，请换一个关键词。':'这段会话还没有文字消息。'));
       if(matches.length>limit)results.append(button('显示更早的消息',()=>{limit+=60;display()}));
       for(const message of matches.slice(-limit)){
         const bar=row(node('strong',message.role),button('引用',()=>draft('> '+message.text.replaceAll('\n','\n> ')+'\n')));
-        if(!syncing&&message.turnId&&!foreign(thread)&&thread.turns.some(t=>t.id===message.turnId&&t.status!=='inProgress'&&!t.id.startsWith('shared-'))){
+        if(!failed&&!syncing&&message.turnId&&!foreign(thread)&&thread.turns.some(t=>t.id===message.turnId&&t.status!=='inProgress'&&!t.id.startsWith('shared-'))){
           bar.append(button('从此轮分叉',async()=>{
             const source=thread;
             const {thread:fork}=await rpc('thread/fork',{threadId:source.id,lastTurnId:message.turnId});
@@ -186,15 +213,17 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     }
     async function load(){
       const id=picker.value||current?.id,seq=++sequence;
-      thread=null;results.replaceChildren();actions.replaceChildren();
+      failed=null;
+      if(thread?.id!==id){thread=null;results.replaceChildren()}
+      actions.replaceChildren();
       clearTimeout(prediction?.timer);prediction=null;predicted.replaceChildren();
       predict.disabled=true;limit=60;
-      info.textContent=id?'读取中…':'请先选择会话';
+      showState(info,{phase:id?'loading':'empty'},'请先选择会话');
       if(!id)return;
       const source=state.threads.find(t=>t.id===id)||current;
       syncing=true;
       if(source?.id===id){
-        thread=current?.id===id&&state.active?.id===id&&state.active.turns?.length?state.active:preview?.(source);
+        thread??=current?.id===id&&state.active?.id===id&&state.active.turns?.length?state.active:preview?.(source);
         if(thread)display();
       }
       try{
@@ -209,10 +238,14 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
         display();
       }catch(e){
         if(seq!==sequence||ticket!==version)return;
-        syncing=false;thread=null;results.replaceChildren();info.textContent=e.message;
+        syncing=false;failed=e.message;
+        if(thread)display();else showState(info,{phase:'error',error:e});
       }
     }
-    picker.onchange=load;search.oninput=()=>{limit=60;display()};
+    picker.onchange=load;controlModel(search).subscribe(()=>{limit=60;display()});
+    autoRefresh(info,()=>{
+      if(!syncing&&!prediction&&limit===60&&!panel.contains(document.activeElement))return load();
+    });
     await load();
   }
   document.querySelector('#sessionButton').onclick=show;
@@ -257,12 +290,12 @@ export function textEditor(rpc){
   return async file=>{
     const ticket=++requestId;path=file;
     dialog.querySelector('strong').textContent=path;
-    input.value='';input.disabled=save.disabled=true;
+    controlModel(input).value='';input.disabled=save.disabled=true;
     notice.textContent='正在读取文件…';dialog.showModal();
     try{
       const result=await rpc('host/text',{action:'read',path});
       if(requestId!==ticket)return;
-      version=result.version;original=input.value=result.content;
+      version=result.version;original=result.content;controlModel(input).value=original;
       notice.textContent='Ctrl / ⌘ + S 保存';input.disabled=false;save.disabled=true;input.focus();
     }catch(e){if(ticket===requestId)notice.textContent=e.message}
   };

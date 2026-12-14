@@ -27,7 +27,8 @@ await withPanel((method,params)=>{
   assert(await page.isVisible('#browserPanel'));
   await click('#modelButton');
   await page.keyboard.press('Escape');
-  assert(await page.isHidden('#modelMenu'));
+  assert(await page.locator('#modelMenu').evaluate(el=>el.hidden));
+  await page.locator('#modelMenu').waitFor({state:'hidden'});
   assert(await page.isVisible('#browserPanel'));
   assert.equal(await page.evaluate(()=>document.activeElement.id),'modelButton');
   await page.keyboard.press('ArrowDown');
@@ -144,11 +145,13 @@ await withPanel(method=>method==='model/list'?{data:Array.from({length:16},(_,i)
   assert(await check('#permissionMenu'));
   await page.click('#modelButton');
   assert(await check('#modelMenu'));
-  assert(await page.isHidden('#permissionMenu'));
+  assert(await page.locator('#permissionMenu').evaluate(el=>el.hidden));
+  await page.locator('#permissionMenu').waitFor({state:'hidden'});
   await page.setViewportSize({width:1200,height:800});
   await page.waitForSelector('#modelMenu:not([popover])');
   await page.keyboard.press('Escape');
-  assert(await page.isHidden('#modelMenu'));
+  assert(await page.locator('#modelMenu').evaluate(el=>el.hidden));
+  await page.locator('#modelMenu').waitFor({state:'hidden'});
   console.log('PASS mobile picker visibility, keyboard resize, last option and desktop transition');
 });
 

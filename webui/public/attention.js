@@ -1,3 +1,4 @@
+import {createControl} from './standard-controls.js';
 import {accounts,accountPath,preferenceKey} from './account-routing.js';
 
 export function installAttention({state,openThread,onRequest,foreignThread}){
@@ -48,7 +49,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
     for(const {profile,threadId,kind,status} of rows){
       const thread=state.threads.find(t=>t.id===threadId);
       const label=kind==='approval'?'等待审批':kind==='question'?'等待回答':status==='completed'?'已完成':'已停止';
-      const button=document.createElement('button');
+      const button=createControl('button');
       button.type='button';button.className='sidebar-row';
       button.textContent=button.title=[label,profile.name,thread?.name||thread?.preview?.slice(0,48)||threadId.slice(0,8)].filter(Boolean).join(' · ');
       button.onclick=()=>{

@@ -1,3 +1,4 @@
+import {createControl} from './standard-controls.js';
 const identity=t=>t.cageRoot||t.id;
 const time=t=>Number(t.recencyAt||t.updatedAt)||0;
 export function mergeThreads(first,older){
@@ -66,7 +67,7 @@ export function threadHistory({rpc,shared,apply,render,toast}){
   }
   function controls(list,current){
     function add(label,action){
-      const item=document.createElement(action?'button':'div');
+      const item=action?createControl('button'):document.createElement('div');
       if(action){item.type='button';item.onclick=event=>{event.stopPropagation();action()}}
       item.className=action?'cage-action history-more':'list-state';
       item.textContent=label;

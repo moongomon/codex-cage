@@ -1,7 +1,9 @@
+import {createControl,installControls} from './standard-controls.js';
 import { codexInterfaceMark } from './codex-brand.js';
 import { createDomI18n, createI18n } from './i18n.js';
 
 const $=selector=>document.querySelector(selector);
+installControls($('#passwordGate'));
 const i18n=globalThis.__codexWebuiI18n||createI18n();
 globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
@@ -63,7 +65,7 @@ function unavailable(reason){
   const error=$('#passwordError');
   error.hidden=false;
   error.textContent=reason?.message==='没有可用的工作站'?reason.message:t('Check your connection and retry.');
-  const retry=document.createElement('button');
+  const retry=createControl('button');
   retry.type='button';retry.textContent=t('Retry');
   retry.onclick=()=>location.reload();
   form.replaceChildren($('#passwordCodexMark'),$('#passwordTitle'),error,retry);

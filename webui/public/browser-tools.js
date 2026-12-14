@@ -1,4 +1,4 @@
-import {node,row,button,choice} from './panel-kit.js';
+import {node,row,button,choice,iconButton} from './panel-kit.js';
 import {normalizeBrowserUrl} from './browser-panel.js';
 
 export function developerUrls(text){
@@ -40,18 +40,19 @@ export function browserTools({state,navigate,update,reset,status,draft,desktop,t
       const url=entry.history[entry.index];
       const select=button(url?new URL(url).host:'新页面',()=>{if(entry!==active&&reset.canLeave())selectTab(entry)});
       select.title=url||'空白标签页';select.setAttribute('aria-pressed',String(entry===active));
-      const close=button('×',()=>{
+      const close=iconButton('x','关闭标签页 '+(i+1),()=>{
         if(entry===active&&!reset.canLeave())return;
         if(entries.length===1)add();
         entries.splice(entries.indexOf(entry),1);
         if(entry===active)selectTab(entries[Math.min(i,entries.length-1)]);
         entry.frame.remove();render();
       });
-      close.setAttribute('aria-label','关闭标签页 '+(i+1));
       tabs.append(row(select,close));
     }
-    const create=button('＋',()=>{if(!reset.canLeave())return;selectTab(add());$('browserUrl').focus()});
-    create.setAttribute('aria-label','新建浏览器标签页');tabs.append(create);
+    tabs.append(iconButton('plus','新建浏览器标签页',()=>{
+      if(!reset.canLeave())return;
+      selectTab(add());$('browserUrl').focus();
+    }));
     const selected=tabs.querySelector('[aria-pressed=true]');
     if(selected&&tabs.clientWidth)tabs.scrollLeft=selected.offsetLeft-tabs.offsetLeft;
   }

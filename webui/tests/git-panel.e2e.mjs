@@ -51,3 +51,29 @@ await withPanel((method,p,thread,send)=>{
   assert.deepEqual(calls.filter(c=>c.method==='review/start').map(c=>c.params.target.type),['commit','uncommittedChanges']);
   console.log('Git panel passed');
 });
+
+await withPanel((method,p,thread)=>{
+  thread.cwd='/home/dev';
+  if(method!=='host/project')return;
+  if(p.action==='repositories')return {root:'/workspace',paths:['/workspace/demo','/workspace/other']};
+  if(p.cwd==='/home/dev')throw Error('outside allowed roots');
+  if(p.action==='status')return {branch:'main',files:[],worktrees:p.cwd+' [main]'};
+  if(p.action==='overview')return {root:p.cwd,branch:'main',files:[],refs:[],conflicts:[],history:[],trees:[],stashes:[],identities:[]};
+},async(page,calls)=>{
+  await page.click('#accountButton');
+  await page.click('[data-settings-page=git-settings]');
+  const settings=page.locator('#settingsPlaceholderRows');
+  await settings.getByRole('button',{name:'/workspace/demo'}).click();
+  await settings.getByText('/workspace/demo · main').waitFor();
+  await page.click('[data-settings-page=worktrees]');
+  await settings.getByText('/workspace/demo [main]').waitFor();
+  await settings.getByText('切换仓库').click();
+  await settings.getByRole('button',{name:'/workspace/other'}).click();
+  await settings.getByText('/workspace/other [main]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.click('#toggleSidePanel');
+  await page.click('[data-side-panel-action=git]');
+  await page.locator('#gitPanel').getByText('/workspace/other',{exact:true}).waitFor();
+  assert.ok(!calls.some(c=>c.method==='host/thread/project'));
+  console.log('PASS Git and worktree selection from a non-project chat');
+});

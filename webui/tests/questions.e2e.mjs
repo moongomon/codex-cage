@@ -89,7 +89,7 @@ await withPanel((method,params,thread)=>{
   assert(await card.locator('input[type=radio]').last().evaluate(el=>el===document.activeElement));
   send('turn/plan/updated',{threadId:'one',plan:[{step:'测试计划',status:'completed'}]});
   await page.click('#toggleSummaryPanel');
-  await page.locator('#summaryPlan').getByText('✓ 测试计划').waitFor();
+  await page.locator('#summaryPlan [data-status=completed]:has(svg)').filter({hasText:'测试计划'}).waitFor();
   await page.click('#summaryBrowser');
   await page.locator('#browserPanel').waitFor();
   console.log('PASS long conversation, selected answer, active plan and preview shortcut');

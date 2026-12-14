@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { realpath, mkdtemp } from 'node:fs/promises';
+import { realpath, mkdtemp, readdir, lstat } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { projectDirectory, resolveBrowsePath, projectFolder } from './folder-service.js';
 
@@ -11,6 +11,17 @@ const locks=new Set();
 export async function projectAction(params,roots,checkWorktree){
   const {cwd,action,branch,identity,message,path}=params;
   const allowed=async dir=>resolveBrowsePath(await realpath(dir),roots);
+  if(action==='repositories'){
+    // Only enumerate the configured root and direct children, including linked worktrees.
+    const root=await allowed(roots[0]),paths=[];
+    const entries=await readdir(root,{withFileTypes:true});
+    for(const path of [root,...entries.filter(e=>e.isDirectory()).map(e=>join(root,e.name))]){
+      const marker=await lstat(join(path,'.git')).catch(()=>null);
+      if(marker?.isDirectory()||marker?.isFile())paths.push(path);
+    }
+    return {root,paths:paths.sort()};
+  }
+  if(!cwd)throw Error('请先选择 Git 仓库。');
   const options={cwd:await allowed(projectDirectory(cwd,roots[0])),timeout:30000,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};
   const git=async(...args)=>(await run('git',args,options)).stdout.trimEnd();
   const root=await allowed(await git('rev-parse','--show-toplevel'));
@@ -18,7 +29,12 @@ export async function projectAction(params,roots,checkWorktree){
   if(locks.has(root))throw Error('项目正在执行其他操作。');
   locks.add(root);
   try{
-    const extra=await gitTools(params,options,allowed,checkWorktree);
+    // Git stores the path used when each worktree was created, including bind aliases.
+    const treePath=path=>{
+      try{return projectDirectory(path,roots[0])}
+      catch{return path} // A missing worktree can still be listed by Git.
+    };
+    const extra=await gitTools(params,options,allowed,checkWorktree,treePath);
     if(extra)return action==='overview'?{...extra,identities}:extra;
     if(action==='worktree'||action==='branch'||action==='switch'){
       if(!branch||branch.startsWith('-'))throw Error('请填写分支名称');

@@ -15,7 +15,7 @@ import { accountState } from "./account-state.js";
 import { Schedules } from "./schedules.js";
 import { projectAction, cloneProject } from "./project-service.js";
 import { TurnQueue } from "./turn-queue.js";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, extname, basename } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -30,7 +30,7 @@ import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } from "./terminal-service.js";
 import { readWorkspaceContext } from "./workspace-context.js";
 import { searchWorkspaceFiles } from "./file-search.js";
-import { resolveLocalFile } from "./file-service.js";
+import { artifactError, resolveLocalFile } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { LiveSessionStore } from "./live-session-service.js";
 import {
@@ -99,8 +99,9 @@ const extraBrowseRoots = (process.env.CODEX_WEBUI_BROWSE_ROOTS || "")
   .map((entry) => resolve(entry));
 const browseRoots = [...new Set([...defaultBrowseRoots(homeDir), ...extraBrowseRoots])];
 const uploadRoot = worker ? join(homeDir,".local","share","codex-cage","uploads") : join(appRoot,"tmp");
-const imageRoots = [...new Set([...browseRoots, uploadRoot, resolve(tmpdir()), resolve("/tmp")])];
-const fileRoots = [...new Set([...browseRoots, uploadRoot, defaultCwd, resolve(tmpdir()), resolve("/tmp")])];
+// Generated artifacts are readable via conversation links, not project browsing or terminals.
+const imageRoots = [...new Set([...browseRoots, uploadRoot, resolve(tmpdir()), resolve("/tmp"), "/mnt/data"])];
+const fileRoots = [...new Set([...imageRoots, defaultCwd])];
 const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
 const clients = new Set<WebSocket>();
 const sseClients = new Set<ServerResponse>();
@@ -388,7 +389,13 @@ async function dispatchBrowserMessage(message: any) {
         : message.method === "host/project" ? await projectAction(params,reviewRoots,async target=>{
             if(turnQueue.hasWork())return true;
             const {rows,partial}=await taskCenter.snapshot(request,attention);
-            return partial||rows.some((r:any)=>["running","approval","question"].includes(r.status)&&(r.cwd===target||r.cwd?.startsWith(target+"/")));
+            return partial||rows.some((r:any)=>{
+              if(!["running","approval","question"].includes(r.status)||!r.cwd)return false;
+              // Threads may still use the home-directory alias for this worktree.
+              let cwd=r.cwd;
+              try{cwd=projectDirectory(cwd,reviewRoots[0],homeDir)}catch{return true}
+              return cwd===target||cwd.startsWith(target+"/");
+            });
           })
         : message.method === "host/queue" ? turnQueue.change(params)
         : message.method === "host/thread/live"
@@ -516,7 +523,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   const appRoute = req.method === "GET" && (url.pathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(url.pathname));
-  const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
+  const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/standard-controls.js", "/i18n.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
     const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub&&!managedRemote);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -816,61 +823,47 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
-  if (url.pathname === "/api/files/download") {
+  if (url.pathname === "/api/files/download" || url.pathname === "/api/images/local") {
+    const image = url.pathname === "/api/images/local";
     if (req.method !== "GET" && req.method !== "HEAD") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET, HEAD", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
+      res.writeHead(405, { allow: "GET, HEAD" });
+      res.end();
       return;
     }
+    let fd: number | undefined;
     try {
-      const file = resolveLocalFile(url.searchParams.get("path"), {
+      const options = {
         cwd: url.searchParams.get("cwd") || defaultCwd,
         home: homeDir,
-        allowedRoots: fileRoots,
-      });
+        allowedRoots: image ? imageRoots : fileRoots,
+        artifact: { protectedPaths: [codexHome, managedPasswordPath] },
+      };
+      const path = url.searchParams.get("path");
+      const file = image ? resolveLocalImage(path, options) : resolveLocalFile(path, options);
+      fd = file.fd;
+      const disposition = image ? "inline" : 'attachment; filename="download"';
       res.writeHead(200, {
-        "content-type": "application/octet-stream",
+        "content-type": file.contentType || "application/octet-stream",
         "content-length": String(file.size),
-        "content-disposition": `attachment; filename="download"; filename*=UTF-8''${encodeContentDispositionFilename(file.filename)}`,
+        "content-disposition": disposition + "; filename*=UTF-8''" + encodeContentDispositionFilename(file.filename),
         "cache-control": "no-store",
         "cross-origin-resource-policy": "same-origin",
         "x-content-type-options": "nosniff",
       });
-      if (req.method === "HEAD") { res.end(); return; }
-      const stream = createReadStream(file.path);
+      if (req.method === "HEAD" || !file.size) { res.end(); return; }
+      const stream = createReadStream(file.path, { fd, end: file.size - 1 });
+      fd = undefined; // stream owns the checked descriptor
       stream.on("error", () => res.destroy());
-      req.on("aborted", () => stream.destroy());
+      res.on("close", () => stream.destroy());
       stream.pipe(res);
-    } catch {
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify({ error: "File unavailable" }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/images/local") {
-    if (req.method !== "GET") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    try {
-      const image = resolveLocalImage(url.searchParams.get("path"), {
-        cwd: url.searchParams.get("cwd") || defaultCwd,
-        home: homeDir,
-        allowedRoots: imageRoots,
-      });
-      res.writeHead(200, {
-        "content-type": image.contentType,
-        "content-length": String(image.size),
-        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(image.filename)}`,
-        "cache-control": "private, max-age=60",
-        "cross-origin-resource-policy": "same-origin",
-        "x-content-type-options": "nosniff",
-      });
-      res.end(readFileSync(image.path));
-    } catch {
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify({ error: "Image unavailable" }));
+    } catch (error) {
+      if (res.headersSent) { res.destroy(); return; }
+      const [status, reason] = artifactError(error);
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+        "x-cage-file-error": reason, "x-content-type-options": "nosniff" });
+      res.end(JSON.stringify({ error: reason }));
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
     return;
   }

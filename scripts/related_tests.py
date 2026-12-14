@@ -24,7 +24,7 @@ UNITS = {
     "files": "file-search file-service folders image-service",
     "git": "project-service git-tools review-service review-state workspace-context",
     "schedules": "schedules",
-    "ui": "ui-core codex-surfaces",
+    "ui": "ui-core codex-surfaces codex-icons standard-controls",
     "auth": "server-security password-store",
     "bridge": "server-security bridge-errors",
     "browser": "browser-panel",
@@ -33,7 +33,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
-    "ui": "usability panel-resize",
+    "ui": "usability panel-resize controls",
     "auth": "usability",
     "browser": "browser-tools",
     "session": "session-tools",
@@ -58,7 +58,9 @@ EXTRA = {
     "text-files": "extensions files session",
     "git-tools": "git",
     "git-panel": "git",
+    "repository-picker": "git",
     "panel-kit": "git session extensions schedules browser",
+    "standard-controls": "ui auth git session extensions schedules browser goals tasks history",
     "task-center": "tasks",
     "goals": "goals",
     "turn-clock": "working",
@@ -91,6 +93,7 @@ EXTRA = {
     "annotations": "browser",
     "panel-resize": "ui",
     "codex-brand": "ui",
+    "codex-icons": "ui",
     "desktop": "ui git schedules extensions",
     "server": "bridge",
     "app": "ui",

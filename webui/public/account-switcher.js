@@ -1,18 +1,7 @@
+import {node,button,dialogHeader} from './panel-kit.js';
+import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
 import { accounts, accountPath, browserAddress } from './account-routing.js';
-
-const node = (tag, text, cls) => {
-  const el = document.createElement(tag);
-  if (text) el.textContent = text;
-  if (cls) el.className = cls;
-  return el;
-};
-const button = (text, action) => {
-  const el = node('button',text,'cage-action');
-  el.type = 'button';
-  el.onclick = action;
-  return el;
-};
 
 async function profileData(profile, path, body) {
   const response = await fetch(accountPath(path,profile.id), {
@@ -46,6 +35,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   trigger.hidden = false;
   trigger.setAttribute('aria-haspopup','dialog');
   const label = document.getElementById('activeAccount');
+  const runningLabel = document.getElementById('accountRunning');
   label.textContent = current.name;
   const dialog = node('dialog',null,'cage-menu account-switcher');
   dialog.setAttribute('aria-label','账号工作站');
@@ -78,9 +68,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   };
   function page(title) {
     stopPoll();
-    const header=node('header');
-    header.append(node('strong',title),button('关闭',()=>dialog.close()));
-    dialog.replaceChildren(header);
+    dialog.replaceChildren(dialogHeader(dialog,title));
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop=0;
   }
@@ -130,10 +118,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         const recent=node('details');
         recent.append(node('summary','最近会话 · '+threads.data.length));
         for (const t of threads.data) {
-          recent.append(button((t.status?.type==='active'?'● ':'')+attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
+          const entry=button(attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
             if(!active)return visit(profile,t.id);
             dialog.close();void openThread(t.id,t);
-          }));
+          });
+          if(t.status?.type==='active')entry.classList.add('status-dot');
+          recent.append(entry);
         }
         card.append(recent);
       }
@@ -164,7 +154,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           lastFinished.set(profile.id,result.lastFinished?.id);
         } catch { /* An offline account must not disrupt the selected account. */ }
       }));
-      trigger.lastElementChild.textContent=running?running+' 运行中 ⇄':'⇄';
+      if(!trigger.isConnected)return;
+      runningLabel.textContent=running?running+' 运行中':'';
       if(conflict&&!sharingWarning)completed.push('其他账号正在使用共享工作区。并行修改同一项目时，建议在设置中创建独立 Worktree。');
       sharingWarning=conflict;
       if(completed.length)toast(completed.join(' · '),6000);
@@ -341,7 +332,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       dialog.append(card);
       void populate(profile,card);
     }
-    const add=button('＋ 添加账号',enroll);
+    const add=button('添加账号',enroll);
+    add.insertAdjacentHTML('afterbegin',codexIcon('plus','inline-mark'));
     add.classList.add('enroll-add');
     dialog.append(add);
     const version=generation;

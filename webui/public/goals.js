@@ -1,10 +1,11 @@
+import {controlModel,resource,showState,autoRefresh} from './panel-kit.js';
 const labels={active:'进行中',paused:'已暂停',blocked:'受阻',usageLimited:'额度受限',budgetLimited:'预算已用完',complete:'已完成'};
 
 export function goalSummary(goal){
-  const seconds=Math.max(0,Math.floor(goal.timeUsedSeconds||0));
-  const time=seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒':seconds+' 秒';
+  const seconds=Number.isFinite(goal.timeUsedSeconds)?Math.max(0,Math.floor(goal.timeUsedSeconds)):null;
+  const time=seconds===null?'耗时未知':seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒':seconds+' 秒';
   const budget=goal.tokenBudget==null?'':' / '+goal.tokenBudget.toLocaleString();
-  return [labels[goal.status]||goal.status,time,(goal.tokensUsed||0).toLocaleString()+budget+' tokens'].join(' · ');
+  return [labels[goal.status]||goal.status,time,(Number.isFinite(goal.tokensUsed)?goal.tokensUsed.toLocaleString():'—')+budget+' tokens'].join(' · ');
 }
 
 export function goalParams(threadId,objective,budget){
@@ -24,7 +25,20 @@ export function installGoals({rpc,state,foreignThread,toast}){
   const message=dialog.querySelector('[role=status]');
   const toggle=dialog.querySelector('[data-toggle]');
   const clear=dialog.querySelector('[data-clear]');
-  let id=null,goal=null,version=0,busy=false,onSaved=null,revision=0;
+  const data=resource(),objectiveModel=controlModel(objective),budgetModel=controlModel(budget);
+  const dirty=new Set();
+  for(const el of [objective,budget])el.addEventListener('input',()=>dirty.add(el));
+  let id=null,goal=null,version=0,busy=false,onSaved=null;
+  const feedback=document.createElement('small');
+  message.after(feedback);
+  data.state.subscribe(snapshot=>{
+    if(snapshot.key!==id)return;
+    showState(feedback,snapshot,'');
+    feedback.hidden=!feedback.textContent;
+    goal=snapshot.value??null;
+    render();
+    if(dialog.open)fill();
+  });
   function render(){
     trigger.hidden=!id;
     bar.hidden=!goal;
@@ -37,8 +51,8 @@ export function installGoals({rpc,state,foreignThread,toast}){
     for(const control of [objective,budget,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy;
   }
   function fill(){
-    objective.value=goal?.objective||'';
-    budget.value=goal?.tokenBudget??'';
+    if(!dirty.has(objective))objectiveModel.value=goal?.objective??'';
+    if(!dirty.has(budget))budgetModel.value=String(goal?.tokenBudget??'');
   }
   async function load(open=false,seed='',saved=null){
     if(!id||id!==state.active?.id||foreignThread(state.active)){
@@ -46,41 +60,47 @@ export function installGoals({rpc,state,foreignThread,toast}){
       return;
     }
     if(busy)return;
-    const ticket=++version,whenRequested=revision;
-    try{
-      const result=await rpc('thread/goal/get',{threadId:id});
-      if(ticket!==version)return;
+    const ticket=++version,key=id;
+    const request=data.load(key,async()=>{
+      const result=await rpc('thread/goal/get',{threadId:key});
       if(!result||!Object.hasOwn(result,'goal'))throw Error('当前工作站不支持目标模式。');
-      // Push updates can arrive while a preceding read is still in flight.
-      if(whenRequested===revision)goal=result.goal;
-      render();
-      if(open){
-        onSaved=saved;
-        fill();
-        if(seed)objective.value=seed;
-        dialog.showModal();
-        objective.focus();
-      }
-    }catch(error){if(open&&ticket===version)toast(error.message)}
+      return result.goal;
+    });
+    let presented=false;
+    function present(){
+      presented=true;
+      dirty.clear();
+      onSaved=saved;
+      fill();
+      if(seed){objectiveModel.value=seed;dirty.add(objective)}
+      dialog.showModal();
+      objective.focus();
+    }
+    if(open&&data.state.value.hasValue)present();
+    await request;
+    if(ticket!==version||!open)return;
+    if(!data.state.value.hasValue)toast(data.state.value.error?.message||'目标加载失败');
+    else if(!dialog.open&&!presented)present();
   }
   function select(){
     const next=foreignThread(state.active)?null:state.active?.id||null;
     if(next===id)return;
     version++;
     if(dialog.open)dialog.close();
+    data.reset();dirty.clear();feedback.hidden=true;
     id=next;goal=null;onSaved=null;busy=false;render();
     if(id)void load();
   }
   async function mutate(action,fields={}){
     if(busy||!id||id!==state.active?.id||foreignThread(state.active))return;
     const ticket=++version,done=onSaved;
-    busy=true;render();
+    data.reset();busy=true;render();
     try{
       const result=await rpc('thread/goal/'+action,{threadId:id,origin:'user',...fields});
       if(ticket!==version)return;
       if(action==='set'&&result?.goal?.threadId!==id)throw Error('工作站未返回有效目标。');
       if(action==='clear'&&typeof result?.cleared!=='boolean')throw Error('工作站未确认清除目标。');
-      goal=action==='clear'?null:result.goal;
+      data.publish(id,action==='clear'?null:result.goal);
       busy=false;onSaved=null;render();dialog.close();
       done?.();
     }catch(error){
@@ -103,10 +123,9 @@ export function installGoals({rpc,state,foreignThread,toast}){
   function notify(method,p){
     if(!id||p.threadId!==id)return;
     if(method==='thread/goal/updated'||method==='thread/goal/cleared'){
-      revision++;
-      goal=method==='thread/goal/updated'?p.goal:null;
-      render();
+      data.publish(id,method==='thread/goal/updated'?p.goal:null);
     }else if(method==='turn/completed'&&!busy)void load();
   }
+  autoRefresh(dialog,()=>load());
   return {select,notify,refresh:()=>load(),open:(seed,saved)=>load(true,seed,saved)};
 }

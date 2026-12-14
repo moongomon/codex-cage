@@ -42,6 +42,19 @@ export const codexIconNodes = {
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   trash: '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
   wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  // Additional 24px line icons for workstation controls.
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  listPlus: '<path d="M3 6h13M3 12h8M3 18h8M18 11v8m-4-4h8"/>',
+  arrowRight: '<path d="M5 12h14m-7-7 7 7-7 7"/>',
+  save: '<path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v6h8V3M7 21v-8h10v8"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  externalLink: '<path d="M14 3h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
+  arrowDown: '<path d="M12 5v14m-7-7 7 7 7-7"/>',
+  switchAccount: '<path d="M3 7h18l-4-4M21 17H3l4 4"/>',
+  pin: '<path d="M12 17v5M5 17h14l-3-5V5l2-2H6l2 2v7Z"/>',
+  childTask: '<path d="M5 4v9a2 2 0 0 0 2 2h13m-5-5 5 5-5 5"/>',
+  circle: '<circle cx="12" cy="12" r="8"/>',
+  circleDot: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 };
 

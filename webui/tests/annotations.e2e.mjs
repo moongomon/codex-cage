@@ -24,7 +24,7 @@ const host=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
     return Response.json({type:'rpc/result',result:{data:[]}});
   }
   if(path==='/app.bundle.js')return new Response(app);
-  if(path==='/'||['/style.css','/auth-bootstrap.js','/i18n.js','/codex-brand.js'].includes(path))
+  if(path==='/'||['/style.css','/auth-bootstrap.js','/standard-controls.js','/i18n.js','/codex-brand.js'].includes(path))
     return new Response(Bun.file(dir+(path==='/'?'index.html':path.slice(1))));
   return new Response('',{status:404});
 }});

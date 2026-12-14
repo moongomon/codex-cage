@@ -1,9 +1,11 @@
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 
+let offline=false;
 const job={id:'fixture',cwd:'/workspace/demo',text:'示例',time:'09:00',enabled:true,runs:[{id:'r1',day:'Monday',status:'failed',error:'模拟错误',unread:true}]};
 await withPanel((method,p)=>{
   if(method==='host/schedules'){
+    if(offline)throw Error('模拟断线');
     if(p.action==='read')job.runs[0].unread=false;
     return {jobs:[job],zone:'UTC'};
   }
@@ -22,6 +24,15 @@ await withPanel((method,p)=>{
   await root.locator('[aria-label="星期"]').selectOption('4');
   await root.locator('[aria-label="任务模型"]').selectOption('model');
   await root.locator('[type=checkbox]').check();
+  offline=true;
+  await root.getByText('刷新',{exact:true}).click();
+  await root.locator('[data-state=stale]').waitFor();
+  assert.ok(await root.getByText(/收件箱 · 0/).isVisible());
+  offline=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await root.locator('[data-state=ready]').waitFor({state:'attached'});
+  assert.equal(await root.locator('textarea').inputValue(),'从草稿生成');
+  assert.equal(await root.locator('[aria-label="星期"]').inputValue(),'4');
   await root.getByText('创建任务',{exact:true}).click();
   await root.getByText('任务已创建').waitFor();
   const add=calls.find(c=>c.params.action==='add').params;

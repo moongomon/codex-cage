@@ -1,3 +1,4 @@
+import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
 import {node,field,row,choice,button,group,link,labeled} from './panel-kit.js';
 
 export function reviewTarget(type,value){
@@ -35,17 +36,18 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     job.draft.message=job.text.trim();
     if(root===job.root&&page==='变更')render(true);
   }
-  async function render(force=false){
+  async function render(force=false,selected){
     if(panel.hidden||panel.closest('[hidden]'))return;
-    const dir=cwd();
+    const origin=cwd(),dir=selected||repositoryFor(origin);
     if(!force&&root===dir)return;
     if(root!==dir){offset=0;page='变更'}
     root=dir;
     const ticket=++version;
-    if(!dir){panel.textContent='请先选择项目目录。';return}
+    const choose=path=>render(true,path);
+    if(!dir){panel.replaceChildren(repositoryPicker(rpc,choose));return}
     const act=(action,params={})=>rpc('host/project',{cwd:dir,action,...params});
-    const fresh=()=>ticket===version&&cwd()===dir;
-    const reload=()=>fresh()&&render(true);
+    const fresh=()=>ticket===version&&cwd()===origin;
+    const reload=()=>fresh()&&render(true,dir);
     const error=node('div',null,'tool-error');
     error.setAttribute('role','alert');
     const report=e=>{if(fresh()){error.textContent=e.message;error.scrollIntoView({block:'nearest'})}else notify(e.message)};
@@ -58,10 +60,11 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     let data;
     try{data=await act('overview',{offset})}
     catch(e){
-      if(fresh())panel.replaceChildren(node('small',e.message.includes('not a git repository')?'此目录没有 Git 仓库。':e.message),btn('重试',reload));
+      if(fresh())panel.replaceChildren(repositoryPicker(rpc,choose,e),btn('重试',reload));
       return;
     }
     if(!fresh())return;
+    rememberRepository(origin,dir);
     const {branch,refs,files,conflicts,history,trees,remote}=data;
     const saved=drafts.get(data.root)||{message:'',identity:''};
     drafts.set(data.root,saved);
@@ -81,7 +84,9 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       const tab=btn(title,()=>{page=title;offset=0;return reload()});
       tab.setAttribute('aria-pressed',String(page===title));tabs.append(tab);
     }
-    panel.replaceChildren(node('small',data.root),header,tabs,error,body);
+    panel.replaceChildren(row(node('small',data.root),btn('切换仓库',()=>{
+      panel.replaceChildren(repositoryPicker(rpc,choose));
+    })),header,tabs,error,body);
     if(conflicts.length)error.textContent='存在冲突，请先解决：'+conflicts.map(f=>f.slice(3)).join('、');
     const patchView=(text,path)=>{
       const pre=node('pre',null,'git-patch');

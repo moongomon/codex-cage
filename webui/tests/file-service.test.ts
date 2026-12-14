@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveLocalFile } from "../file-service.js";
+import { artifactError, resolveLocalFile } from "../file-service.js";
 
 describe("local agent file download boundary", () => {
   test("resolves absolute, relative, file URL and sandbox file references inside an allowed root", () => {
@@ -42,5 +42,39 @@ describe("local agent file download boundary", () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe("conversation artifacts", () => {
+  const options = { allowedRoots: [], artifact: { protectedPaths: [] as string[] } };
+  test.skipIf(!process.getuid?.())("opens owned outputs beyond project roots using a checked descriptor", () => {
+    const root = mkdtempSync(join(tmpdir(), "artifact-"));
+    try {
+      const path = join(root, "outside report.html");
+      writeFileSync(path, "output");
+      const file = resolveLocalFile('sandbox:' + encodeURI(path), options);
+      try { expect(readFileSync(file.fd, "utf8")).toBe("output"); }
+      finally { closeSync(file.fd); }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test("protects private paths, aliases and links inside trusted roots too", () => {
+    const root = mkdtempSync(join(tmpdir(), "artifact-"));
+    const privateDir = join(root, "private");
+    const opts = { allowedRoots: [root], artifact: { protectedPaths: [privateDir] } };
+    try {
+      mkdirSync(privateDir);
+      writeFileSync(join(privateDir, "data.txt"), "test");
+      symlinkSync(privateDir, join(root, "alias"));
+      linkSync(join(privateDir, "data.txt"), join(root, "copy.txt"));
+      for (const path of ["/proc/example", "/sys/example", "/dev/example", "alias/data.txt",
+        "copy.txt", ".ssh/example", ".env.local", "auth.json", "test.key"]) {
+        expect(() => resolveLocalFile(path, { ...opts, cwd: root })).toThrow("PROTECTED_PATH");
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test("distinguishes access, missing and size failures", () => {
+    expect(artifactError({code:"EACCES"})).toEqual([403,"permission"]);
+    expect(artifactError({code:"ENOENT"})).toEqual([404,"missing"]);
+    expect(artifactError({code:"EFBIG"})).toEqual([413,"large"]);
   });
 });

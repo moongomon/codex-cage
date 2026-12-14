@@ -44,8 +44,8 @@ const ansi = await page.evaluate(() => {
 
 await page.keyboard.type(`vim -Nu NONE -n ${vimFile}`);
 await page.keyboard.press('Enter');
-await page.waitForFunction(()=>document.querySelector('#terminalHost')?.textContent.includes('[New File]'),null,{timeout:6000}).catch(()=>{});
-await page.waitForTimeout(200);
+// Wait for Vim's alternate screen before typing, even on a cold start.
+await page.waitForFunction(()=>globalThis.__codexTerminal?.term.buffer.active.type==='alternate',null,{timeout:45000});
 await page.keyboard.press('i');
 await page.keyboard.type('value=10');
 await page.keyboard.press('Enter');
@@ -62,7 +62,8 @@ await page.keyboard.type(' CTRL_C_OK');
 await page.keyboard.press('Control+c');
 await page.keyboard.type(':wq');
 await page.keyboard.press('Enter');
-await page.waitForFunction(() => document.querySelector('#terminalHost')?.textContent?.includes('value=9'), null, { timeout: 10_000 }).catch(() => {});
+// Vim can consume pending input while it writes the file and restores the shell.
+await page.waitForFunction(()=>globalThis.__codexTerminal?.term.buffer.active.type==='normal');
 
 await page.keyboard.type(`printf 'VIM_FILE='; cat ${vimFile}`);
 await page.keyboard.press('Enter');

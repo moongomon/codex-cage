@@ -1,3 +1,5 @@
+import {createControl,controlModel} from './standard-controls.js';
+import {codexIcon} from './codex-icons.js';
 import {accounts,accountPath} from './account-routing.js';
 
 const labels={approval:'等待审批',question:'等待回答',running:'正在工作',completed:'已完成',failed:'失败',interrupted:'已中断',idle:'未运行'};
@@ -51,15 +53,23 @@ export function installTaskCenter(openThread){
   const profiles=accounts?.profiles||[current];
   for(const p of profiles)account.add(new Option(p.name,p.id));
   account.hidden=profiles.length===1;
-  let rows=[],errors=[],version=0,timer,controller;
+  let rows=[],version=0,timer,controller;
+  const cache=new Map(),pending=new Set(),errors=new Map();
+  const filters=[account,project,status].map(control=>controlModel(control));
   const collapsed=new Set();
   function updateTimes(){
     for(const el of list.querySelectorAll('[data-start]'))el.textContent=taskTime(Date.now()-Number(el.dataset.start)*1000);
   }
   function render(){
     const tree=taskTree(rows,{account:account.value,project:project.value,status:status.value});
-    const issues=errors.filter(e=>!account.value||e.id===account.value).map(e=>e.text);
-    note.textContent=[tree.length+' 个任务',...issues].join(' · ');
+    const selected=profiles.filter(p=>!account.value||p.id===account.value);
+    const issues=selected.filter(p=>errors.has(p.id)).map(p=>p.name+' '+errors.get(p.id));
+    const loading=selected.some(p=>pending.has(p.id));
+    const hasData=selected.some(p=>cache.has(p.id));
+    const incomplete=loading||issues.length>0;
+    const count=tree.length||!incomplete?tree.length+' 个任务':'';
+    note.dataset.state=loading?(hasData?'refreshing':'loading'):issues.length?(hasData?'stale':'error'):tree.length?'ready':'empty';
+    note.textContent=[count,loading?(hasData?'更新中…':'正在读取任务…'):'',...issues].filter(Boolean).join(' · ');
     const focused=document.activeElement?.dataset.task;
     const toggleFocus=document.activeElement?.dataset.expand;
     const fragment=document.createDocumentFragment();
@@ -71,12 +81,12 @@ export function installTaskCenter(openThread){
       line.className='task-line';
       line.style.marginInlineStart=Math.min(depth,5)*14+'px';
       if(children){
-        const toggle=document.createElement('button');
+        const toggle=createControl('button');
         const id=key(r),folded=collapsed.has(id);
         if(folded)hiddenBelow=depth;
         toggle.type='button';
         toggle.dataset.expand=id;
-        toggle.textContent=folded?'▸':'▾';
+        toggle.innerHTML=codexIcon(folded?'chevronRight':'chevronDown');
         toggle.setAttribute('aria-expanded',String(!folded));
         toggle.setAttribute('aria-label',(folded?'展开':'收起')+r.title+' 的子任务');
         toggle.onclick=()=>{
@@ -85,16 +95,17 @@ export function installTaskCenter(openThread){
         };
         line.append(toggle);
       }
-      const button=document.createElement('button');
+      const button=createControl('button');
       button.type='button';
       button.dataset.task=key(r);
       button.dataset.state=groups[r.status];
       button.title=r.title;
       const title=document.createElement('strong'),badge=document.createElement('span'),info=document.createElement('small');
-      title.textContent=(r.parent?'↳ '+(r.role||'子 Agent')+' · ':'')+r.title;
+      if(r.parent)title.innerHTML=codexIcon('childTask','inline-mark');
+      title.append((r.parent?(r.role||'子 Agent')+' · ':'')+r.title);
       badge.textContent=labels[r.status];
       info.textContent=[r.profile.name,r.cwd,r.model,r.steps?('计划 '+r.done+'/'+r.steps):'',Number.isFinite(r.tokens)?r.tokens.toLocaleString()+' Token':'',Number.isFinite(r.duration)?taskTime(r.duration):''].filter(Boolean).join(' · ');
-      if(r.start){
+      if(Number.isFinite(r.start)){
         const time=document.createElement('time');
         time.dataset.start=r.start;
         info.append(' · ',time);
@@ -111,7 +122,7 @@ export function installTaskCenter(openThread){
       line.append(button);
       fragment.append(line);
     }
-    if(!tree.length)fragment.append(issues.length?'没有可显示的任务，请刷新重试。':'没有符合条件的任务');
+    if(!tree.length&&!loading)fragment.append(issues.length?'没有可显示的任务，请刷新重试。':'没有符合条件的任务');
     list.replaceChildren(fragment);
     updateTimes();
     if(focused||toggleFocus){
@@ -124,7 +135,8 @@ export function installTaskCenter(openThread){
     const paths=rows.filter(r=>!account.value||account.value===r.profile.id).map(r=>r.cwd).filter(Boolean);
     project.replaceChildren(new Option('全部项目',''));
     for(const path of [...new Set(paths)].sort())project.add(new Option(path,path));
-    if(paths.includes(previous))project.value=previous;
+    project.value=paths.includes(previous)?previous:'';
+    filters[1].value=project.value;
   }
   async function refresh(){
     clearTimeout(timer);
@@ -133,38 +145,46 @@ export function installTaskCenter(openThread){
     const ticket=++version;
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
     list.setAttribute('aria-busy','true');
-    const pages=new Map();
+    pending.clear();errors.clear();
+    for(const profile of profiles)pending.add(profile.id);
     const publish=()=>{
-      const results=[...pages.values()];
-      rows=results.flatMap(p=>p.rows);
-      errors=results.filter(p=>p.error).map(p=>({id:p.profile.id,text:p.profile.name+' '+p.error}));
-      if(pages.size===profiles.length)projects();
+      rows=profiles.flatMap(profile=>cache.get(profile.id)??[]);
+      if(!pending.size)projects();
       render();
-      if(pages.size<profiles.length)note.textContent+=' · 其他账号加载中…';
     };
+    publish();
     await Promise.all(profiles.map(async profile=>{
       try{
         const response=await fetch(accountPath('/api/tasks',profile.id),{cache:'no-store',signal});
         if(!response.ok)throw Error();
         const data=await response.json();
-        pages.set(profile.id,{rows:data.rows.map(r=>({...r,profile})),error:data.partial?'部分任务不可用':'',profile});
-      }catch{pages.set(profile.id,{rows:[],error:'连接失败',profile})}
-      if(ticket===version&&(!rows.length||pages.size===profiles.length))publish();
+        if(ticket!==version)return;
+        if(!Array.isArray(data.rows))throw Error();
+        cache.set(profile.id,data.rows.map(r=>({...r,profile})));
+        if(data.partial)errors.set(profile.id,'部分任务不可用');
+      }catch{
+        if(ticket!==version)return;
+        errors.set(profile.id,cache.has(profile.id)?'连接失败，显示上次结果':'连接失败');
+      }
+      pending.delete(profile.id);
+      publish();
     }));
     if(ticket!==version)return;
     list.removeAttribute('aria-busy');
     timer=setTimeout(refresh,10000);
   }
-  account.onchange=()=>{collapsed.clear();projects();render()};
-  project.onchange=status.onchange=()=>{collapsed.clear();render()};
+  filters.forEach((filter,index)=>filter.subscribe(()=>{
+    if(!dialog.open)return;
+    collapsed.clear();
+    if(index===0)projects();
+    render();
+  }));
   dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation()});
   get('[data-close]').onclick=()=>dialog.close();
   get('[data-refresh]').onclick=refresh;
   let clock;
   document.querySelector('#taskCenterButton').onclick=()=>{
-    rows=[];errors=[];collapsed.clear();
-    list.replaceChildren();
-    note.textContent='正在读取任务…';
+    collapsed.clear();
     dialog.showModal();
     clock=setInterval(updateTimes,1000);
     void refresh();

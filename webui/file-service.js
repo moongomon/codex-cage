@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, constants, openSync, closeSync, fstatSync } from "node:fs";
 import { basename, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,23 +32,71 @@ function expandFilePath(value, home) {
   return decodePath(input);
 }
 
+// Only conversation downloads and image previews opt in. Other callers remain root-bound.
+function reject(code) {
+  throw Object.assign(new Error(code), { code });
+}
+
+const systemPath = /^\/(?:proc|sys|dev|etc|boot|root|run|var\/(?:run|lib|log|spool|backups)|private\/etc)(?:\/|$)/i;
+const privateNames = [
+  /^\.(?:ssh|aws|gnupg|kube|docker|azure|codex|config|git|mozilla|password-store|netrc|npmrc|pypirc|git-credentials|bash_history|zsh_history)$/i,
+  /^\.env(?:\..*)?$/i,
+  /^id_(?:rsa|ecdsa|ed25519|dsa)/i,
+  /^(?:auth\.json|credentials?|secrets?|passwords?|tokens?|cookies|login data|private[-_]?key)(?:[._-].*)?$/i,
+  /\.(?:pem|key|p12|pfx|jks|kdbx|ppk)$/i,
+];
+
+function checkArtifactPath(path, protectedPaths) {
+  if (systemPath.test(path) || protectedPaths.some(root => inside(path, root))
+      || path.split(sep).some(part => privateNames.some(pattern => pattern.test(part)))) {
+    reject("PROTECTED_PATH");
+  }
+}
+
+export function artifactError(error) {
+  switch (error?.code) {
+    case "PROTECTED_PATH": return [403, "protected"];
+    case "EPERM": case "EACCES": return [403, "permission"];
+    case "EFBIG": return [413, "large"];
+    case "ENOENT": case "ENOTDIR": return [404, "missing"];
+    case "ELOOP": return [403, "protected"];
+    default: return [400, "unavailable"];
+  }
+}
+
 export function resolveLocalFile(input, {
   cwd = process.cwd(),
   home = process.env.HOME || process.cwd(),
   allowedRoots = [home],
   maxBytes = LOCAL_FILE_MAX_BYTES,
+  artifact = null,
 } = {}) {
   const expanded = expandFilePath(input, home);
   const candidate = resolve(isAbsolute(expanded) ? expanded : resolve(cwd, expanded));
-  const roots = canonicalRoots(allowedRoots);
-  if (!roots.length) throw new Error("No file roots are available");
-
+  if (artifact) checkArtifactPath(candidate, artifact.protectedPaths);
   const metadata = lstatSync(candidate);
-  if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error("File not found");
+  if (metadata.isSymbolicLink()) reject("PROTECTED_PATH");
+  if (!metadata.isFile()) reject("ENOENT");
   const path = realpathSync(candidate);
-  if (!roots.some(root => inside(path, root))) throw new Error("File is outside allowed roots");
+  if (artifact) checkArtifactPath(path, artifact.protectedPaths);
+  const trusted = canonicalRoots(allowedRoots).some(root => inside(path, root));
+  if (!trusted && !artifact) throw new Error("File is outside allowed roots");
+  if (artifact && (metadata.nlink !== 1 || (!trusted &&
+      (metadata.uid !== process.getuid?.() || metadata.uid === 0)))) reject("PROTECTED_PATH");
+  if (metadata.size > maxBytes) reject("EFBIG");
+  const file = { path, size: metadata.size, filename: basename(path) };
+  if (!artifact) return file;
 
-  const size = statSync(path).size;
-  if (size > maxBytes) throw new Error("File is too large");
-  return { path, size, filename: basename(path) };
+  // Stream only the inode checked above, even if the path changes before the response.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.ino !== metadata.ino || opened.dev !== metadata.dev ||
+        opened.nlink !== 1 || opened.uid !== metadata.uid) reject("PROTECTED_PATH");
+    if (opened.size > maxBytes) reject("EFBIG");
+    return { ...file, size: opened.size, fd };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }

@@ -48,8 +48,11 @@ try{
     const body=await readFile(new URL('../public/'+file,import.meta.url)).catch(()=>null);
     return route.fulfill({body:body||'',contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
   });
-  await page.goto('http://localhost:8899/');
-  await page.locator('#goalButton').waitFor();
+  await page.goto('http://cage-fixture.test/');
+  const goalButton=page.locator('.top-actions').getByRole('button',{name:'目标',exact:true});
+  await goalButton.locator('svg').waitFor();
+  await goalButton.click();
+  await page.locator('#goalDialog [data-close]').click();
   await page.fill('#prompt','/goal 完成自动化测试');
   await page.press('#prompt','Enter');
   const form=page.locator('#goalDialog');
@@ -77,6 +80,10 @@ try{
   await bar.filter({hasText:'已暂停'}).waitFor();
   await bar.click();
   await form.locator('textarea').fill('更新验收条件');
+  goal={...goal,tokenBudget:700,objective:'后台更新'};
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await page.waitForFunction(()=>document.querySelector('#goalDialog input').value==='700');
+  assert.equal(await form.locator('textarea').inputValue(),'更新验收条件');
   await form.locator('[type=submit]').click();
   await bar.filter({hasText:'更新验收条件'}).waitFor();
   await bar.click();

@@ -106,6 +106,7 @@ const profile=await page.evaluate(()=>({
 await page.click('#modeButton');
 await page.click('[data-permission-mode="full-access"]');
 await page.waitForFunction(()=>document.querySelector('#fullAccessDialog').open);
+await page.locator('#fullAccessDialog').evaluate(dialog=>Promise.allSettled(dialog.getAnimations().map(animation=>animation.finished)));
 const fullAccessDialog=await page.evaluate(()=>{
   const dialog=document.querySelector('#fullAccessDialog'),rect=dialog.getBoundingClientRect();
   return {modal:dialog.matches(':modal'),centerX:rect.left+rect.width/2,centerY:rect.top+rect.height/2,viewportX:innerWidth/2,viewportY:innerHeight/2};

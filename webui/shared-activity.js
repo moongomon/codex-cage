@@ -1,5 +1,4 @@
-// Browser-only projection. Never store these records in links.history or pass
-// them to the model. Keep the original text items and their stable IDs.
+// Shared display and handoff projection. Only retain explicitly selected fields.
 const clip=(value,n=4096)=>typeof value==='string'?
   value.length>n?value.slice(0,n)+'\n…（已截取）':value:'';
 
@@ -8,6 +7,7 @@ function activity(item,id,budget){
   const base={id,type:item.type,status,sharedHistory:true};
   const detail=value=>{
     if(!value)return '';
+    if(budget.handoff)return value;
     if(budget.left<=0)return '（输出已省略）';
     const text=clip(value,Math.min(32768,budget.left));
     budget.left-=text.length;
@@ -15,7 +15,7 @@ function activity(item,id,budget){
   };
   switch(item.type){
     case 'commandExecution':
-      return {...base,command:clip(item.command||item.commandActions?.[0]?.command),
+      return {...base,command:clip(item.command||item.commandActions?.[0]?.command,budget.handoff?Infinity:4096),
         exitCode:Number.isInteger(item.exitCode)?item.exitCode:null,
         aggregatedOutput:detail(item.aggregatedOutput)};
     case 'fileChange':
@@ -25,7 +25,7 @@ function activity(item,id,budget){
     case 'subAgentActivity':
       return {...base,kind:clip(item.kind,32)};
     case 'functionCallOutput':
-      return {...base,type:'dynamicToolCall',tool:clip(item.name)||'工具调用'};
+      return {...base,type:'dynamicToolCall',tool:clip(item.name)||'工具调用',output:budget.handoff?detail(typeof item.output==='string'?item.output:''):undefined};
     case 'imageView':
     case 'imageGeneration':
     case 'enteredReviewMode':
@@ -37,13 +37,26 @@ function activity(item,id,budget){
       }[item.type]};
     case 'mcpToolCall':
     case 'dynamicToolCall':
-    case 'collabAgentToolCall':
-      return {...base,server:clip(item.server),tool:clip(item.tool)};
+    case 'collabAgentToolCall': {
+      if(!budget.handoff)return {...base,server:clip(item.server),tool:clip(item.tool)};
+      const content=item.result?.content||item.contentItems;
+      const output=Array.isArray(content)?content.filter(c=>c?.type==='text'||c?.type==='inputText')
+        .map(c=>c.text).join('\n'):'';
+      return {...base,server:clip(item.server),tool:clip(item.tool),
+        arguments:detail(JSON.stringify(item.arguments)),output:detail(output||clip(item.error?.message))};
+    }
     case 'webSearch':return {...base,query:clip(item.query)};
     case 'contextCompaction':return base;
     case 'plan':return {...base,text:detail(item.text)};
     default:return null;
   }
+}
+
+// Apply browser limits even when the original worker is offline.
+export function displaySnapshot(turns,budget){
+  return turns.map(turn=>({...turn,items:turn.items.map(item=>
+    item.type==='userMessage'||item.type==='agentMessage'?item:activity(item,item.id,budget)
+  ).filter(Boolean)}));
 }
 
 export function displayTurns(original,visible,budget){
@@ -58,7 +71,7 @@ export function displayTurns(original,visible,budget){
         const questions=item.type==='agentMessage'&&item.questions?.map(q=>({
           title:clip(q.title),options:q.options?.map(option=>clip(option))||[]
         }));
-        if(text&&saved?.items[index]){
+        if((text||item.type==='userMessage'&&item.content?.some(c=>c.type==='localImage')&&saved?.items[index]?.attachments?.length)&&saved?.items[index]){
           const entry=saved.items[index++];
           items.push(questions?.length?{...entry,questions}:entry);
         }else if(questions?.length){

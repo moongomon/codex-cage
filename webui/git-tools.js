@@ -34,7 +34,7 @@ export function remoteInfo(value){
   const web=(value.startsWith('http:')?'http':'https')+'://'+host+(port&&value.startsWith('http')?':'+port:'')+'/'+owner+'/'+repo;
   return {web,provider:host==='github.com'?'github':'forgejo'};
 }
-export async function gitTools(params,options,allowed,checkWorktree){
+export async function gitTools(params,options,allowed,checkWorktree,treePath){
   const {action,path,staged,branch,sha,target}=params;
   const raw=async(...args)=>(await run('git',args,{...options,maxBuffer:4*1024*1024})).stdout;
   const git=async(...args)=>(await raw(...args)).trimEnd();
@@ -43,7 +43,7 @@ export async function gitTools(params,options,allowed,checkWorktree){
   const refs=async()=> (await git('for-each-ref','--format=%(refname)','refs/heads/','refs/remotes/')).split('\n').filter(x=>x&&!x.endsWith('/HEAD'));
   const trees=async()=> (await raw('worktree','list','--porcelain','-z')).split('\0\0').filter(Boolean).map(block=>{
     const lines=block.split('\0');
-    return {path:lines[0].slice(9),branch:lines.find(x=>x.startsWith('branch '))?.slice(18),locked:lines.some(x=>x.startsWith('locked'))};
+    return {path:treePath(lines[0].slice(9)),branch:lines.find(x=>x.startsWith('branch '))?.slice(18),locked:lines.some(x=>x.startsWith('locked'))};
   });
   const requireClean=async()=>{if((await status()).length)throw Error('请先提交或暂存到 Stash，保持工作目录干净。')};
   const requireCommit=async()=>{

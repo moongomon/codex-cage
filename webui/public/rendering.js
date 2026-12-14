@@ -1,3 +1,4 @@
+import {buttonHtml} from './standard-controls.js';
 import {accountPath} from './account-routing.js';
 import { marked } from "marked";
 import katex from "katex";
@@ -108,7 +109,11 @@ export function renderImagePreview(source, { cwd = "", title = "", className = "
   if (!src) return "";
   const reference = parseFileReference(source);
   const label = title || imageTitle(source);
-  return `<button type="button" class="message-image-button${className ? ` ${escapeHtml(className)}` : ""}" data-image-src="${escapeHtml(src)}" data-image-title="${escapeHtml(label)}"${reference ? ` data-image-path="${escapeHtml(reference.path)}"` : ""} aria-label="View image: ${escapeHtml(label)}"><img class="message-image" src="${escapeHtml(src)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async"></button>`;
+  return buttonHtml({
+    class:className ? 'message-image-button '+className : 'message-image-button',
+    'data-image-src':src, 'data-image-title':label, 'data-image-path':reference?.path,
+    'aria-label':'View image: '+label
+  },`<img class="message-image" src="${escapeHtml(src)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async">`);
 }
 
 function attributeValue(attributes, name) {

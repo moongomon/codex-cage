@@ -12,6 +12,15 @@ await withPanel(()=>{},async page=>{
     await page.waitForFunction(()=>document.querySelector('#markStart').textContent==='标注元素');
   };
   await visit('https://first.example/');
+  for(const width of [320,360,390]){
+    await page.setViewportSize({width,height:720});
+    for(const selector of ['#previewControls','#markTools']){
+      const bar=page.locator(selector);
+      await bar.waitFor();
+      assert.ok(await bar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+' overflows at '+width);
+    }
+  }
+  await page.setViewportSize({width:1440,height:940});
   await page.frameLocator('#browserFrame').locator('button').evaluate(el=>el.textContent='保留状态');
   await page.click('[aria-label="新建浏览器标签页"]');
   await visit('https://second.example/');

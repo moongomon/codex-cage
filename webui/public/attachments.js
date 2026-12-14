@@ -1,3 +1,4 @@
+import {createControl} from './standard-controls.js';
 import {accountPath} from './account-routing.js';
 import {codexIcon} from './codex-icons.js';
 
@@ -42,7 +43,7 @@ export function attachmentCard(path,{owner,remove}={}){
     return link;
   }
   if(/\.(avif|bmp|gif|jpe?g|png|webp)$/i.test(name)){
-    const button=document.createElement('button');
+    const button=createControl('button');
     button.type='button';button.className='attachment-thumbnail';
     button.dataset.imageSrc=url('/api/images/local');button.dataset.imageTitle=name;
     button.title=name;
@@ -53,7 +54,7 @@ export function attachmentCard(path,{owner,remove}={}){
     button.append(image);card.append(button);
   }else card.append(fileLink());
   if(remove){
-    const close=document.createElement('button');
+    const close=createControl('button');
     close.type='button';close.className='attachment-remove';
     close.setAttribute('aria-label','移除 '+name);
     close.innerHTML=codexIcon('x');

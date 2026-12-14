@@ -1,5 +1,5 @@
 import { createServer } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
@@ -16,6 +16,7 @@ writeFileSync(fixture,body);
 writeFileSync(join(fixtureRoot,'preview.md'),'# Preview heading\n\n**Bold text**\n\n<img src="https://preview.invalid/image.png">\n<script>window.previewScriptRan=true</script>');
 writeFileSync(join(fixtureRoot,'large.log'),'first line\nsecond line\nthird line\n'+'a'.repeat(512*1024));
 const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,CAGE_ACCOUNT_WORKER:'false',CODEX_HOME:join(fixtureRoot,'codex'),HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
+let artifactRoot;
 let browser;
 let uploadedDirectory;
 const pastedFiles=[];
@@ -32,7 +33,7 @@ try{
   if(!direct.headers.get('content-disposition')?.includes("filename*=UTF-8''agent%27s%20result.txt"))throw new Error(`Unexpected content disposition: ${direct.headers.get('content-disposition')}`);
   if(direct.headers.get('cache-control')!=='no-store'||direct.headers.get('x-content-type-options')!=='nosniff')throw new Error('File endpoint security headers are incomplete');
   const denied=await fetch(`${base}/api/files/download?path=${encodeURIComponent('/etc/hosts')}`);
-  if(denied.status!==404)throw new Error(`Outside files must be rejected, got ${denied.status}`);
+  if(denied.status!==403||denied.headers.get('x-cage-file-error')!=='protected')throw new Error(`Outside files must be rejected, got ${denied.status}`);
 
   const uploadHeaders={'content-type':'application/octet-stream'};
   const upload=await fetch(`${base}/api/files/upload?name=..%2Fattachment.txt`,{method:'POST',headers:uploadHeaders,body});
@@ -52,6 +53,63 @@ try{
   await page.goto(base,{waitUntil:'networkidle'});
   await page.waitForFunction(()=>globalThis.__codexWebuiDebug);
   const screenshot='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL9sAAAAASUVORK5CYII=';
+  try {
+    artifactRoot=mkdtempSync('/mnt/data/cage-download-');
+  } catch(error) {
+    if(!['ENOENT','EACCES','EROFS'].includes(error.code))throw error;
+    artifactRoot=fixtureRoot;
+  }
+  const report='<!doctype html><h1>Generated</h1><!--'+'a'.repeat(2*1024*1024)+'-->'+
+    '<button onclick="this.textContent=window.origin">Show origin</button>';
+  writeFileSync(join(artifactRoot,'result.html'),report);
+  writeFileSync(join(artifactRoot,'oversized.html'),'<h1>Incomplete report</h1>');
+  truncateSync(join(artifactRoot,'oversized.html'),16*1024*1024+1);
+  writeFileSync(join(artifactRoot,'result.png'),Buffer.from(screenshot,'base64'));
+  await page.evaluate(dir=>{
+    const api=globalThis.__codexWebuiDebug;
+    api.state.active={id:'artifact-thread',cwd:'/tmp',source:'local'};
+    api.notify('item/completed',{turnId:'artifact-turn',item:{id:'artifact-answer',type:'agentMessage',phase:'final_answer',text:`[Report](sandbox:${dir}/result.html) [Chart](sandbox:${dir}/result.png) [Oversized](sandbox:${dir}/oversized.html)`}});
+  },artifactRoot);
+  await page.getByRole('link',{name:'Report',exact:true}).click();
+  const frame=page.frameLocator('#filePreviewContent iframe');
+  await frame.getByRole('heading',{name:'Generated'}).waitFor();
+  await frame.getByRole('button',{name:'Show origin'}).click();
+  await frame.getByRole('button',{name:'null'}).waitFor();
+  await page.locator('#filePreviewMode').click();
+  if(await page.locator('#filePreviewContent pre').textContent()!==report)throw Error('HTML source was truncated');
+  await page.locator('#filePreviewMode').click();
+  await frame.getByRole('heading',{name:'Generated'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#filePreviewContent iframe').waitFor({state:'detached'});
+  await page.getByRole('link',{name:'Oversized',exact:true}).click();
+  await page.locator('#filePreviewStatus').filter({hasText:'16 MiB'}).waitFor();
+  if(await page.locator('#filePreviewContent iframe').count()||await page.locator('#filePreviewMode').isVisible())
+    throw Error('Oversized HTML must not render a partial document');
+  await page.keyboard.press('Escape');
+  await page.getByRole('link',{name:'Chart',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#imageViewerImage').naturalWidth===1);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    globalThis.__codexWebuiDebug.notify('item/completed',{turnId:'artifact-turn',item:{id:'denied-answer',type:'agentMessage',phase:'final_answer',text:'[Blocked file](/proc/report.txt) [Blocked image](/sys/result.png) [Blocked download](/dev/example.zip)'}});
+  });
+  await page.getByRole('link',{name:'Blocked file'}).click();
+  await page.locator('#filePreviewStatus').filter({hasText:'protected'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link',{name:'Blocked image'}).click();
+  await page.locator('#imageViewerError').filter({hasText:'protected'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link',{name:'Blocked download'}).click();
+  await page.locator('#toast').filter({hasText:'protected'}).waitFor();
+  if(process.getuid?.()>0){
+    const unreadable=join(fixtureRoot,'unreadable.txt');
+    writeFileSync(unreadable,'test',{mode:0});
+    await page.evaluate(path=>{
+      globalThis.__codexWebuiDebug.notify('item/completed',{turnId:'artifact-turn',item:{id:'permission-answer',type:'agentMessage',phase:'final_answer',text:`[Unreadable](${path})`}});
+    },unreadable);
+    await page.getByRole('link',{name:'Unreadable'}).click();
+    await page.locator('#filePreviewStatus').filter({hasText:'Permission denied'}).waitFor();
+    await page.keyboard.press('Escape');
+  }
   await page.locator('#prompt').fill('Look at this screenshot');
   const uploads=[];
   page.on('response',response=>{
@@ -107,6 +165,7 @@ try{
   if(download.suggestedFilename()!=="agent's result.txt"||!downloadedPath||readFileSync(downloadedPath,'utf8')!==body)throw new Error(`Browser download was incorrect: ${download.suggestedFilename()}`);
   console.log(JSON.stringify({endpoint:'ok',attributes,suggestedFilename:download.suggestedFilename(),content:'ok'},null,2));
 }finally{
+  if(artifactRoot && artifactRoot!==fixtureRoot)rmSync(artifactRoot,{recursive:true,force:true});
   if(uploadedDirectory&&dirname(uploadedDirectory)===join(root,'tmp'))rmSync(uploadedDirectory,{recursive:true,force:true});
   await browser?.close();
   for(const path of pastedFiles){

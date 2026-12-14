@@ -58,3 +58,16 @@ test('clone validates target, address and existing content before calling Git',a
     await expect(cloneProject(params,[root],root)).rejects.toThrow('已存在');
   }finally{rmSync(root,{recursive:true})}
 });
+
+test('list repositories and linked worktrees only in the configured root',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'cage-repos-'));
+  try{
+    const repo=join(root,'repo'),tree=join(root,'tree');
+    mkdirSync(join(repo,'.git'),{recursive:true});
+    mkdirSync(tree);writeFileSync(join(tree,'.git'),'gitdir: ../repo/.git/worktrees/tree');
+    mkdirSync(join(root,'empty'));
+    symlinkSync(repo,join(root,'alias'));
+    expect(await projectAction({cwd:tmpdir(),action:'repositories'},[root])).toEqual({root,paths:[repo,tree]});
+    await expect(projectAction({cwd:tmpdir(),action:'status'},[root])).rejects.toThrow('outside allowed roots');
+  }finally{rmSync(root,{recursive:true,force:true})}
+});

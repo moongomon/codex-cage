@@ -1,6 +1,6 @@
 import {copyHistoryUpload} from './account-hub.js';
 import {projectContext} from './thread-projects.js';
-import {displayTurns} from './shared-activity.js';
+import {displayTurns,displaySnapshot} from './shared-activity.js';
 import {historyTools,queryHistory,historyLimit} from './history-tools.js';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -34,17 +34,23 @@ export function transcript(turns,owner) {
       const user = item.type === 'userMessage';
       if (!user && item.type !== 'agentMessage') continue;
       const text = user ? (item.content || []).filter(x=>x.type==='text').map(x=>x.text).join('\n') : item.text;
-      if (typeof text !== 'string' || !text.trim()) continue;
+      const images=user?item.content?.filter(x=>x.type==='localImage'&&validUpload(x.path))||[]:[];
+      if (!images.length && (typeof text !== 'string' || !text.trim())) continue;
       const id = 'shared-' + turn.id + '-' + items.length;
       // Only recognize explicit WebUI uploads.
       const attachments=[];
-      const visible = user ? text.replace(/^Attached file: ("[^\n]+")$/gm,(line,raw)=>{
+      let visible = user ? text.replace(/^Attached file: ("[^\n]+")$/gm,(line,raw)=>{
         let path;
         try {path=JSON.parse(raw);} catch {return line;}
         if(typeof path!=='string' || !validUpload(path)) return line;
         attachments.push({owner,path});
         return '[附件] '+posix.basename(path);
       }) : text;
+      for(const {path} of images){
+        if(attachments.some(f=>f.path===path))continue;
+        attachments.push({owner,path});
+        visible+=(visible?'\n':'')+'[附件] '+posix.basename(path);
+      }
       items.push(user ? {type:'userMessage',id,content:[{type:'text',text:visible}],attachments,sharedHistory:true}
         : {type:'agentMessage',id,text,phase:item.phase,sharedHistory:true});
     }
@@ -93,7 +99,9 @@ function visibleMessages(turns) {
     })}];
     if(i.type==='userMessage')return [{role:'user',text:[i.content[0].text,
       ...(i.copies||[]).map(f=>'Attached file: '+JSON.stringify(f.path))].join('\n')}];
-    return i.type==='agentMessage'&&i.text?[{role:'assistant',text:i.text}]:[];
+    if(i.type==='agentMessage')return i.text?[{role:'assistant',text:i.text}]:[];
+    const {id,sharedHistory,...activity}=i;
+    return [{role:'tool',text:JSON.stringify(activity)}];
   }));
 }
 
@@ -252,10 +260,10 @@ export class Conversations {
         delete segment.original;
       }
     }
-    return {turns:segments.reverse().flatMap(s=>s.display||s.stored),missing};
+    return {turns:segments.reverse().flatMap(s=>s.display||(budget.handoff?s.stored:displaySnapshot(s.stored,budget))),missing};
   }
 
-  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false}) {
+  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false},handoff=false) {
     let id=threadId, sourceId=owner||profile.id;
     const visited=new Set();
     for (let next; (next=this.successor(id));) {
@@ -272,7 +280,8 @@ export class Conversations {
     if(link?.pending && t.turns.length) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
     const base=source.id===profile.id?t:{id,cwd:t.cwd,cagePreviousCwd:sharedDirectory(t.cagePreviousCwd)?t.cagePreviousCwd:undefined,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
-    const turns=prior.concat(source.id===profile.id?t.turns:transcript(t.turns,source.id));
+    const visiblePrior=includeActivity===true?prior:displaySnapshot(prior,{left:2_000_000});
+    const turns=visiblePrior.concat(source.id===profile.id?t.turns:transcript(t.turns,source.id));
     const thread={...base,turns,name:t.name||link?.title||null,cageOwner:source.id,
       cageRoot:link?.root||id,cageShared:shareable(t)};
     if(source.id!==profile.id) {
@@ -280,7 +289,7 @@ export class Conversations {
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
     }
     if(includeActivity===true&&(link||source.id!==profile.id)){
-      const budget={left:2_000_000};
+      const budget={left:2_000_000,handoff};
       const latest=source.id===profile.id?t.turns:displayTurns(t.turns,turns.slice(prior.length),budget);
       const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true);
       thread.turns=restored.turns.concat(latest);
@@ -305,9 +314,14 @@ export class Conversations {
     for(const {id,items} of turns){
       const retained=[];
       for(const item of items){
-        if(item.type==='commandExecution'){retained.push(item);continue}
-        if(item.type==='agentMessage'&&item.text){retained.push({...item,questions:undefined});continue}
-        if(item.type!=='userMessage')continue;
+        if(item.type==='agentMessage'){
+          if(item.text)retained.push({...item,questions:undefined});
+          continue;
+        }
+        if(item.type!=='userMessage'){
+          retained.push(item);
+          continue;
+        }
         const copies=[];
         for(const file of item.copies||item.attachments||[]){
           const from=this.source(target,file.owner);
@@ -319,7 +333,7 @@ export class Conversations {
               if(!validUpload(path))throw Error(stale);
               files.set(key,{owner:target.id,path});
             }catch{
-              throw Error('无法复制历史附件「'+posix.basename(file.path)+'」。请检查原工作站和文件大小，或取消勾选后重试。');
+              throw Error('无法复制历史附件「'+posix.basename(file.path)+'」。请检查原工作站和文件大小后重试。');
             }
           }
           copies.push(files.get(key));
@@ -337,7 +351,7 @@ export class Conversations {
     if(source.id===target.id || !p.digest) throw Error('缺少有效的会话版本。');
     if(this.successor(id)) throw Error(stale);
     await this.idle(source,id);
-    const {thread}=await this.read(target,{...p,includeActivity:p.includeHistory===true});
+    const {thread}=await this.read(target,{...p,includeActivity:true},true);
     if(p.turn.cwd&&p.turn.cwd!==thread.cwd)throw Error('项目已变化，请重新打开会话后发送。');
 
     if(thread.cageRoot!==p.root || !thread.cageCount || thread.cageDigest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
@@ -346,7 +360,7 @@ export class Conversations {
       throw Error('请选择目标账号可用的模型。');
     const {data}=await this.call(target,'model/list',{limit:200});
     if(!data.some(m=>m.model===model))throw Error('目标账号不支持当前模型。');
-    const snapshot=p.includeHistory===true?await this.handoffHistory(target,thread.turns):textOnly(thread.turns);
+    const snapshot=await this.handoffHistory(target,thread.turns);
     const history=context(snapshot,true);
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
       sessionStartSource:'startup',dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
@@ -391,11 +405,11 @@ export class Conversations {
         });
       }
       else if(method==='turn/start' && params.sharedConversation){
-        const {sharedConversation:{owner,revision,digest,includeHistory},...turn}=params;
+        const {sharedConversation:{owner,revision,digest},...turn}=params;
         if(!revision || !tid)throw Error(stale);
         // Serialize against local writes on the current native thread, even when the UI uses the root ID.
         result=await this.exclusive(revision,()=>this.startSharedTurn(profile,{
-          root:tid,threadId:revision,owner,digest,includeHistory,turn
+          root:tid,threadId:revision,owner,digest,turn
         }));
       }
       else if(writable.has(method) && tid && !(method==='host/queue' && params.action==='list')){

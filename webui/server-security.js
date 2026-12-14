@@ -53,6 +53,7 @@ const PUBLIC_ASSETS = new Set([
   "/style.css",
   "/favicon.svg",
   "/auth-bootstrap.js",
+  "/standard-controls.js",
   "/i18n.js",
   "/codex-brand.js",
   "/app.bundle.js",

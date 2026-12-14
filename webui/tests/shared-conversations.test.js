@@ -8,7 +8,7 @@ const a={id:'a',shared:true}, b={id:'b',shared:true}, c={id:'c',shared:false};
 const profiles=new Map([a,b,c].map(p=>[p.id,p]));
 const turn=(id,text)=>({id,status:'completed',items:[
   {type:'userMessage',content:[{type:'text',text},{type:'localImage',path:'private'}]},
-  {type:'commandExecution',aggregatedOutput:'private'},
+  {type:'commandExecution',aggregatedOutput:'command output'},
   {type:'reasoning',summary:'private'},
   {type:'agentMessage',text:'reply',metadata:'private'},
 ]});
@@ -54,7 +54,7 @@ const send=(service,profile,t,options={})=>service.dispatch(profile,{id:2,method
   model:'test',input:[{type:'text',text:'follow-up'}],...options,
 }});
 
-test('switch preserves the logical conversation, never copies tools or attachments, and survives restart',async()=>{
+test('switch preserves the logical conversation, excludes hidden metadata, and survives restart',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'cage-share-')),path=join(dir,'index.sqlite');
   const {service,worker,calls}=fixture(path);
   try{
@@ -159,16 +159,16 @@ test('explicit rejection releases ownership but a lost acknowledgement cannot re
   expect((await send(service,b,t)).type).toBe('rpc/error');
 });
 
-test('attachment references are opt-in and contain only recognized upload locations',async()=>{
+test('missing uploads block handoff before creating a thread',async()=>{
   const {service,threads,calls}=fixture();
   const path='/home/dev/.local/share/codex-cage/uploads/attachment-xyz/diagram.png';
   threads.get('a:one').turns=[turn('t2','Please review\nAttached file: "'+path+'"')];
   const view=await read(service);
   expect(view.turns[0].items[0].attachments).toEqual([{owner:'a',path}]);
-  await send(service,b,view);
-  const sent=calls.find(x=>x.method==='turn/start');
-  expect(JSON.stringify(sent.p)).not.toContain(path);
-  expect(JSON.stringify(sent.p)).toContain('diagram.png');
+  const result=await send(service,b,view);
+  expect(result.type).toBe('rpc/error');
+  expect(JSON.stringify(result)).toContain('diagram.png');
+  expect(calls.some(x=>x.method==='thread/start')).toBe(false);
   expect(transcript([turn('t3','Attached file: "/other/example.png"')],'a')[0].items[0].attachments).toEqual([]);
 });
 
@@ -184,7 +184,7 @@ test('bound shared context while retaining the complete transcript',async()=>{
   expect(Buffer.byteLength(value)).toBeLessThanOrEqual(180000);
   expect(JSON.parse(value)[0].type).toBe('history_notice');
   expect(JSON.parse(value)[1].text).toStartWith('[早期内容已省略] 文');
-  expect(JSON.parse(value)[2].text).toBe('reply');
+  expect(JSON.parse(value).at(-1).text).toBe('reply');
   expect((await read(service,b,'thread1','b')).turns[0].items[0].content[0].text).toBe('文'.repeat(61000));
 });
 
@@ -284,12 +284,12 @@ test('searching pre-switch messages opens the current writer and skips archived 
   }finally{service.db.close()}
 });
 
-test('browser restores activity from both predecessors without changing text delivery or storage',async()=>{
+test('handoff retains activity across two switches and offline history searches',async()=>{
   const {service,threads,calls}=fixture();
   const items=threads.get('a:one').turns[0].items;
   Object.assign(items[1],{command:'bun test',aggregatedOutput:'tests passed',exitCode:0});
   items.splice(2,0,{type:'fileChange',changes:[{path:'main.js',diff:'+action',metadata:'private'}]},
-    {type:'mcpToolCall',tool:'lookup',arguments:'private'},{type:'webSearch',query:'docs'});
+    {type:'mcpToolCall',tool:'lookup',arguments:{query:'test query'},result:{content:[{type:'text',text:'lookup result'}]}},{type:'webSearch',query:'docs'});
   const view=async(profile,threadId,owner)=>(await service.read(profile,{threadId,owner,includeActivity:true})).thread;
   const first=await view(b,'one','a');
   expect(first.turns[0].items.map(x=>x.type)).toEqual(['userMessage','commandExecution','fileChange','mcpToolCall','webSearch','agentMessage']);
@@ -305,14 +305,17 @@ test('browser restores activity from both predecessors without changing text del
   expect(third.turns[0].items[1].command).toBe('bun test');
   expect(third.turns[1].items[1].type).toBe('commandExecution');
   expect(third.turns[2].items[1].sharedHistory).toBeUndefined();
-  expect(JSON.stringify(service.previous(third.id))).not.toContain('tests passed');
-  expect(JSON.stringify(calls.filter(x=>x.method==='turn/start'))).not.toContain('tests passed');
-  expect(JSON.stringify(service.historyQuery(a,third.id,'history_read',{}))).not.toContain('tests passed');
+  expect(JSON.stringify(service.previous(third.id))).toContain('tests passed');
+  expect(JSON.stringify(calls.filter(x=>x.method==='turn/start'))).toContain('tests passed');
+  expect(JSON.stringify(service.historyQuery(a,third.id,'history_read',{}))).toContain('tests passed');
+  const history=JSON.stringify(service.historyQuery(a,third.id,'history_read',{}));
+  for(const value of ['lookup result','test query','+action','docs'])expect(history).toContain(value);
+  expect(history).not.toContain('private');
   threads.delete('a:one');
   const fallback=await view(a,'one','a');
   expect(fallback.cageActivityMissing).toBe(true);
   expect(fallback.cagePriorTurns).toBe(2);
-  expect(fallback.turns[0].items.map(x=>x.type)).toEqual(['userMessage','agentMessage']);
+  expect(fallback.turns[0].items.map(x=>x.type)).toEqual(['userMessage','commandExecution','fileChange','mcpToolCall','webSearch','agentMessage']);
   expect(fallback.turns[1].items[1].type).toBe('commandExecution');
 });
 
@@ -344,7 +347,7 @@ test('skip changed or no longer shared originals and restore on retry',async()=>
   const changed=await view();
   expect(changed.cageActivityMissing).toBe(true);
   expect(changed.turns[0].items[0].content[0].text).toBe('first');
-  expect(JSON.stringify(changed)).not.toContain('confirmed command');
+  expect(changed.turns[0].items[1].command).toBe('confirmed command');
   source.turns[0].items[0].content[0].text='first';
   service.profiles=new Map(profiles);
   service.profiles.set('a',{id:'a',shared:false});
@@ -377,7 +380,7 @@ test('a different shared account can change an idle project without sending the 
   expect((await read(service)).cwd).toBe('/workspace/new');
 });
 
-test('opt-in handoff copies uploads once and keeps command output available offline',async()=>{
+test('default handoff copies uploads once and keeps command output available offline',async()=>{
   const path='/home/dev/.local/share/codex-cage/uploads/attachment-old/demo.png';
   const dest=path.replace('-old','-new');
   const bytes=Uint8Array.of(0,255,32,10);
@@ -399,7 +402,7 @@ test('opt-in handoff copies uploads once and keeps command output available offl
     original.items[0].content[0].text+='\nAttached file: "'+path+'"\nAttached file: "'+path+'"';
     Object.assign(original.items[1],{command:'bun test',aggregatedOutput:'passed 42',exitCode:0});
     const view=await read(service,to);
-    const result=await send(service,to,view,{sharedConversation:{owner:a.id,revision:view.id,digest:view.cageDigest,includeHistory:true}});
+    const result=await send(service,to,view);
     expect(result.type).toBe('rpc/result');
     expect(uploads).toBe(1);
     const sent=calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
@@ -412,4 +415,27 @@ test('opt-in handoff copies uploads once and keeps command output available offl
     expect(head.turns[0].items[1].aggregatedOutput).toBe('passed 42');
     expect(JSON.stringify(service.historyQuery(to,head.id,'history_read',{}))).toContain(dest);
   }finally{source.stop(true);target.stop(true)}
+});
+
+test('legacy unchecked clients keep long command output searchable beyond browser limits',async()=>{
+  const {service,threads}=fixture();
+  const item=threads.get('a:one').turns[0].items[1];
+  item.aggregatedOutput='x'.repeat(205000)+'final marker';
+  const view=await read(service);
+  const sent=await send(service,b,view,{sharedConversation:{
+    owner:a.id,revision:view.id,digest:view.cageDigest,includeHistory:false
+  }});
+  expect(sent.type).toBe('rpc/result');
+  threads.delete('a:one');
+  const {thread}=await service.read(b,{threadId:'one',owner:a.id,includeActivity:true});
+  expect(thread.turns[0].items[1].aggregatedOutput).toEndWith('（已截取）');
+  const result=service.historyQuery(b,thread.id,'history_search',{query:'final marker'});
+  expect(result.hits[0].role).toBe('tool');
+});
+
+test('image-only uploads are recognized without accepting arbitrary local paths',()=>{
+  const path='/home/dev/.local/share/codex-cage/uploads/attachment-xyz/photo.png';
+  const content=[path,'/tmp/private.png'].map(path=>({type:'localImage',path}));
+  const [turn]=transcript([{id:'image',items:[{type:'userMessage',content}]}],a.id);
+  expect(turn.items[0].attachments).toEqual([{owner:a.id,path}]);
 });
