@@ -152,7 +152,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       backoff:'长时间过载重试',capacity:'容量异常回合',slow:'首个进展等待至少 3 分钟的回合'
     }[health.reason];
     const stamp=new Date(health.last).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-    line.append(node('strong',health.stale?'响应异常 · 恢复待确认':'疑似软封禁'),
+    line.append(node('strong',health.stale?'疑似软封禁 · 恢复待确认':'疑似软封禁'),
       node('span',reason+' × '+health.count+' · 最近 '+stamp),
       node('span','仅据响应表现判断，限制原因未确认。恢复进度 '+health.good+'/2，连续两次正常回复后解除。'));
   }

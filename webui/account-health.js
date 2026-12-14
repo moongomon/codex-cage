@@ -3,20 +3,20 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {saveState} from './account-state.js';
 
-const minute=60000,windowMs=30*minute;
+const minute=60000,windowMs=30*minute,lookbackMs=24*60*minute;
 const progress=new Set(['item/agentMessage/delta','item/reasoning/textDelta',
   'item/reasoning/summaryTextDelta','item/commandExecution/outputDelta']);
 const modelItems=new Set(['agentMessage','reasoning','commandExecution','fileChange','mcpToolCall','webSearch']);
 
 // Read only the structured retry suffix. Never return log bodies or thread IDs.
-export function longRetries(path,since,until=Infinity){
+function readRetries(path,since,until){
   let db;
   try{
     db=new Database(path,{readonly:true});
     db.exec('PRAGMA busy_timeout=20');
     const rows=db.query(`SELECT ts,ts_nanos,substr(feedback_log_body,-512) AS tail
-      FROM logs WHERE ts>=? AND target='codex_core::responses_retry'
-      ORDER BY ts DESC,ts_nanos DESC LIMIT 100`).all(Math.floor(since/1000));
+      FROM logs WHERE ts>=? AND ts<=? AND target='codex_core::responses_retry'
+      ORDER BY ts DESC,ts_nanos DESC`).iterate(Math.floor(since/1000),Math.floor(until/1000));
     const times=[];
     for(const {ts,ts_nanos,tail} of rows){
       const match=tail?.match(/\bdelay=(\d+(?:\.\d+)?)(ms|s)\s+error_kind="?server_(?:is_)?overloaded\b/i);
@@ -24,7 +24,11 @@ export function longRetries(path,since,until=Infinity){
       if(match&&at>since&&at<=until&&Number(match[1])*(match[2]==='s'?1000:1)>=240000)times.push(at);
     }
     return times;
-  }catch{return []}finally{db?.close()}
+  }catch{return null}finally{db?.close()}
+}
+
+export function longRetries(path,since,until=Number.MAX_SAFE_INTEGER){
+  return readRetries(path,since,until)??[];
 }
 
 // This is a workstation symptom indicator. It cannot establish an enforcement action.
@@ -32,6 +36,7 @@ export class AccountHealth {
   turns=new Map();
   samples=[];
   lastScan=-Infinity;
+  initialScan=true;
   state={after:0};
   constructor(home,clock=Date.now){
     this.clock=clock;
@@ -110,8 +115,22 @@ export class AccountHealth {
   scan(now){
     if(!this.logs||now-this.lastScan<5000)return;
     this.lastScan=now;
-    const times=longRetries(this.logs,Math.max(now-windowMs,this.state.after),now);
-    if(times.length>=2||(times.length&&this.state.reason))this.flag('backoff',times[0],times.length);
+    // After a cold start, look for the newest qualifying 30-minute window.
+    // The login/recovery cutoff always wins, even across process restarts.
+    const span=this.initialScan?lookbackMs:windowMs;
+    const times=readRetries(this.logs,Math.max(now-span,this.state.after),now);
+    if(!times)return; // Busy or not yet initialized. Retry the full scan later.
+    this.initialScan=false;
+    for(let i=0;i<times.length;i++){
+      const last=times[i];
+      if(last<=this.state.last)break;
+      let end=i+1;
+      while(end<times.length&&last-times[end]<windowMs)end++;
+      if(end-i>=2||this.state.reason){
+        this.flag('backoff',last,end-i);
+        break;
+      }
+    }
   }
   snapshot(){
     const now=this.clock();

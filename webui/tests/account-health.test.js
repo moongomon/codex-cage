@@ -9,6 +9,7 @@ function fixture(run){
   const home=mkdtempSync(join(tmpdir(),'response-health-'));
   const path=join(home,'logs_2.sqlite');
   const db=new Database(path);
+  db.exec('PRAGMA synchronous=OFF'); // Disposable fixtures, including high-volume retry noise.
   db.exec('CREATE TABLE logs(ts INTEGER,ts_nanos INTEGER,target TEXT,feedback_log_body TEXT)');
   let now=1700000000000;
   const clock=()=>now;
@@ -107,4 +108,46 @@ test('logging out prevents old log entries being attributed to the next account'
   tick(1);
   h.observe({method:'account/updated',params:{authMode:null}});
   expect(new AccountHealth(home,clock).snapshot()).toBeNull();
+}));
+
+test('cold start finds the latest historical cluster behind unrelated retries and persists recovery',()=>fixture(({home,retry,tick,clock})=>{
+  for(let i=0;i<17;i++){retry('301s');tick(60)}
+  tick(3600);
+  for(let i=0;i<8;i++){tick(210);retry('329.994s')}
+  const last=clock();
+  tick(3*3600);
+  for(let i=0;i<110;i++){tick(1);retry('100ms')}
+  const h=new AccountHealth(home,clock);
+  expect(h.snapshot()).toEqual({reason:'backoff',last,count:8,good:0,stale:true});
+  flow(h,tick).good('first');
+  const restored=new AccountHealth(home,clock);
+  expect(restored.snapshot()?.good).toBe(1);
+  flow(restored,tick).good('second');
+  expect(new AccountHealth(home,clock).snapshot()).toBeNull();
+}));
+
+test('cold start uses rolling windows, ignores isolated and expired samples and honors login boundaries',()=>fixture(({home,retry,tick,clock})=>{
+  retry('301s');tick(10);retry('302s');tick(86401);
+  retry('301s');tick(1801);retry('302s');tick(3600);
+  expect(new AccountHealth(home,clock).snapshot()).toBeNull();
+  retry('240000ms');tick(1799);retry('300s');
+  const last=clock();
+  tick(4000);retry('301s');tick(1900);
+  const h=new AccountHealth(home,clock);
+  expect(h.snapshot()).toEqual({reason:'backoff',count:2,last,good:0,stale:true});
+  h.observe({method:'account/login/completed',params:{success:true}});
+  tick(600);retry('305s');
+  expect(new AccountHealth(home,clock).snapshot()).toBeNull();
+}));
+
+test('unavailable database does not consume the initial history scan',()=>fixture(({home,path,retry,tick,clock})=>{
+  retry('310s');tick(200);retry('320s');tick(7200);
+  const db=new Database(path),h=new AccountHealth(home,clock);
+  try{
+    db.exec('BEGIN EXCLUSIVE');
+    expect(h.snapshot()).toBeNull();
+    db.exec('ROLLBACK');
+    tick(6);
+    expect(h.snapshot()?.count).toBe(2);
+  }finally{db.close()}
 }));

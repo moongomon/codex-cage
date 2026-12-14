@@ -75,3 +75,26 @@ test('large escaped messages round-trip through byte-limited pages without split
   expect(actual).toBe(text+'target');
   expect(queryHistory(messages,'history_around',{id:2}).items.some(i=>i.id===2)).toBe(true);
 });
+
+test('MCP describes limits, distinguishes invalid arguments and pages past ten matches',async()=>{
+  const f=fixture();
+  const {client,transport}=historyClient(f.profiles.get('b').secret,'current',f.url);
+  try{
+    await client.connect(transport);
+    const tools=(await client.listTools()).tools;
+    for(const [name,field,range] of [['history_search','limit','1–10'],['history_read','limit','1–20'],['history_around','radius','0–9']]){
+      const description=tools.find(t=>t.name===name).description;
+      expect(description).toContain(range);
+      const args=name==='history_search'?{query:'需求'}:name==='history_around'?{id:1}:{};
+      const result=await f.call(name,{...args,[field]:Number(range.split('–')[1])+1});
+      expect(result.success).toBe(false);
+      expect(result.contentItems[0].text).toContain(range);
+    }
+    const items=Array.from({length:12},(_,i)=>({type:'agentMessage',text:'需求'+i}));
+    f.service.db.query('UPDATE links SET history=?').run(JSON.stringify([{id:'t',items}]));
+    const first=data(await f.call('history_search',{query:'需求',limit:10}));
+    const next=data(await f.call('history_search',{query:'需求',before:first.nextBefore}));
+    expect(first.hits.length).toBe(10);
+    expect([...first.hits,...next.hits].map(h=>h.id)).toEqual(Array.from({length:12},(_,i)=>12-i));
+  }finally{await client.close();f.close()}
+});

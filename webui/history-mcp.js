@@ -4,7 +4,7 @@ import {WebStandardStreamableHTTPServerTransport} from '@modelcontextprotocol/sd
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {historyTools} from './history-tools.js';
+import {historyTools,HistoryArgumentError} from './history-tools.js';
 
 const identity={name:'cage-history',version:'1.0.0'};
 const content=text=>[{type:'text',text}];
@@ -34,8 +34,9 @@ export function serveHistory(conversations,hostname,port=8900){
       try{
         const result=conversations.historyQuery(profile,thread,params.name,params.arguments??{});
         return {content:content(JSON.stringify(result))};
-      }catch{
-        return {isError:true,content:content('无法读取历史，请检查参数或当前会话的共享状态。')};
+      }catch(error){
+        const message=error instanceof HistoryArgumentError?error.message:'无法读取历史，请检查当前会话的共享状态。';
+        return {isError:true,content:content(message)};
       }
     });
     const transport=new WebStandardStreamableHTTPServerTransport({

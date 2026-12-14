@@ -82,7 +82,7 @@ try{
   const refresh=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   health={...health,good:1,stale:true};
   await refresh();
-  await marker.getByText('响应异常 · 恢复待确认').waitFor();
+  await marker.getByText('疑似软封禁 · 恢复待确认').waitFor();
   assert.match(await marker.innerText(),/1\/2/);
   health=null;
   await refresh();
