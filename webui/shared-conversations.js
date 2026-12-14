@@ -10,7 +10,7 @@ import { rpcErrorPayload } from './public/bridge-errors.js';
 
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
-const writable = new Set(['thread/memoryMode/set','review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
+const writable = new Set(['review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
   'thread/revert','host/thread/project','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
@@ -371,7 +371,7 @@ export class Conversations {
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,1)').run(id,created.id,
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',JSON.stringify(snapshot));
       try {
-        const result=await this.call(target,'turn/start',{threadId:created.id,cwd:thread.cwd,
+        const result=await this.call(target,'turn/start',{threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
         this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
@@ -418,7 +418,8 @@ export class Conversations {
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
             throw Error('发送结果待确认，请重新打开会话。');
           if(method==='turn/start'||method==='review/start')await this.idle(profile,tid);
-          const result=await this.call(profile,method,params);
+          const root=method==='turn/start'&&this.previous(tid)?.root;
+          const result=await this.call(profile,method,root?{...params,cageMemoryRoot:root}:params);
           if(method==='thread/delete'){
             const link=this.previous(tid);
             if(link)this.db.query("UPDATE links SET history='[]',title='' WHERE root=?").run(link.root);

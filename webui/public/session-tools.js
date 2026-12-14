@@ -87,24 +87,76 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     try{speech.start()}catch(error){recording=null;recordingState(false);throw error}
   }
   async function memory(container,thread){
-    try{
-      const info=await rpc('memory/status',{});
-      container.append(node('small',(info.v2Ready?'可用':'准备中')+' · 已整理 '+info.v2ConsolidatedThreads+' 个会话'));
-      if(!thread||foreign(thread))return;
-      const output=node('pre','');
-      const check=async()=>{
-        if(state.active?.id!==thread.id)throw Error('请重新打开当前会话的设置。');
-        if(thread.status?.type==='notLoaded')await rpc('thread/resume',{threadId:thread.id,excludeTurns:true});
+    const summary=container.querySelector('summary');
+    const call=params=>rpc('host/memory',params);
+    const targets={global:'',project:thread?.cwd,session:thread?.cageRoot||thread?.id};
+    const labels={global:'全局',project:'项目',session:'会话'};
+    function render({enabled,items,provider="builtin",capture=true,error}){
+      const update=async p=>render(await call(p));
+      const source=choice('记忆服务',[['builtin','内置本地 MCP'],['socket','自定义本地 MCP'],['off','关闭记忆']],provider);
+      const switcher=row(source,button('应用服务',()=>update({action:'provider',provider:source.value})));
+      const hint=node('small','切换对所有共享工作站生效。自定义服务需通过 ~/.cage-memory/provider.sock 提供兼容接口，不会搬移旧记忆。');
+      if(error||provider==='off'){
+        container.replaceChildren(summary,switcher,hint,node('small',error||'记忆已关闭'));
+        return;
+      }
+      const scope=choice('记忆范围',Object.entries(labels).filter(([k])=>k==='global'||targets[k]),'global');
+      const content=field('记忆内容','','textarea');
+      content.maxLength=600;
+      const search=field('搜索记忆');
+      const list=node('div');
+      function filter(){
+        list.replaceChildren();
+        for(const item of items){
+          const {id,version,text,target,scope,enabled}=item;
+          if(!(text+' '+target).toLowerCase().includes(search.value.toLowerCase()))continue;
+          const body=node('div',text);
+          body.style.whiteSpace='pre-wrap';
+          const card=node('div');
+          card.style.cssText='padding:10px 0;border-bottom:1px solid #8884;overflow-wrap:anywhere';
+          const actions=row(button('编辑',()=>{
+            const editor=field('修改记忆',text,'textarea');
+            editor.maxLength=600;
+            body.replaceChildren(editor,row(button('保存',()=>update({action:'edit',id,version,text:editor.value,enabled})),
+              button('取消',()=>{body.textContent=text})));
+            editor.focus();
+          }),button(enabled?'停用':'启用',()=>update({action:'edit',id,version,text,enabled:!enabled})),
+          button('删除',()=>{if(confirm('删除这条共享记忆？'))return update({action:'delete',id,version})}));
+          actions.append(button(item.pinned?'改为按需召回':'优先召回',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
+          card.append(node('small',(item.automatic?'自动 · ':'手动 · ')+labels[scope]+' '+target+(enabled?'':' · 已停用')),body,actions);
+          list.append(card);
+        }
+        if(!list.childElementCount)list.append(node('small','暂无匹配的记忆'));
+      }
+      search.oninput=filter;
+      filter();
+      const file=field('导入记忆','','file');
+      file.accept='.json';
+      file.hidden=true;
+      file.onchange=async()=>{
+        try{
+          const f=file.files[0];
+          if(!f)return;
+          if(f.size>256000)throw Error('文件过大。');
+          const items=JSON.parse(await f.text());
+          if(confirm('将这些记忆加入所有共享工作站？'))await update({action:'import',items});
+        }catch(e){alert(e.message)}finally{file.value=''}
       };
-      const set=async mode=>{
-        await check();await rpc('thread/memoryMode/set',{threadId:thread.id,mode});
-        output.textContent=mode==='enabled'?'当前会话已启用记忆':'当前会话已停用记忆';
-      };
-      container.append(row(button('查看摘要',async()=>{
-        await check();
-        output.textContent=(await rpc('thread/memory/read',{threadId:thread.id})).summary||'暂无摘要';
-      }),button('启用记忆',()=>set('enabled')),button('停用记忆',()=>set('disabled'))),output);
-    }catch(e){container.append(node('small','记忆不可用 · '+e.message))}
+      container.replaceChildren(summary,switcher,hint,
+        row(button(capture?'关闭自动写入':'开启自动写入',()=>update({action:'capture',capture:!capture}))),
+        node('small','回合成功后自动保存明确的回答语言、详略、结论顺序、项目包管理器和测试偏好。同一主题只留一条，手动修改或删除后不再自动覆盖。'),
+        node('small','共享工作站直接使用同一本地库。设置页新增的记忆按关键词召回，可改为优先召回。召回的内容会发送给当前模型。输入“记住：内容”可保存全局记忆。'),
+        row(button(enabled?'关闭自动召回':'开启自动召回',()=>update({action:'switch',enabled:!enabled})),
+          button('刷新',()=>update({action:'list'})),button('导入',()=>file.click()),file,
+          button('导出',()=>{
+            const a=node('a');
+            a.download='local-memory.json';
+            a.href=URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'}));
+            a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+          })),content,row(scope,button('添加记忆',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value}))),search,list);
+    }
+    try{render(await call({action:'list'}))}
+    catch(e){container.append(node('small','无法读取本地记忆 · '+e.message))}
   }
   function settingsControls(container,section){
     if(section==='general'){
@@ -115,7 +167,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       const copy=node('span');
       copy.append(node('strong','语音识别语言'),node('small','浏览器可能使用在线服务识别语音，结果会加入草稿。'));
       voice.append(copy,lang);
-      const memories=group('当前会话记忆');
+      const memories=group('本地共享记忆');
       memories.ontoggle=()=>{if(memories.open&&memories.childElementCount===1)void memory(memories,state.active)};
       container.replaceChildren(node('div','语音与记忆','settings-section-title settings-section-spaced'),voice,memories);
       return;

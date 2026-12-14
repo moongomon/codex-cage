@@ -12,7 +12,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
-    "session": "session-tools server-security",
+    "session": "session-tools local-memory server-security",
     "extensions": "extensions ui-core server-security",
     "tasks": "task-center account-hub",
     "goals": "goals server-security shared-conversations",
@@ -53,6 +53,10 @@ EXTRA = {
     "browser-tools": "browser",
     "image-viewer": "files ui",
     "session-tools": "session",
+    "local-memory": "session",
+    "memory-mcp": "session",
+    "memory-stdio": "session",
+    "memory-policy": "session",
     "service-worker": "session",
     "manifest": "session",
     "extensions": "extensions",

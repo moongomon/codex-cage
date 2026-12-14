@@ -91,7 +91,8 @@ async function mcp(list,rpc,reload){
   for(const [name,{config,item}] of servers){
     const controls=row(node('strong',name),node('small',item?.authStatus||'尚未连接'));
     if(config?.editable)controls.append(button('编辑',()=>edit(config)));
-    if(config)controls.append(button('移除',async()=>{
+    if(name==='cage_memory')controls.append(node('small','在常规 → 本地共享记忆中切换服务'));
+    else if(config)controls.append(button('移除',async()=>{
       if(!canReplace(editor))return;
       if(!confirm('移除 '+name+' 的账号级配置？'))return;
       await rpc('host/mcp',{action:'remove',name,version:config.version});await reload();

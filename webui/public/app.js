@@ -1928,6 +1928,20 @@ async function sendShared(text,answerOnly=false){
 }
 
 async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt');
+  const remember=input.value.trim().match(/^(?:(全局|项目|会话)?记住[：:]|\/remember(?:\s+(global|project|session))?(?:\s+|$))([\s\S]*)$/i);
+  if(remember){
+    const scope=({全局:'global',项目:'project',会话:'session'})[remember[1]]||remember[2]?.toLowerCase()||'global';
+    const thread=state.active,original=input.value;
+    const target=scope==='session'?(thread?.cageRoot||thread?.id):scope==='project'?thread?.cwd:'';
+    try{
+      await rpc('host/memory',{action:'add',scope,target,text:remember[3],pinned:true});
+      if(state.active?.id===thread?.id&&input.value===original){
+        input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      toast('已保存到本地共享记忆');
+    }catch(e){toast(e.message,5000)}
+    return;
+  }
   const command=input.value.trim().match(/^\/goal(?:\s+([\s\S]*))?$/i);
   if(command){openGoalCommand(command[1]);return}
   const text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if((checkingDraftFiles||pendingAttachmentUploads)&&!(turnId&&!text))return;if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const generation=composerDraftId,originalKey=state.active?threadDraftKey(state.active):draftKey,originalImages=[...markedImages],mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{

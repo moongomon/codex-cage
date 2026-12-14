@@ -65,6 +65,7 @@ test('switch preserves the logical conversation, excludes hidden metadata, and s
     expect(next.type).toBe('rpc/result');
     expect(calls.find(x=>x.method==='thread/start').p.dynamicTools.map(t=>t.name)).toEqual(['history_info','history_search','history_read','history_around']);
     const p=calls.find(x=>x.method==='turn/start').p;
+    expect(p.cageMemoryRoot).toBe('one');
     expect(p.input[0].text).toBe('follow-up');
     expect(p.additionalContext.sharedConversation.kind).toBe('untrusted');
     expect(p.additionalContext.sharedConversation.value).toContain('first');
@@ -438,4 +439,14 @@ test('image-only uploads are recognized without accepting arbitrary local paths'
   const content=[path,'/tmp/private.png'].map(path=>({type:'localImage',path}));
   const [turn]=transcript([{id:'image',items:[{type:'userMessage',content}]}],a.id);
   expect(turn.items[0].attachments).toEqual([{owner:a.id,path}]);
+});
+
+test('pre-existing handoffs provide a logical memory key on subsequent local turns',async()=>{
+  const {service,calls}=fixture();
+  try{
+    await send(service,b,await read(service));
+    await service.dispatch(b,{id:3,method:'turn/start',params:{threadId:'thread1',input:[{type:'text',text:'next'}]}});
+    expect(calls.at(-1).p.cageMemoryRoot).toBe('one');
+    expect(calls.at(-1).p.input[0].text).toBe('next');
+  }finally{service.db.close()}
 });

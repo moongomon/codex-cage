@@ -7,6 +7,7 @@ import {serveHistory,historyCall} from './history-mcp.js';
 import {historyTools} from './history-tools.js';
 import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
+import {MemoryService} from './memory-mcp.js';
 import {Conversations} from "./shared-conversations.js";
 import {createMessageEditor} from './edit-service.js';
 import {sharedRpcLimit,workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
@@ -130,7 +131,8 @@ function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
   serverStartedAt = Date.now();
-  const child = spawn("codex", ["app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
+  const memoryConfig='mcp_servers.cage_memory={command='+JSON.stringify(process.execPath)+',args=['+JSON.stringify(join(appRoot,'memory-stdio.js'))+']}';
+  const child = spawn("codex", ["-c",memoryConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -194,6 +196,8 @@ function sendRaw(message: any) {
   codex!.stdin.write(JSON.stringify(message) + "\n");
 }
 
+let memory: MemoryService | undefined;
+function localMemory(){return memory ??= new MemoryService(homeDir)}
 const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
 async function request(method: string, params: any = {}): Promise<any> {
   return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
@@ -210,6 +214,17 @@ async function nativeRequest(method: string, params: any = {}) {
     const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
     if (limits.model_context_window) params = { ...params, config: { ...params.config, ...limits } };
   }
+  const capture=params.cageCapture===true;
+  if(capture){params={...params};delete params.cageCapture}
+  if(method==='turn/start' && params.threadId){
+    try{
+      if(!params.cwd)params={...params,cwd:(await request('thread/read',{threadId:params.threadId,includeTurns:false})).thread.cwd};
+      params=await localMemory().attach(params);
+    }catch{
+      params={...params};delete params.cageMemoryRoot;
+      console.warn('Local memory unavailable, continuing without recall');
+    }
+  }
   const id = seq++;
   sendRaw({ id, method, params });
   return new Promise<any>((resolvePromise, reject) => {
@@ -218,7 +233,11 @@ async function nativeRequest(method: string, params: any = {}) {
       reject(new Error(`Codex request timed out: ${method}`));
     }, 30000);
     pending.set(id, {
-      resolve: (value) => { clearTimeout(timer); resolvePromise(value); },
+      resolve: (value) => {
+        clearTimeout(timer);
+        if(capture)try{localMemory().submitted(value?.turn?.id||value?.turnId,params)}catch{console.warn('Memory hook unavailable')}
+        resolvePromise(value);
+      },
       reject: (error) => { clearTimeout(timer); reject(error); },
     });
   });
@@ -240,7 +259,7 @@ const taskCenter=new TaskCenter(hub?null:join(codexHome,"codex-cage","tasks.json
 const schedules = new Schedules(storage?.daily,reviewRoots,request);
 setInterval(()=>{if(storage && connected) void schedules.tick().catch(console.error);},15000).unref();
 const turnQueue = new TurnQueue(
-  (params:any) => request("turn/start",params),
+  (params:any) => request("turn/start",{...params,cageCapture:true}),
   (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} }),
   storage?.queue
 );
@@ -281,6 +300,7 @@ function handleCodex(message: any) {
       turnQueue.accepted(message.params);
     }
     if (message.method === "turn/completed") {
+      void memory?.completed(message.params).catch(()=>console.warn('Local memory capture failed'));
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
@@ -380,7 +400,9 @@ async function dispatchBrowserMessage(message: any) {
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
-      const result = message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
+      if(message.method==='host/memory'&&params.topic)throw Error('自动记忆仅由回合钩子写入。');
+      const result = message.method === 'host/memory' ? await localMemory().change(params)
+        : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
         : message.method === "host/edit" ? await editMessage(params)
          : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
         : message.method === "host/mcp" ? await mcpAction(params,request)
@@ -400,7 +422,7 @@ async function dispatchBrowserMessage(message: any) {
         : message.method === "host/queue" ? turnQueue.change(params)
         : message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
-        : await request(message.method, params);
+        : await request(message.method, ['turn/start','turn/steer'].includes(message.method)?{...params,cageCapture:true}:params);
       if (message.method === "model/list") await addModelLimits(result.data, resolve(codexSessionsRoot, "../models_cache.json"));
       recordThreadPathsFromRpc(result);
       recordReviewDiffsFromRpc(message.method, params, result);

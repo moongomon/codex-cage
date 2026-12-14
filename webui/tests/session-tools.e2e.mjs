@@ -7,8 +7,7 @@ await withPanel(async(method,p,thread,send)=>{
   if(method==='thread/read'&&hold&&p.includeTurns)await hold.promise;
   if(method==='thread/read')return {thread:{...thread,id:p.threadId,turns:p.threadId==='second'?[]:turns}};
   if(method==='thread/fork')return {thread:{...thread,id:'fork'}};
-  if(method==='memory/status')return {v2Ready:true,v2ConsolidatedThreads:3};
-  if(method==='thread/memory/read')return {summary:'记忆内容'};
+  if(method==='host/memory')return {provider:p.provider??'builtin',capture:p.capture??true,enabled:p.enabled??true,items:[{id:1,scope:'global',target:'',text:'记忆内容',enabled:true}]};
   if(method==='thread/prediction/request')send('thread/prediction/updated',{...p,result:{type:'completed',text:'下一条建议'}});
   if(method==='host/text'){
     if(p.action==='read')return {content:'old',version:'v1'};
@@ -18,13 +17,25 @@ await withPanel(async(method,p,thread,send)=>{
   await page.evaluate(()=>{
     window.SpeechRecognition=class{start(){this.onresult({results:[[{transcript:'测试录音'}]]});this.onend()}};
   });
+  await page.fill("#prompt","项目记住：运行测试");
+  await page.click("#sendButton");
+  await page.waitForFunction(()=>!document.querySelector("#prompt").value);
+  assert.ok(calls.some(c=>c.method==="host/memory"&&c.params.target==="/workspace/demo"&&c.params.text==="运行测试"));
+  assert.ok(!calls.some(c=>c.method==="turn/start"));
   assert.equal(await page.locator('#workspaceOptions,#userOptions').count(),0);
   await page.keyboard.press('Control+Shift+u');
   const prefs=page.locator('#settingsDialog');
   await prefs.locator('[aria-label=识别语言]').selectOption('en-US');
-  await prefs.getByText('当前会话记忆').click();
-  await prefs.getByText('查看摘要').click();await prefs.getByText('记忆内容').waitFor();
-  await prefs.getByText('停用记忆').click();await prefs.getByText('当前会话已停用记忆').waitFor();
+  await prefs.getByText('本地共享记忆').click();
+  await prefs.getByText('记忆内容').waitFor();
+  await prefs.getByText('关闭自动写入').click();
+  await prefs.getByText('开启自动写入').waitFor();
+  await prefs.locator('[aria-label=记忆服务]').selectOption('off');
+  await prefs.getByText('应用服务').click();
+  await prefs.getByText('记忆已关闭').waitFor();
+  await prefs.locator('[aria-label=记忆服务]').selectOption('builtin');
+  await prefs.getByText('应用服务').click();
+  await prefs.getByText('关闭自动召回').click();await prefs.getByText('开启自动召回').waitFor();
   await prefs.locator('[data-settings-page=appearance]').click();
   await prefs.locator('[aria-label=主题]').selectOption('dark');
   await prefs.locator('[aria-label=对话字号]').selectOption('20');

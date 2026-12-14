@@ -35,7 +35,7 @@ const BROWSER_RPC_METHODS = new Set([
   "mcpServer/oauth/login",
   "plugin/read",
   "thread/prediction/request",
-  "memory/status", "thread/memory/read", "thread/memoryMode/set",
+  "host/memory",
   "host/schedules",
   "plugin/list",
   "plugin/install",
