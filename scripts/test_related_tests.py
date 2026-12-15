@@ -50,10 +50,11 @@ class Selection(unittest.TestCase):
         self.assertIn("native-workbench.mjs --profiles", scripts["test:profiles"])
 
     def test_account_enrollment_across_controller_and_browser(self):
-        for path in ("scripts/account_broker.py", "webui/public/account-switcher.js"):
+        for path in ("scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):
             related = " ".join(self.commands(path))
             self.assertIn("test_account_broker.py", related)
             self.assertIn("resilience/accounts.test.js", related)
+            self.assertIn("account-enrollment.test.js", related)
             self.assertIn("bun tests/enroll.e2e.mjs", self.commands(path, level="browser"))
 
     def test_state_graph_only_selects_its_consumers(self):

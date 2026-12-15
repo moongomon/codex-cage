@@ -918,12 +918,13 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 
 .account-switcher .enroll-add{padding:10px;border:1px dashed var(--app-border-default);text-align:center}
 .account-switcher .enroll-form,.account-switcher .enroll-form label{display:grid;gap:8px}
+.account-switcher .browser-authorization [role=status]:empty{display:none}
 .account-switcher .enroll-form label.enroll-check{display:flex;align-items:center}
 
 .account-switcher .enroll-form [role=alert]{color:var(--app-text-danger,#c34837);margin:0}
 .account-switcher .enroll-form [type=submit]{padding:9px 12px}
 .account-switcher .enroll-form [type=submit]:disabled{opacity:.5}
-.account-switcher section input[readonly]{padding:8px;margin-bottom:8px}
+.account-switcher .browser-authorization input[readonly]{padding:8px;margin-bottom:8px}
 .account-switcher section footer+small{margin-top:10px}
 .account-switcher section a.cage-action{color:inherit;text-decoration:none}
 

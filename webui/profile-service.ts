@@ -178,6 +178,19 @@ export function toPublicAccountIdentity(identity: AccountIdentity): PublicAccoun
   };
 }
 
+// One recovery attempt per concurrent group of work requests, scoped to this worker.
+export function createProfileAuthCheck(read: (refresh: boolean) => Promise<AccountResponse>) {
+  let pending: Promise<boolean> | undefined;
+  return async () => {
+    const info = await read(false);
+    if (info.account || info.requiresOpenaiAuth === false) return true;
+    pending ??= read(true).then(result => Boolean(result.account))
+      .catch(() => false)
+      .finally(() => { pending = undefined; });
+    return pending;
+  };
+}
+
 export function createAccountIdentityLoader<T>(load: (refresh: boolean) => Promise<T>, ttlMs = 5 * 60_000) {
   let generation = 0;
   let cache: { generation: number; expiresAt: number; value: T } | null = null;

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { buildAccountIdentity, fetchCodexProfile, profileInitials } from "../profile-service.js";
+import { createProfileAuthCheck, buildAccountIdentity, fetchCodexProfile, profileInitials } from "../profile-service.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(() => {
@@ -79,5 +79,37 @@ describe("Codex account profile", () => {
     expect(profileInitials("Zimu Yang")).toBe("ZY");
     expect(profileInitials(" Codex ")).toBe("CO");
     expect(profileInitials("")).toBe("?");
+  });
+});
+
+describe("worker authorization before dispatch", () => {
+  test("only missing accounts requiring authentication trigger a refresh", async () => {
+    for (const requiresOpenaiAuth of [true, false, undefined]) {
+      for (const present of [true, false]) for (const recovered of [true, false]) {
+        const calls: boolean[] = [];
+        const check = createProfileAuthCheck(async refresh => {
+          calls.push(refresh);
+          return { requiresOpenaiAuth, account: (refresh ? recovered : present) ? { type: "chatgpt" } : null };
+        });
+        const ready = present || requiresOpenaiAuth === false;
+        expect(await check()).toBe(ready || recovered);
+        expect(calls).toEqual(ready ? [false] : [false, true]);
+      }
+    }
+  });
+
+  test("concurrent attempts share failures and recover on the next request", async () => {
+    for (let size = 1; size <= 128; size *= 2) {
+      let attempts = 0;
+      const check = createProfileAuthCheck(async refresh => {
+        if (!refresh) return { account: null };
+        if (++attempts === 1) throw Error("disconnected");
+        return { account: { type: "chatgpt" } };
+      });
+      for (const expected of [false, true]) {
+        expect(await Promise.all(Array.from({ length: size }, check))).toEqual(Array(size).fill(expected));
+        expect(attempts).toBe(expected ? 2 : 1);
+      }
+    }
   });
 });

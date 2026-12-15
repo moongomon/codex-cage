@@ -9,25 +9,55 @@ try{
   page.setDefaultTimeout(9000);
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
-  const profiles=[{id:'default',name:'默认账号',shared:true}];
+  const profiles=[{id:'default',name:'默认账号',shared:true,browserPort:3001}];
   let job=null,create,signedIn=true,canceled=false;
-  let delayedQuota;
+  let delayedQuota,delayedPoll,loginStarts=0;
+  const actions=[];
+  async function pausePoll(){
+    delayedPoll=Promise.withResolvers();
+    await page.waitForRequest(req=>req.url().endsWith('/api/provision')&&req.method()==='GET');
+    return ()=>{
+      delayedPoll.resolve();
+      delayedPoll=null;
+    };
+  }
+  const browserVisits=[];
+  await page.context().route('https://localhost:3002/**',route=>{
+    browserVisits.push(route.request().url());
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:'<p>工作站浏览器</p>'});
+  });
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:{
+      async writeText(value){
+        if(!window.allowCopy)throw Error('clipboard unavailable');
+        window.copied=value;
+      }
+    }});
+  });
+  const notify=(method,params={})=>page.evaluate(([method,params])=>window.__codexWebuiDebug.notify(method,params),[method,params]);
   let health={reason:'backoff',count:3,last:Date.now(),good:0,stale:false};
   const base='http://localhost:8899';
   await page.route('**/*',async route=>{
     const req=route.request();
+    if(req.url()==='https://localhost:3001/'){
+      browserVisits.push(req.url());
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:'<p>当前账号浏览器</p>'});
+    }
     const path=new URL(req.url()).pathname;
     const json=data=>route.fulfill({json:data});
     if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true,passwordRequired:true});
     if(path==='/api/profiles')return json(profiles);
     if(path==='/api/provision'){
+      if(req.method()==='GET'&&delayedPoll)await delayedPoll.promise;
       if(req.method()==='POST'){
         const body=req.postDataJSON();
         assert.equal(req.headers()['x-cage-action'],'enroll');
+        actions.push(body.action);
         if(body.action==='start'){
           create=body;
           job={...body,jobId:'fixture-id',id:body.id||'example',port:body.port||3002,phase:'creating'};
         }else if(body.action==='cancel')job.phase='cancelled';
+        else if(body.action==='retry')job.url='https://example.org/renewed';
       }
       return json({limits:[3002,3020],nextPort:3002,standbyReady:profiles.length>1,job});
     }
@@ -38,6 +68,8 @@ try{
         canceled=true;
         return json({status:'canceled'});
       }
+      assert.deepEqual(req.postDataJSON(),{});
+      loginStarts++;
       return json({url:'https://example.org/login',token:'local'});
     }
     if(path.endsWith('/api/profile/activity'))return json({connected:true,running:0,
@@ -82,12 +114,13 @@ try{
   await page.click('.enroll-add');
   const form=page.locator('.enroll-form');
   await form.locator('[name=name]').fill('工作');
+  assert.equal(await form.locator('textarea').count(),0);
   assert.deepEqual(await modal.boundingBox(),bounds);
   assert.match(await form.locator('[name=port]').getAttribute('placeholder'),/3002/);
   await form.locator('[type=submit]').click();
   await page.getByText('正在准备工作站和浏览器…').waitFor();
-  assert.equal(create.port,null);
-  assert.equal(create.shared,true);
+  assert.deepEqual(create,{action:'start',id:'',name:'工作',port:null,shared:true});
+  assert.deepEqual(actions,['start']);
   job.operationPending=true;
   job.reserved=true;
   job.expires=Date.now()/1000+800;
@@ -104,10 +137,50 @@ try{
   const link=page.getByLabel('授权链接',{exact:true});
   assert.equal(await link.inputValue(),job.url);
   assert.equal(await page.locator('.account-switcher a.cage-action').getAttribute('href'),job.browser);
+  await modal.getByText(/如需手机号或二次验证/).waitFor();
+  await notify('host/loginRequired');
+  assert.equal(loginStarts,0);
+  await notify('account/login/completed',{success:false});
+  assert.equal(await link.inputValue(),job.url);
+  await page.setViewportSize({width:360,height:690});
+  assert(await modal.locator('.account-pages').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  const handoff=modal.getByText('复制链接并打开浏览器');
+  await handoff.click();
+  await modal.getByText(/链接已选中/).waitFor();
+  assert(await link.evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length));
+  assert.deepEqual(browserVisits,[]);
+  await page.setViewportSize({width:1360,height:800});
+  await page.waitForFunction(()=>document.querySelector('#sidebar').offsetWidth>0&&!document.documentElement.classList.contains('mobile-device'))
+    .catch(()=>{throw Error('Account sidebar did not return after switching to desktop width')});
+  // A user action during a slow background poll must not disappear.
+  const resumeWaiting=await pausePoll();
+  await modal.getByRole('button',{name:'重新获取链接'}).click();
+  resumeWaiting();
+  await page.waitForFunction(()=>document.querySelector('input[aria-label="授权链接"]')?.value==='https://example.org/renewed')
+    .catch(()=>{throw Error('Authorization retry did not update the link, retry reached controller: '+job.url.endsWith('/renewed'))});
+  await page.evaluate(()=>{window.allowCopy=true;});
+  const opened=page.waitForEvent('popup');
+  await handoff.click();
+  const desktop=await opened;
+  await desktop.getByText('工作站浏览器').waitFor({timeout:5000});
+  assert.equal(await desktop.evaluate(()=>window.opener),null);
+  assert.deepEqual(browserVisits,[job.browser]);
+  assert.equal(await page.evaluate(()=>window.copied),job.url);
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes('example.org/renewed')),false);
+  await page.waitForResponse(r=>r.url().endsWith('/api/provision')&&r.request().method()==='GET');
+  assert.equal(await link.inputValue(),job.url);
+  assert.equal(desktop.isClosed(),false);
+  await desktop.close();
+  await page.bringToFront();
   assert.equal(profiles.length,1);
+  // Authorization finished while a cancellation was waiting for the poll.
+  const resumeDone=await pausePoll();
+  await modal.getByRole('button',{name:'取消添加'}).click();
   profiles.push({id:job.id,name:job.name,shared:true});
   job.phase='done';
-  await page.locator('.account-switcher section').nth(1).filter({hasText:'工作'}).waitFor();
+  resumeDone();
+  await modal.locator('section').nth(1).waitFor();
+  assert.deepEqual(actions,['start','retry']);
   assert.equal(await page.locator('.account-switcher section').count(),2);
   assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
   const total=modal.locator('.current summary').filter({hasText:'103.5% 折合 20.70 美元'});
@@ -121,9 +194,8 @@ try{
   const sort=modal.getByLabel('账号排序');
   const first=modal.locator('section').first();
   const hint=modal.locator('.sort-hint');
-  assert.equal(await sort.inputValue(),'default');
-  assert.equal(await hint.isVisible(),false);
-  await sort.selectOption('available');
+  assert.deepEqual(await sort.locator('option').allTextContents(),['额度优先','添加顺序']);
+  assert.equal(await sort.inputValue(),'available');
   assert.equal(await hint.isVisible(),true);
   await first.getByText(/可用重置次数 1/).waitFor();
   await modal.locator('header button').click();
@@ -139,6 +211,7 @@ try{
   delayedQuota=null;
   assert.equal(await sort.inputValue(),'available');
   await sort.selectOption('default');
+  assert.equal(await hint.isVisible(),false);
   await first.getByText(/默认账号 当前/).waitFor();
   await modal.locator('summary').filter({hasText:'17.2%'}).click();
   await modal.locator('section:not(.current)').getByText(/累计周额度 75.0%/).waitFor();
@@ -171,19 +244,37 @@ try{
   await form.locator('[type=submit]').click();
   await page.getByRole('button',{name:'取消添加'}).click();
   await form.waitFor();
-  assert.equal(create.id,'test-two');
-  assert.equal(create.port,3010);
-  assert.equal(create.shared,false);
+  assert.deepEqual(create,{action:'start',id:'test-two',name:'测试',port:3010,shared:false});
+  assert.deepEqual(actions,['start','retry','start','cancel']);
+  assert.equal(await form.locator('[name=name]').inputValue(),'');
   assert.equal(profiles.length,2);
   await page.locator('.account-switcher header button').click();
   profiles.pop();signedIn=false;
   await page.click('#switchAccount');
   await page.locator('.enroll-add').waitFor();
   assert.equal(await page.locator('.account-switcher section').count(),1);
+  assert.equal(await sort.inputValue(),'default');
   await modal.getByText('登录 Codex').click();
+  await modal.getByText(/如需手机号或二次验证/).waitFor();
+  assert.equal(loginStarts,1);
   await modal.getByText('取消本次登录').click();
   await modal.getByText('登录 Codex').waitFor();
   assert(canceled);
+  await modal.locator('header button').click();
+  await notify('host/loginRequired');
+  await modal.getByText('取消本次登录').waitFor();
+  await notify('host/loginRequired');
+  assert.equal(loginStarts,2);
+  assert.equal(await link.inputValue(),'https://example.org/login');
+  await handoff.click();
+  const currentBrowser=page.frameLocator('#browserFrame').getByText('当前账号浏览器');
+  await currentBrowser.waitFor();
+  assert.equal(await page.evaluate(()=>window.copied),'https://example.org/login');
+  assert.deepEqual(browserVisits,['https://localhost:3002/','https://localhost:3001/']);
+  await notify('host/loginRequired');
+  assert(await currentBrowser.isVisible());
+  assert.equal(await modal.isVisible(),false);
+  assert.equal(loginStarts,2);
   assert.deepEqual(errors,[]);
-  console.log('PASS auto and manual ports, pending flow, auth completion, cancel');
+  console.log('PASS separate account fields, quota sorting, browser handoff, pending authorization, cancellation and recovery');
 }finally{await browser.close();}

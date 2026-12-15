@@ -68,6 +68,7 @@ import {
 import { loadStoredPassword, passwordStorePath, saveStoredPassword, type StoredPassword } from "./password-store.js";
 import {
   createAccountIdentityLoader,
+  createProfileAuthCheck,
   fetchProfileAvatar,
   isLocalAccountRequest,
   resolveAccountIdentity,
@@ -147,6 +148,10 @@ let connected = false;
 let shuttingDown = false;
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
 let httpClosed = false;
+const profileAuthReady = createProfileAuthCheck(async refreshToken => {
+  if (refreshToken) accountLoader.invalidate();
+  return request("account/read", { refreshToken });
+});
 const accountLoader = createAccountIdentityLoader(async (refresh) => {
   const account = await request("account/read", { refreshToken: refresh });
   return resolveAccountIdentity(account);
@@ -235,13 +240,15 @@ async function request(method: string, params: any = {}): Promise<any> {
   return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
 }
 const searches=new Map<number,{key:string,method:string}>();
+async function requireWorkerLogin() {
+  if (await profileAuthReady()) return;
+  broadcast({type:"codex/notification",payload:{method:"host/loginRequired",params:{}}});
+  throw Object.assign(Error("账号未登录，任务已暂停。请在当前工作站重新登录。"),{code:"login_required"});
+}
+
 async function nativeRequest(method: string, params: any = {}) {
   if (worker && ["thread/queue/add","thread/queue/start","thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
-    const info = await request("account/read");
-    if (!info.account && info.requiresOpenaiAuth !== false) {
-      broadcast({type:"codex/notification",payload:{method:"host/loginRequired",params:{}}});
-      throw Object.assign(Error("账号未登录，任务已暂停。请在当前工作站重新登录。"),{code:"login_required"});
-    }
+    await requireWorkerLogin();
   }
   if (["thread/start", "thread/resume", "thread/fork"].includes(method) && !params.experimentalPredictionMode) {
     const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
@@ -469,10 +476,7 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         if(params.cwd)params.cwd=resolveBrowsePath(params.cwd,reviewRoots);
         if(params.lastTurnId&&params.beforeTurnId)throw Error("请指定一个分叉位置。");
       }
-      if(worker && message.method==="host/edit"){
-        const auth=await request("account/read");
-        if(!auth.account&&auth.requiresOpenaiAuth!==false)throw Error("请先登录当前账号。");
-      }
+      if(worker && message.method==="host/edit")await requireWorkerLogin();
       if(message.method==='host/queue' && params.action==='retry'){
         const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:false});
         if(await alreadySent(request,params.threadId,params.id)){

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {accountAvailable} from '../public/account-switcher.js';
+import {accountAvailable,orderedAccounts} from '../public/account-switcher.js';
 
 test('availability requires both windows or a reset voucher, independent of window order',()=>{
   const values=[undefined,null,-1,0,99.99,100,101,NaN,Infinity,'0'];
@@ -22,4 +22,16 @@ test('missing or conflicting quota reports do not inherit stale availability',()
     expect(accountAvailable(data)).toBe(false);
   }
   expect(accountAvailable({rateLimitResetCredits:{availableCount:1}})).toBe(true);
+});
+
+test('quota priority preserves addition order for every availability pattern and mode change',()=>{
+  for(let size=0;size<=7;size++)for(let mask=0;mask<2**size;mask++){
+    const cards=Array.from({length:size},(_,id)=>({id,available:Boolean(mask & (1<<id))}));
+    const original=cards.slice();
+    const grouped=[...cards.filter(c=>c.available),...cards.filter(c=>!c.available)];
+    for(const mode of [undefined,'available','default','invalid','default']){
+      expect(orderedAccounts(cards,mode)).toEqual(mode==='default'?original:grouped);
+      expect(cards).toEqual(original);
+    }
+  }
 });

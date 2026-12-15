@@ -3,7 +3,8 @@ import {resetSummary} from './credit-summary.js';
 import {skeleton,node,button,dialogHeader,choice,row} from './panel-kit.js';
 import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
-import { accounts, accountPath, browserAddress, threadAddress } from './account-routing.js';
+import {browserAuthorization} from './account-enrollment.js';
+import { accounts, accountPath, threadAddress } from './account-routing.js';
 
 export function enrollmentStatus(job){
   const phase=job.phase;
@@ -16,7 +17,7 @@ export function enrollmentStatus(job){
   }
   return job.error||({
     creating:job.reserved?'正在获取授权链接…':'正在准备工作站和浏览器…',
-    waiting:job.url?'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。':'正在重新获取授权链接…',
+    waiting:job.url?'请在新账号的浏览器中登录。授权完成后会自动添加。':'正在重新获取授权链接…',
     publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'
   })[phase]||'正在确认…';
 }
@@ -34,6 +35,11 @@ async function profileData(profile, path, body) {
 
 const rpc = async (profile,method,params = {}) =>
   (await profileData(profile,'/api/rpc',{id:1,method,params})).result;
+
+export function orderedAccounts(cards,mode){
+  if(mode==='default')return cards;
+  return [...cards].sort((a,b)=>Number(b.available)-Number(a.available));
+}
 
 export function accountAvailable(usage){
   if(resetSummary(usage?.rateLimitResetCredits)?.count>0)return true;
@@ -163,27 +169,23 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if (!dialog.open) dialog.showModal();
     body.scrollTop=0;
   }
-  let canceling=false;
+  let canceling=false,recoveryShown=false;
   async function login() {
     page('登录 '+current.name);
-    const status=node('p');
+    const version=generation;
+    const status=node('p',null,'profile-login');
     status.append(skeleton('正在请求 Codex 登录链接…','compact'));
     body.append(status);
     try {
       const {url,token}=await profileData(current,'/api/profile/login',{});
-      if (!dialog.contains(status)) return;
-      status.textContent='复制授权链接，在此账号的容器浏览器中打开并完成授权。';
-      const link=node('input');
-      link.readOnly=true; link.value=url; link.setAttribute('aria-label','授权链接');
-      body.append(link,button('复制授权链接',async()=>{
-        link.select();
-        try {await navigator.clipboard.writeText(link.value);toast('已复制');}
-        catch {toast('已选中链接，请手动复制');}
-      }),button('打开容器浏览器',()=>{
+      if(version!==generation||!dialog.open)return;
+      status.textContent='请在当前账号的容器浏览器中完成授权。';
+      body.append(browserAuthorization(url,{openBrowser:()=>{
+        recoveryShown=true;
         dialog.close();
         document.getElementById('openPreview').click();
         document.getElementById('containerBrowser').click();
-      }));
+      }}));
       if(token)body.append(button('取消本次登录',async()=>{
         canceling=true;
         try{
@@ -192,7 +194,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           toast(result.status==='canceled'?'已取消本次登录':'此登录已结束，请核对账号状态');
         }finally{canceling=false}
       },e=>toast(e.message)));
-    } catch (error) {status.textContent=error.message;}
+    } catch (error) {
+      if(version!==generation||!dialog.open)return;
+      status.textContent=error.message;
+      body.append(button('重新获取授权链接',login),button('返回',show));
+    }
   }
   async function populate(profile, card) {
     const active = profile.id===current.id;
@@ -331,7 +337,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   setInterval(checkPolicies,86400000);
   let poll, generation=0;
   const stopPoll=()=>{ clearTimeout(poll); generation++; };
-  dialog.addEventListener('close',stopPoll);
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return;
+    stopPoll();
+    body.replaceChildren();
+  });
   async function provision(body){
     const response=await fetch('/api/provision',{
       cache:'no-store',signal:AbortSignal.timeout(9000),
@@ -400,13 +410,20 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     let job=initial;
     const card=node('section'),content=node('div'),status=node('p'),deadline=node('small');
     status.setAttribute('role','status');
-    card.append(node('strong',job.name),node('small',ui`${job.id} ${job.port} ${job.shared?'共享项目':'独立项目'}`),status,deadline,content);
+    card.append(node('strong',ui`${job.name}`),node('small',ui`${job.id} ${job.port} ${job.shared?'共享项目':'独立项目'}`),status,deadline,content);
     body.append(card);
-    let last='',requesting=false;
+    let drawn,pending=Promise.resolve();
+    const canRetry=()=>['waiting','failed'].includes(job.phase);
+    const canCancel=()=>job.phase==='creating'||canRetry();
+    // Serialize button actions with polling, then check the latest job state.
+    function enqueue(action){
+      pending=pending.then(()=>refresh(action));
+      return pending;
+    }
     async function refresh(action){
-      if(requesting||version!==generation)return;
+      if(version!==generation)return;
+      if((action==='retry'&&!canRetry())||(action==='cancel'&&!canCancel()))return;
       clearTimeout(poll);
-      requesting=true;
       try{
         const result=await provision(action?{action,jobId:initial.jobId}:undefined);
         if(version!==generation)return;
@@ -423,8 +440,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }catch(e){
         if(version===generation)status.textContent=e.message;
       }finally{
-        requesting=false;
-        if(version===generation)poll=setTimeout(()=>refresh(),3000);
+        if(version===generation)poll=setTimeout(()=>enqueue(),3000);
       }
     }
     function draw(){
@@ -433,31 +449,18 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       deadline.replaceChildren(expiry&&Number.isFinite(expiry.getTime())&&['creating','waiting'].includes(job.phase)?
         ui`本次添加截止时间（本地） ${expiry}`:'');
       deadline.hidden=!deadline.textContent;
-      if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
-      last=job.phase;content.dataset.ready=String(Boolean(job.url));
+      if(drawn&&['phase','url','browser','port','error'].every(key=>drawn[key]===job[key]))return;
+      drawn=job;
       content.replaceChildren();
       if(job.phase==='creating'&&!job.error)content.append(skeleton('正在准备账号…','compact'));
-      if(job.phase==='waiting'&&job.url){
-        const input=Object.assign(node('input'),{value:job.url,readOnly:true});
-        input.setAttribute('aria-label','授权链接');
-        const actions=node('footer');
-        const copy=button('复制授权链接',async()=>{
-          input.select();
-          try{await navigator.clipboard.writeText(input.value);copy.textContent='已复制';}
-          catch{status.textContent='链接已选中，请手动复制。';}
-        });
-        const link=node('a','打开新账号浏览器','cage-action');
-        link.href=browserAddress(job.browser,job.port);link.target='_blank';link.rel='noopener noreferrer';
-        actions.append(copy,link);
-        content.append(input,actions,node('small','仅在自己的浏览器中使用此链接，请勿分享。'));
-      }
+      if(job.phase==='waiting'&&job.url)content.append(browserAuthorization(job.url,{job}));
       const footer=node('footer');
-      if(['waiting','failed'].includes(job.phase))footer.append(button(job.phase==='waiting'?'重新获取链接':'重试',()=>refresh('retry')));
-      if(['waiting','creating','failed'].includes(job.phase))footer.append(button('取消添加',()=>refresh('cancel')));
+      if(canRetry())footer.append(button(job.phase==='waiting'?'重新获取链接':'重试',()=>enqueue('retry')));
+      if(canCancel())footer.append(button('取消添加',()=>enqueue('cancel')));
       content.append(footer);
     }
     draw();
-    poll=setTimeout(()=>refresh(),job.reserved?400:1500);
+    poll=setTimeout(()=>enqueue(),job.reserved?400:1500);
   }
   async function enroll(){
     page('添加账号');
@@ -478,17 +481,16 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     page('账号工作站');
     body.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
     const key='cage:account-sort';
-    const sort=choice('账号排序',[['default','默认顺序'],['available','可用优先']],
-      localStorage.getItem(key)==='available'?'available':'default');
-    const hint=node('small','五小时和周额度均有剩余，或有可用重置卡的账号排在前面。','sort-hint');
+    const sort=choice('账号排序',[['available','额度优先'],['default','添加顺序']],
+      localStorage.getItem(key)==='default'?'default':'available');
+    const hint=node('small','五小时和周额度均有剩余，或有可用重置卡的账号排在前面。同组按添加顺序排列。','sort-hint');
     const toolbar=row(node('span','排序'),sort);
     body.append(toolbar,hint);
     const cards=[];
     function reorder(){
       if(!body.contains(toolbar))return;
-      const prioritize=sort.value==='available';
-      hint.hidden=!prioritize;
-      const ordered=prioritize?[...cards].sort((a,b)=>Number(b.available)-Number(a.available)):cards;
+      hint.hidden=sort.value!=='available';
+      const ordered=orderedAccounts(cards,sort.value);
       let next=hint.nextSibling;
       for(const {card} of ordered){
         if(card!==next){
@@ -614,15 +616,25 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         if(data.id===id && data.expires>Date.now())return data;
       }catch{}
     },
+    loginRequired(){
+      // The worker broadcasts to every tab. Only prompt in the foreground,
+      // and never interrupt an enrollment or another modal operation.
+      if(recoveryShown||canceling||!document.hasFocus()||document.querySelector('dialog[open]'))return;
+      recoveryShown=true;
+      void login();
+    },
     loginResult(success){
       if(canceling&&!success)return;
-      if(dialog.querySelector('input[aria-label="授权链接"]')&&!dialog.querySelector('.enroll-form'))dialog.close();
+      if(dialog.querySelector('.profile-login'))dialog.close();
       if(success){toast(ui`已登录 ${current.name}`);void loadInitial(true);}
       else toast('账号授权未完成，请重新登录。',5000);
     },
     identity(account){
       if(wasSignedIn && account?.type==='unknown')toast(ui`${current.name} 登录已失效，请在该账号中重新授权。`,6500);
-      if(account?.type) wasSignedIn=account.type!=='unknown';
+      if(account?.type){
+        wasSignedIn=account.type!=='unknown';
+        if(wasSignedIn)recoveryShown=false;
+      }
       label.replaceChildren(uiValue(current.name),account?.type==='unknown'?' 待登录':'');
     },
     checkModel(selected){

@@ -1574,7 +1574,12 @@ function onNotification(method,p){
     renderCompaction({...p.item,status},p.turnId,$('#conversation'),true);
     return;
   }
-  if(method==='host/loginRequired'){toast('账号需要重新登录，请检查消息队列和每日任务。',6500);loadAccount();return;}
+  if(method==='host/loginRequired'){
+    switcher?.loginRequired();
+    toast('账号需要重新登录，请检查消息队列和每日任务。',6500);
+    loadAccount();
+    return;
+  }
   if(method==='host/queue'){renderQueue(p);return;}
   if(method==='turn/completed')workingClock.finish(p.threadId||state.active?.id,p.turn?.id);
   if(['turn/completed','turn/started','serverRequest/resolved'].includes(method))refreshAttention();
