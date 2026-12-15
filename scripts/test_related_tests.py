@@ -10,6 +10,15 @@ import related_tests as selector
 
 
 class Selection(unittest.TestCase):
+    def test_ci_requires_real_tests(self):
+        for path in ("unknown.sh", "webui/unmapped.ts", "webui/tests/unmapped.e2e.mjs"):
+            with self.assertRaises(ValueError):
+                selector.plan([path, "README.md"], [], ci=True)
+        self.assertEqual(selector.plan(["README.md"], [], ci=True), [])
+        for path in ("enroll.e2e.mjs", "offline-workbench.mjs"):
+            plan = selector.plan(["webui/tests/" + path], [], ci=True)
+            self.assertTrue(any(cmd[-1].endswith(".e2e.mjs") for _, cmd in plan))
+
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 

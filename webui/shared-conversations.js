@@ -158,7 +158,9 @@ export class Conversations {
       );
       CREATE TABLE IF NOT EXISTS fork_history (
         child TEXT PRIMARY KEY, base TEXT NOT NULL, needs_context INTEGER NOT NULL
-      )`);
+      );
+      -- 2 is prepared only. 1 includes legacy deliveries of unknown outcome.
+      DELETE FROM links WHERE pending=2;`);
   }
 
   historyQuery(profile,id,name,args) {
@@ -189,10 +191,47 @@ export class Conversations {
     finally { this.locks.delete(id); }
   }
 
+  // Store only exact prefixes. Forks and changed attachment copies need
+  // independent snapshots so deleting one root cannot damage another.
+  encodeHistory(link,snapshot){
+    const full=JSON.stringify(snapshot);
+    if(!link||link.originRoot)return full;
+    const start=JSON.parse(link.history).length;
+    if(!start||JSON.stringify(snapshot.slice(0,start))!==link.history)return full;
+    const delta=JSON.stringify({version:1,start,count:snapshot.length,
+      digest:createHash('sha256').update(full).digest('hex'),tail:snapshot.slice(start)});
+    return delta.length<full.length?delta:full;
+  }
+
+  expandHistory(link){
+    const segments=[],seen=new Set();
+    let row=link;
+    while(true){
+      if(!row||row.root!==link.root||seen.has(row.target))throw Error(stale);
+      seen.add(row.target);
+      const part=JSON.parse(row.history);
+      if(Array.isArray(part)){
+        if(!segments.length)return row.history;
+        for(const segment of segments.reverse()){
+          if(segment.start!==part.length)throw Error(stale);
+          for(const turn of segment.tail)part.push(turn);
+          if(part.length!==segment.count)throw Error(stale);
+        }
+        const full=JSON.stringify(part);
+        if(createHash('sha256').update(full).digest('hex')!==segments.at(-1).digest)throw Error(stale);
+        return full;
+      }
+      if(part?.version!==1||!Array.isArray(part.tail))throw Error(stale);
+      segments.push(part);
+      row=this.db.query('SELECT * FROM links WHERE target=? AND pending=0').get(row.source);
+    }
+  }
+
   previous(id,summary=false) {
     const base=this.db.query('SELECT base,needs_context FROM fork_history WHERE child=?').get(id);
-    const fields=summary?'source,owner,target,root,next,title,pending,json_array_length(history) AS count':'*';
+    const fields=summary?"source,owner,target,root,next,title,pending,coalesce(json_extract(history,'$.count'),json_array_length(history)) AS count":'*';
     const link=this.db.query('SELECT '+fields+' FROM links WHERE target=?').get(base?.base||id);
+    if(link&&!summary)link.history=this.expandHistory(link);
     if(!base)return link;
     if(!link||link.pending||(summary?!link.count:link.history==='[]'))throw Error(stale);
     return {...link,originRoot:link.root,root:id,needsContext:!!base.needs_context};
@@ -617,19 +656,22 @@ export class Conversations {
       if(latest.id!==id||latest.cwd!==thread.cwd||latest.cageDigest!==p.digest||
          !['idle','notLoaded','systemError'].includes(latest.status?.type))throw Error(stale);
       // Persist before delivery. A lost response must never reopen the old writer.
-      this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,1)').run(id,created.id,
-        thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',JSON.stringify(snapshot));
+      this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,2)').run(id,created.id,
+        thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',this.encodeHistory(link,snapshot));
       try {
         const {additionalContext:preferences,...fields}=forwardModelFields(p.turn);
-        const result=await this.call(target,'turn/start',{...fields,threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
+        const payload={...fields,threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
-          additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
+          additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}};
+        // A second hub may have recovered our preparation. Fence that sender.
+        if(!this.db.query('UPDATE links SET pending=1 WHERE source=? AND target=? AND pending=2').run(id,created.id).changes)throw Error(stale);
+        const result=await this.call(target,'turn/start',payload);
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
         return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
+        this.db.query('DELETE FROM links WHERE source=? AND target=? AND pending=?').run(id,created.id,error.rejected?1:2);
         if(error.rejected) {
-          this.db.query('DELETE FROM links WHERE source=?').run(id);
           throw error;
         }
         throw Error('未确认发送结果，请先重新打开对话检查，不要重复发送。');

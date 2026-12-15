@@ -125,6 +125,7 @@ EXTRA = {
     "turn-queue": "queue",
     "edit-service": "drafts history extensions",
     "shared-conversations": "history",
+    "history-format": "history",
     "shared-activity": "history",
     "history-mcp": "history",
     "history-tools": "history",
@@ -246,7 +247,7 @@ def changes(base, staged=False):
     return paths, hints
 
 
-def plan(paths, scopes, level="related"):
+def plan(paths, scopes, level="related", *, ci=False):
     scopes = set(scopes)
     resilience = set()
     feature_tests = ("scripts", "test_feature_resilience.py")
@@ -364,12 +365,13 @@ def plan(paths, scopes, level="related"):
             resilience.add("./tests/resilience/" + scope + ".test.js")
         units.update(UNITS[scope].split())
         browser.update(BROWSERS.get(scope, "").split())
-    if level == "browser":
+    browser_commands = []
+    if level == "browser" or (ci and browser):
         if not browser:
             raise ValueError(
                 "No standalone browser fixture matched. Choose a feature with a browser fixture."
             )
-        return [
+        browser_commands = [
             (
                 WEB,
                 (
@@ -381,6 +383,8 @@ def plan(paths, scopes, level="related"):
                 ),
             )
         ] + [(WEB, ("bun", f"tests/{name}.e2e.mjs")) for name in sorted(browser)]
+        if level == "browser":
+            return browser_commands
     if level == "resilience":
         units.intersection_update({"memory-chaos", "memory-model"})
         python.intersection_update({feature_tests})
@@ -408,7 +412,11 @@ def plan(paths, scopes, level="related"):
                 ),
             )
         )
-    return result
+    if ci and not (units or resilience or python or browser) and any(
+        not path.startswith("docs/") and not path.endswith(".md") for path in paths
+    ):
+        raise ValueError("No tests selected for non-documentation changes")
+    return result + browser_commands
 
 
 def main():
@@ -440,7 +448,9 @@ def main():
         paths = ["webui/package.json", *(folder + "/" + file for folder, file in PYTHON.values())]
         scopes = list(UNITS)
     try:
-        commands = plan(paths, scopes, args.level)
+        commands = plan(paths, scopes, args.level, ci=args.ci)
+        if args.ci and any(cmd[-1].endswith(".e2e.mjs") for _, cmd in commands):
+            commands.insert(0, (WEB, ("bun", "x", "playwright", "install", "--with-deps", "chromium")))
     except ValueError as error:
         parser.error(str(error))
     if not commands:

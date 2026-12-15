@@ -195,7 +195,10 @@ function startCodex() {
     skillRoots.reset();mcpStreams.entries.clear();
     localAccount.reset();
     accountHealth?.turns.clear();
-    if (!hub) turnQueue.disconnected();
+    if (!hub) {
+      try { schedules.disconnected(); } catch(error) { console.error(error); }
+      turnQueue.disconnected();
+    }
     accountLoader.invalidate();
     reviewDiffs.clear();
     broadcast({ type: "bridge/status", status: "disconnected", code, signal });
@@ -315,6 +318,7 @@ const fileStreams=new FileStreams(request,reviewRoots);
 const voiceSessions=new VoiceSessions(request);
 const mcpStreams=new McpStreams(request);
 const station=hub?null:stationService(schedules,accountHealth,localAccount);
+setInterval(()=>{if(storage && connected) void schedules.reconcile().catch(console.error);},60000).unref();
 setInterval(()=>{if(storage && connected) void schedules.tick().catch(console.error);},15000).unref();
 const turnQueue = new TurnQueue(
   (params:any) => request("turn/start",{...params,cageCapture:true}),

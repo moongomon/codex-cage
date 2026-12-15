@@ -30,6 +30,12 @@ Linux x86-64 · Docker Compose v2+ · Bash 4+ · OpenSSL · curl · sha256sum
 
 > Single user only. The WebUI provides shell access and writes directly to mounted directories. Both ports bind to loopback by default.
 
+## Recovering schedules and handoffs
+
+Daily and weekly jobs catch up after polling delays under five minutes only when the scheduler observed the job eligible before its due time. A worker process exit or five consecutive inconclusive checks pause the job. Review the thread before resuming. Late results leave the schedule paused.
+
+Handoffs reuse exact history prefixes. Existing snapshots remain readable. Before downgrading, stop the gateway, back up the database, and run `bun history-format.js expand DATABASE` from the new version’s `webui` directory, replacing DATABASE with the handoff database path. The optional `compact` mode compresses existing snapshots offline. Conversion refuses to run with unresolved handoffs.
+
 ## Remote access
 
 ```bash

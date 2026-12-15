@@ -274,6 +274,8 @@ Object.assign(ZH_CN, {
 Object.assign(ZH_CN, {
   "Working": "正在工作",
   "Completed": "已完成",
+  "Result needs verification": "执行结果待核对",
+  "Workstation restarted, verify the result": "工作站已重启，结果待核对",
   "Tool failed": "工具调用失败",
   "Back to latest": "回到最新",
   "Working...": "正在工作...",

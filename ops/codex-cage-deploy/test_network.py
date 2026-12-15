@@ -38,3 +38,17 @@ class NetworkDeployment(unittest.TestCase):
                 d.download_vendor('https://fixture/archive',path,hashlib.sha256(b'good').hexdigest())
             self.assertEqual(seen,['http://fixture:7890',None,'http://fixture:7890'])
             self.assertEqual(path.read_bytes(),b'good')
+
+    def test_preflight_timeout_margin(self):
+        with tempfile.TemporaryDirectory() as folder,patch.object(d,'run') as run:
+            stage=Path(folder).resolve()
+            (stage/'webui/tests').mkdir(parents=True)
+            for failure in [None,subprocess.TimeoutExpired('docker',960)]:
+                run.side_effect=failure
+                if failure:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        d.unit_tests('fixture',stage)
+                else:
+                    d.unit_tests('fixture',stage)
+                inner=int(run.call_args.args[-1].split('timeout ')[1].split()[0])
+                self.assertGreaterEqual(run.call_args.kwargs['timeout'],inner+60)

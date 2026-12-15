@@ -395,7 +395,7 @@ rules('handoff graph: rejected, ambiguous and committed sends across two workers
       check.equal(link()?.pending,({pending:1,committed:0})[state]);
       edge({action,from,to:state});
     }
-  })
+  }),{pairs:true}
 ));
 rules('group graph: logical root stays put across storage failures and reload',()=>traverse(
   'none',['none','empty','member'],['create','join','leave','delete','reload','quota'],async(trace,edge)=>{
@@ -488,3 +488,36 @@ rules('read receipt and visibility graph: archive, delete, restore, competing re
     }
   }
 ));
+
+fault('graph: reopen at durable boundaries never releases a possible delivery',()=>temporary(async root=>{
+  for(const phase of [2,1,0]){
+    const path=root+'/'+phase,open=()=>new Conversations(new Map(),check.fail,path);
+    let service=open();
+    service.db.query("INSERT INTO links VALUES('a','b','a','x','y','','[]',?)").run(phase);
+    for(let i=0;i<3;i++){
+      service.db.close();service=open();
+      check.equal(service.successor('a')?.pending,phase===2?undefined:phase);
+    }
+    service.db.close();
+  }
+}));
+
+generated('history codec preserves mixed snapshots, changed copies and fork independence',
+  fc.array(fc.constantFrom('same','copy','fork'),{minLength:1,maxLength:12}),events=>{
+    const s=new Conversations(new Map(),check.fail,':memory:');
+    try{
+      const rows=[];
+      let prev;
+      for(const event of events){
+        const i=rows.length;
+        if(i&&event==='copy')rows[0].path+='x';
+        rows.push({path:'x'.repeat(256),id:i});
+        const encoded=s.encodeHistory(prev&&event==='fork'?{...prev,originRoot:'a'}:prev,rows);
+        check.equal(Array.isArray(JSON.parse(encoded)),!i||event!=='same');
+        s.db.query("INSERT INTO links VALUES(?,?,'a','x','y','',?,0)").run(String(i),String(i+1),encoded);
+        prev=s.previous(String(i+1));
+        check.deepEqual(JSON.parse(prev.history),rows);
+        check.equal(s.previous(String(i+1),true).count,rows.length);
+      }
+    }finally{s.db.close()}
+  });

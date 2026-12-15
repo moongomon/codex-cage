@@ -15,7 +15,7 @@ const body='downloaded from the Codex conversation\n';
 writeFileSync(fixture,body);
 writeFileSync(join(fixtureRoot,'preview.md'),'# Preview heading\n\n**Bold text**\n\n<img src="https://preview.invalid/image.png">\n<script>window.previewScriptRan=true</script>');
 writeFileSync(join(fixtureRoot,'large.log'),'first line\nsecond line\nthird line\n'+'a'.repeat(512*1024));
-const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,CAGE_ACCOUNT_WORKER:'false',CODEX_HOME:join(fixtureRoot,'codex'),HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
+const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,CAGE_ACCOUNT_WORKER:'false',CODEX_WEBUI_CWD:fixtureRoot,CODEX_WEBUI_BROWSE_ROOTS:fixtureRoot,CODEX_HOME:join(fixtureRoot,'codex'),HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
 let artifactRoot;
 let browser;
 let uploadedDirectory;

@@ -5,10 +5,16 @@ import {projectAction} from './project-service.js';
 
 const stamp=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
 const active=run=>['启动中','已启动'].includes(run?.status);
+const unknown=run=>['工作站已重启，结果待核对','执行结果待核对'].includes(run?.status);
 export class Schedules {
   constructor(file,roots,request){
     this.file=file;this.roots=roots;this.request=request;
     this.jobs=file&&existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[];
+    this.lastTick=new WeakMap();
+    this.misses=new WeakMap();
+    this.disconnected();
+  }
+  disconnected(){
     let changed=false;
     for(const job of this.jobs){
       for(const run of job.runs){
@@ -19,6 +25,35 @@ export class Schedules {
       }
     }
     if(changed)this.save();
+  }
+  async reconcile(){
+    if(this.checking)return;
+    this.checking=true;
+    try{
+      for(const job of this.jobs){
+        const run=job.runs[0];
+        if(!run?.threadId||!(active(run)||unknown(run)))continue;
+        let thread;
+        try{
+          ({thread}=await this.request('thread/read',{threadId:run.threadId,includeTurns:true}));
+        }catch{ /* count transient read failures below */ }
+        if(job.runs[0]!==run||!this.jobs.includes(job))continue;
+        const turn=run.turnId&&thread?.id===run.threadId&&Array.isArray(thread.turns)
+          &&thread.turns.find(t=>t.id===run.turnId);
+        if(['completed','failed','interrupted'].includes(turn?.status)){
+          this.completed({threadId:thread.id,turn});
+        }else if(turn?.status==='inProgress'){
+          this.misses.delete(run);
+        }else if(active(run)){
+          const misses=(this.misses.get(run)||0)+1;
+          this.misses.set(run,misses);
+          if(misses>=5){
+            job.enabled=false;run.unread=true;run.status='执行结果待核对';
+            this.save();
+          }
+        }
+      }
+    }finally{this.checking=false}
   }
   save(){saveState(this.file,this.jobs)}
   directory(path){return resolveBrowsePath(realpathSync(projectDirectory(path,this.roots[0])),this.roots)}
@@ -51,6 +86,7 @@ export class Schedules {
         if(job.frequency==='once'&&job.runs.some(r=>!r.manual))throw Error('该一次性任务已执行，可手动再次运行。');
         const old={...job};
         undo=()=>Object.assign(job,old);
+        this.lastTick.delete(job);
         job.enabled=!job.enabled;delete job.needsOwner;
       }else if(action==='read'){
         const flags=job.runs.map(r=>r.unread);
@@ -64,11 +100,20 @@ export class Schedules {
   async tick(now=new Date()){
     const day=now.toDateString(),time=now.toTimeString().slice(0,5);
     for(const job of this.jobs){
+      const last=this.lastTick.get(job);
+      this.lastTick.delete(job);
       if(!job.enabled||job.needsOwner||job.runs.some(active))continue;
       if(job.frequency==='once'){
         if(job.date+'T'+job.time>stamp(now)+'T'+time||job.runs.some(r=>!r.manual))continue;
       }else{
-        if(job.time!==time||job.runs.some(r=>!r.manual&&r.day===day))continue;
+        // Only bridge a short, observed polling gap. Never backfill a newly
+        // added, resumed or previously running job from before it was eligible.
+        const due=new Date(now);
+        const [hour,minute]=job.time.split(':').map(Number);
+        due.setHours(hour,minute,0,0);
+        const missed=last<due.getTime()&&now>due&&now-due<300000&&due.toTimeString().slice(0,5)===job.time;
+        this.lastTick.set(job,now.getTime());
+        if((job.time!==time&&!missed)||job.runs.some(r=>!r.manual&&r.day===day))continue;
         if(job.frequency==='weekly'&&job.weekday!==now.getDay())continue;
       }
       await this.start(job,now,false);
@@ -76,6 +121,7 @@ export class Schedules {
   }
   async start(job,now,manual){
     if(job.runs.some(active))throw Error('此任务正在运行。');
+    this.lastTick.delete(job);
     const run={id:crypto.randomUUID(),day:now.toDateString(),startedAt:now.getTime(),manual,status:'启动中'};
     const previousRuns=job.runs.slice(),wasEnabled=job.enabled;
     job.runs.unshift(run);job.runs.length=Math.min(job.runs.length,30);
@@ -99,21 +145,29 @@ export class Schedules {
       }
       run.cwd=cwd;
       const model=job.model?{model:job.model}:{};
+      if(!active(run))return;
       const {thread}=await this.request('thread/start',{cwd,...model,sandbox:'read-only',approvalPolicy:'never'});
+      if(!active(run))return;
       run.threadId=thread.id;run.status='已启动';this.save();
       const response=await this.request('turn/start',{threadId:thread.id,input:[{type:'text',text:job.text}],...model,...(job.effort?{effort:job.effort}:{})});
+      if(!active(run))return;
       run.turnId=response?.turn?.id;
     }catch(e){
       // A completed notification can arrive before the start RPC times out.
       if(active(run)){
         if(e.code==='login_required'||job.worktree)job.enabled=false;
-        run.status='启动失败 '+e.message;run.unread=true;run.endedAt=Date.now();
+        if(run.threadId&&/timed out|disconnect|exited/i.test(e.message)){
+          job.enabled=false;run.status='执行结果待核对';
+        }else{
+          run.status='启动失败 '+e.message;run.endedAt=Date.now();
+        }
+        run.unread=true;
       }
     }
     this.save();
   }
   completed({threadId,turn}){
-    const run=this.jobs.flatMap(j=>j.runs).find(r=>r.threadId===threadId&&r.status==='已启动'&&(!r.turnId||turn.id===r.turnId));
+    const run=this.jobs.flatMap(j=>j.runs).find(r=>r.threadId===threadId&&(r.status==='已启动'||(unknown(r)&&r.turnId))&&(!r.turnId||turn.id===r.turnId));
     if(!run)return;
     run.status=turn.status;run.error=turn.error?.message;run.unread=true;run.endedAt=Date.now();
     this.save();

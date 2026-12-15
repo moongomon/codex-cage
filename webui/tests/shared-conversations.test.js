@@ -696,3 +696,88 @@ test('unverified fork, queue, stale identity, revoked access or invalid history 
     service.db.close();
   }
 });
+
+test('repeated real handoffs preserve all turns with linear stored text',async()=>{
+  const {service}=fixture();
+  try{
+    let id='one',owner=a,bytes;
+    for(let i=1;i<=24;i++){
+      const target=owner===a?b:a;
+      const view=await read(service,target,id,owner.id);
+      expect(view.turns.length).toBe(i);
+      expect((await send(service,target,view,{input:[{type:'text',text:'x'.repeat(1024)+i}]})).type).toBe('rpc/result');
+      id=service.successor(id).target;
+      owner=target;
+      const size=service.db.query('SELECT sum(length(cast(history as blob))) AS n FROM links').get().n;
+      if(i===12)bytes=size;
+      if(i===24)expect(size).toBeLessThan(bytes*2.5);
+    }
+    service.db.query("UPDATE links SET history='[]' WHERE source='one'").run();
+    expect(()=>service.previous(id)).toThrow();
+  }finally{service.db.close()}
+});
+
+import {convertHistory} from '../history-format.js';
+test('offline conversion round trips legacy rows, is idempotent and rolls back on damage',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'format-')),path=join(dir,'index.sqlite');
+  const {service}=fixture(path);
+  try{
+    const rows=[];
+    for(let i=0;i<6;i++){
+      rows.push({id:i,text:'x'.repeat(1024)});
+      service.db.query("INSERT INTO links VALUES(?,?,'0','a','b','',?,0)").run(String(i),String(i+1),JSON.stringify(rows));
+    }
+    const raw=()=>service.db.query('SELECT history FROM links ORDER BY rowid').all();
+    const original=raw();
+    expect(convertHistory(path,'compact')).toBe(5);
+    expect(convertHistory(path,'compact')).toBe(0);
+    expect(convertHistory(path,'expand')).toBe(5);
+    expect(raw()).toEqual(original);
+    service.db.query("UPDATE links SET history='bad' WHERE target='6'").run();
+    const damaged=raw();
+    expect(()=>convertHistory(path,'compact')).toThrow();
+    expect(raw()).toEqual(damaged);
+  }finally{service.db.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('crash after preparation before dispatch recovers original writer on reopen',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'prepare-')),path=join(dir,'index.sqlite');
+  const {service,worker,calls}=fixture(path);
+  try{
+    service.db.exec(`CREATE TRIGGER stop_dispatch BEFORE UPDATE OF pending ON links
+      WHEN NEW.pending=1 BEGIN SELECT RAISE(ABORT,'stop'); END;
+      CREATE TRIGGER stop_cleanup BEFORE DELETE ON links BEGIN SELECT RAISE(ABORT,'stop'); END;`);
+    expect((await send(service,b,await read(service))).type).toBe('rpc/error');
+    expect(service.successor('one').pending).toBe(2);
+    expect(calls.some(c=>c.method==='turn/start')).toBe(false);
+    service.db.exec('DROP TRIGGER stop_dispatch; DROP TRIGGER stop_cleanup');
+    service.db.close();
+    const fresh=new Conversations(profiles,worker,path);
+    try{
+      expect(fresh.successor('one')).toBeNull();
+      expect((await send(fresh,b,await read(fresh))).type).toBe('rpc/result');
+      expect(calls.filter(c=>c.method==='turn/start')).toHaveLength(1);
+    }finally{fresh.db.close()}
+  }finally{service.db.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('offline conversion never traverses a deleted ancestor of a fork',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'fork-format-')),path=join(dir,'index.sqlite');
+  const {service}=fixture(path);
+  try{
+    const rows=[{id:'old',text:'x'.repeat(1024)}];
+    const add=(source,target,root)=>service.db.query("INSERT INTO links VALUES(?,?,?,'a','b','',?,0)")
+      .run(source,target,root,JSON.stringify(rows));
+    add('A','B','A');
+    service.db.query("INSERT INTO fork_history VALUES('C','B',0)").run();
+    add('C','D','C');
+    rows.push({id:'new'});
+    add('D','E','C');
+    service.clearHistory('B');
+    for(const mode of ['compact','expand']){
+      expect(convertHistory(path,mode)).toBe(1);
+      expect(JSON.parse(service.previous('E').history)).toEqual(rows);
+      expect(service.previous('B').history).toBe('[]');
+    }
+  }finally{service.db.close();rmSync(dir,{recursive:true,force:true})}
+});
