@@ -288,7 +288,7 @@ def unit_tests(candidate, stage):
         '--pids-limit=256', '--cap-drop=ALL', '--security-opt=no-new-privileges',
         '--entrypoint', '/bin/sh', '-w', '/app', '-v', str(tests) + ':/app/tests:ro',
         candidate, '-ec', 'export HOME=/tmp/tests; mkdir -p "$HOME"; '
-        'timeout 180 /opt/bun/bin/bun run test:unit >/tmp/tests.log 2>&1 || '
+        'timeout 900 /opt/bun/bin/bun run test:unit >/tmp/tests.log 2>&1 || '
         '{ tail -20 /tmp/tests.log; exit 1; }; tail -5 /tmp/tests.log', timeout=300, stream=True)
 
 

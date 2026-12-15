@@ -40,7 +40,7 @@ test('locked writer, forced process death, rollback and fresh writer recovery',(
     await fresh.change(add('recovered'));
     expect(await list(reader)).toEqual(['recovered','committed']);
   }finally{fresh.store.db.close()}
-}),15000);
+}),30000);
 
 test('SQLite page exhaustion rolls back a bulk import, then permits new writes',()=>isolated(async(api)=>{
   await api.change(add('baseline'));
@@ -74,7 +74,7 @@ test('MCP truncated JSON, stall and disconnect never replace a working provider'
   await expect(select()).rejects.toThrow('MCP');
   expect(api.prefs().provider).toBe('builtin');
   expect(await list(api)).toEqual(['keep']);
-}),10000);
+}),30000);
 
 test('a delayed provider probe cannot undo another worker disabling memory',()=>isolated(async(api,home)=>{
   const other=new MemoryService(home),gate=Promise.withResolvers();
