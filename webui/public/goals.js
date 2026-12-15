@@ -1,11 +1,13 @@
+import {ui,plain} from './ui-values.js';
 import {controlModel,resource,showState,autoRefresh} from './panel-kit.js';
 const labels={active:'进行中',paused:'已暂停',blocked:'受阻',usageLimited:'额度受限',budgetLimited:'预算已用完',complete:'已完成'};
 
-export function goalSummary(goal){
+export function goalSummary(goal,format=plain){
   const seconds=Number.isFinite(goal.timeUsedSeconds)?Math.max(0,Math.floor(goal.timeUsedSeconds)):null;
-  const time=seconds===null?'耗时未知':seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒':seconds+' 秒';
-  const budget=goal.tokenBudget==null?'':' / '+goal.tokenBudget.toLocaleString();
-  return [labels[goal.status]||goal.status,time,(Number.isFinite(goal.tokensUsed)?goal.tokensUsed.toLocaleString():'—')+budget+' tokens'].join(' · ');
+  const time=seconds===null?'耗时未知':seconds>=60?format`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:format`${seconds} 秒`;
+  const budget=goal.tokenBudget==null?null:format` / ${goal.tokenBudget.toLocaleString()}`;
+  const tokens=Number.isFinite(goal.tokensUsed)?goal.tokensUsed.toLocaleString():'—';
+  return format`${labels[goal.status]||goal.status} ${time} ${tokens}${budget} tokens`;
 }
 
 export function goalParams(threadId,objective,budget){
@@ -43,12 +45,12 @@ export function installGoals({rpc,state,foreignThread,toast}){
   function render(){
     trigger.hidden=!id;
     bar.hidden=!goal;
-    bar.textContent=goal?goalSummary(goal)+' · '+goal.objective:'';
+    bar.replaceChildren(goal?ui`${goalSummary(goal,ui)} ${goal.objective}`:'');
     bar.title=goal?.objective||'';
     toggle.hidden=!goal||!['active','paused','blocked'].includes(goal.status);
     toggle.textContent=goal?.status==='active'?'暂停目标':'恢复目标';
     clear.hidden=!goal;
-    message.textContent=goal?goalSummary(goal):'保存后从下一条指令开始执行，不会自动发送消息。';
+    message.replaceChildren(goal?goalSummary(goal,ui):'保存后从下一条指令开始执行，不会自动发送消息。');
     for(const control of [objective,budget,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy||form.classList.contains('goal-pending');
   }
   function fill(){

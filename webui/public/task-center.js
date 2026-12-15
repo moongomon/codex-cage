@@ -1,3 +1,4 @@
+import {ui,uiValue,uiList} from './ui-values.js';
 import {skeleton,createControl,controlModel} from './standard-controls.js';
 import {codexIcon} from './codex-icons.js';
 import {accounts,accountPath} from './account-routing.js';
@@ -46,7 +47,7 @@ export function taskTime(ms){
 
 export function taskActivity(row,currentProfile){
   if(!row.parent||!row.id||row.profile.id!==currentProfile)return null;
-  return {id:row.id,activityTitle:[row.role||'子 Agent',row.title,row.model].filter(Boolean).join(' · ')};
+  return {id:row.id,activityTitle:[row.role||'子 Agent',row.title,row.model].filter(Boolean).join(' ')};
 }
 
 export function installTaskCenter(openThread,openActivity){
@@ -69,13 +70,13 @@ export function installTaskCenter(openThread,openActivity){
   function render(){
     const tree=taskTree(childrenOnly?rows.filter(r=>r.parent):rows,{account:account.value,project:project.value,status:status.value});
     const selected=profiles.filter(p=>!account.value||p.id===account.value);
-    const issues=selected.filter(p=>errors.has(p.id)).map(p=>p.name+' '+errors.get(p.id));
+    const issues=selected.filter(p=>errors.has(p.id)).map(p=>ui`${p.name} ${errors.get(p.id)}`);
     const loading=selected.some(p=>pending.has(p.id));
     const hasData=selected.some(p=>cache.has(p.id));
     const incomplete=loading||issues.length>0;
-    const count=tree.length||!incomplete?tree.length+' 个任务':'';
+    const count=tree.length||!incomplete?ui`${tree.length} 个任务`:'';
     note.dataset.state=loading?(hasData?'refreshing':'loading'):issues.length?(hasData?'stale':'error'):tree.length?'ready':'empty';
-    note.textContent=[count,loading?(hasData?'更新中…':'正在读取任务…'):'',...issues].filter(Boolean).join(' · ');
+    note.replaceChildren(uiList([count,loading?(hasData?'更新中…':'正在读取任务…'):'',...issues]));
     const focused=document.activeElement?.dataset.task;
     const toggleFocus=document.activeElement?.dataset.expand;
     const activityFocus=document.activeElement?.dataset.activity;
@@ -109,13 +110,23 @@ export function installTaskCenter(openThread,openActivity){
       button.title=r.title;
       const title=document.createElement('strong'),badge=document.createElement('span'),info=document.createElement('small');
       if(r.parent)title.innerHTML=codexIcon('childTask','inline-mark');
-      title.append((r.parent?(r.role||'子 Agent')+' · ':'')+r.title);
+      title.append(r.parent?ui`${r.role||'子 Agent'} ${r.title}`:uiValue(r.title));
       badge.textContent=labels[r.status];
-      info.textContent=[r.profile.name,r.cwd,r.model,r.steps?('计划 '+r.done+'/'+r.steps):'',Number.isFinite(r.tokens)?r.tokens.toLocaleString()+' Token':'',Number.isFinite(r.duration)?taskTime(r.duration):''].filter(Boolean).join(' · ');
+      info.append(uiList([r.profile.name,r.cwd,r.model]));
+      const metric=content=>{
+        const field=document.createElement('span');
+        field.append(content);
+        info.append(' ',field);
+      };
+      if(r.steps)metric(ui`计划 ${r.done}/${r.steps}`);
+      if(Number.isFinite(r.tokens))metric(ui`${uiValue(r.tokens,r.tokens.toLocaleString())} Token`);
+      if(Number.isFinite(r.duration))metric(uiValue(r.duration,taskTime(r.duration)));
       if(Number.isFinite(r.start)){
         const time=document.createElement('time');
+        time.className='ui-value';
+        time.dataset.i18nIgnore='';
         time.dataset.start=r.start;
-        info.append(' · ',time);
+        info.append(' ',time);
       }
       button.append(title,badge,info);
       button.onclick=()=>{
@@ -144,6 +155,7 @@ export function installTaskCenter(openThread,openActivity){
         url.pathname='/';
         url.hash='';
         if(r.profile.id)url.searchParams.set('account',r.profile.id);
+        url.searchParams.delete('threadOwner');
         url.searchParams.set('thread',r.id);
         const link=document.createElement('a');
         link.className='icon-button';

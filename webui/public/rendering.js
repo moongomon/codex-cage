@@ -76,24 +76,24 @@ export function isImageReference(value = "") {
   return IMAGE_EXTENSION.test(reference?.path || source);
 }
 
-export function localImageUrl(path, cwd = "") {
+export function localImageUrl(path, cwd = "", owner) {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return accountPath(`/api/images/local?${query}`);
+  return accountPath(`/api/images/local?${query}`, owner);
 }
 
-export function localDownloadUrl(path, cwd = "") {
+export function localDownloadUrl(path, cwd = "", owner) {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return accountPath(`/api/files/download?${query}`);
+  return accountPath(`/api/files/download?${query}`, owner);
 }
 
-function imageSource(source, cwd = "", explicit = false) {
+function imageSource(source, cwd, owner) {
   const value = decodeAttribute(source).trim();
   if (/^https?:\/\//i.test(value) || /^blob:/i.test(value) || SAFE_DATA_IMAGE.test(value)) return value;
   const reference = parseFileReference(value);
-  if (!reference || (!explicit && !isImageReference(reference.path))) return null;
-  return localImageUrl(reference.path, cwd);
+  if (!reference) return null;
+  return localImageUrl(reference.path, cwd, owner);
 }
 
 function imageTitle(source = "") {
@@ -104,8 +104,8 @@ function imageTitle(source = "") {
   catch { return name; }
 }
 
-export function renderImagePreview(source, { cwd = "", title = "", className = "" } = {}) {
-  const src = imageSource(source, cwd, true);
+export function renderImagePreview(source, { cwd = "", owner, title = "", className = "" } = {}) {
+  const src = imageSource(source, cwd, owner);
   if (!src) return "";
   const reference = parseFileReference(source);
   const label = title || imageTitle(source);
@@ -121,20 +121,20 @@ function attributeValue(attributes, name) {
   return decodeAttribute(match?.[1] ?? match?.[2] ?? match?.[3] ?? "");
 }
 
-function renderImages(html, cwd) {
+function renderImages(html, cwd, owner) {
   return html.replace(/<img\b([^>]*)>/gi, (_, attributes) => {
     const source = attributeValue(` ${attributes}`, "src");
     const alt = attributeValue(` ${attributes}`, "alt");
-    return renderImagePreview(source, { cwd, title: alt || imageTitle(source) })
+    return renderImagePreview(source, { cwd, owner, title: alt || imageTitle(source) })
       || `<span class="message-image-unavailable">${escapeHtml(alt || "Image unavailable")}</span>`;
   });
 }
 
-function renderLinks(html, cwd) {
+function renderLinks(html, cwd, owner) {
   return html.replace(/<a\s+[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (match, rawHref, label) => {
     const href = decodeAttribute(rawHref);
     const reference = parseFileReference(href);
-    if (reference) return renderFileReference(reference, label, cwd);
+    if (reference) return renderFileReference(reference, label, cwd, owner);
     if (/^https?:\/\//i.test(href)) {
       const image = isImageReference(href);
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${image ? ` class="image-citation" data-image-src="${escapeHtml(href)}" data-image-title="${escapeHtml(imageTitle(href))}"` : ""}>${label}</a>`;
@@ -143,15 +143,15 @@ function renderLinks(html, cwd) {
   });
 }
 
-function renderFileReference(reference, label, cwd) {
+function renderFileReference(reference, label, cwd, owner) {
   const suffix = citationSuffix(reference);
   const image = isImageReference(reference.path);
   if (image) {
     const title = `View ${reference.path}${suffix}`;
-    return `<a class="file-citation image-citation" href="#file-reference" data-file-reference="${escapeHtml(reference.path)}" data-image-src="${escapeHtml(localImageUrl(reference.path, cwd))}" data-image-title="${escapeHtml(imageTitle(reference.path))}" data-image-path="${escapeHtml(reference.path)}"${reference.lineStart == null ? "" : ` data-file-line-start="${reference.lineStart}"`}${reference.lineEnd == null ? "" : ` data-file-line-end="${reference.lineEnd}"`} title="${escapeHtml(title)}">${label}</a>`;
+    return `<a class="file-citation image-citation" href="#file-reference" data-file-reference="${escapeHtml(reference.path)}" data-image-src="${escapeHtml(localImageUrl(reference.path, cwd, owner))}" data-image-title="${escapeHtml(imageTitle(reference.path))}" data-image-path="${escapeHtml(reference.path)}"${reference.lineStart == null ? "" : ` data-file-line-start="${reference.lineStart}"`}${reference.lineEnd == null ? "" : ` data-file-line-end="${reference.lineEnd}"`} title="${escapeHtml(title)}">${label}</a>`;
   }
   const preview = TEXT_PREVIEW_EXTENSION.test(reference.path);
-  const url = escapeHtml(localDownloadUrl(reference.path, cwd));
+  const url = escapeHtml(localDownloadUrl(reference.path, cwd, owner));
   const previewAttributes = preview ? ` data-file-preview="${url}"${MARKDOWN_EXTENSION.test(reference.path) ? ' data-file-markdown' : ''}` : "";
   if (reference.lineStart == null) {
     const filename = imageTitle(reference.path);
@@ -178,12 +178,12 @@ function protectLocalProtocolLinks(html) {
   };
 }
 
-function protectCodexFileCitations(source, cwd, protectedBlocks) {
+function protectCodexFileCitations(source, cwd, protectedBlocks, owner) {
   return source.replace(/:codex-file-citation\{([^}\r\n]*)\}/gi, (directive, attributes) => {
     const path = attributeValue(` ${attributes}`, "path");
     const reference = parseFileReference(path);
     if (!reference) return directive;
-    return stash(protectedBlocks, renderFileReference(reference, escapeHtml(imageTitle(reference.path)), cwd));
+    return stash(protectedBlocks, renderFileReference(reference, escapeHtml(imageTitle(reference.path)), cwd, owner));
   });
 }
 
@@ -213,10 +213,10 @@ export function itemImageReferences(item = {}) {
   return references;
 }
 
-export function renderItemImages(item = {}, { cwd = "", className = "message-image-grid", excludeText = "" } = {}) {
+export function renderItemImages(item = {}, { cwd = "", owner, className = "message-image-grid", excludeText = "" } = {}) {
   const images = itemImageReferences(item).filter(image => !excludeText.includes(image.source));
   if (!images.length) return "";
-  return `<div class="${escapeHtml(className)}">${images.map(image => renderImagePreview(image.source, { cwd, title: image.title })).join("")}</div>`;
+  return `<div class="${escapeHtml(className)}">${images.map(image => renderImagePreview(image.source, { cwd, owner, title: image.title })).join("")}</div>`;
 }
 
 const renderFormula = (formula, displayMode, protectedBlocks) => stash(
@@ -277,16 +277,16 @@ function sanitizeHtml(html) {
     .replace(/(?:href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\1/gi, "href=\"#\"");
 }
 
-export function renderAssistantMarkdown(source = "", { cwd = "" } = {}) {
+export function renderAssistantMarkdown(source = "", { cwd = "", owner } = {}) {
   const protectedBlocks = [];
   const { text: protectedText } = renderMath(stripAgentInternalMarkup(source), protectedBlocks);
-  const text = protectCodexFileCitations(padCjkEmphasis(protectedText), cwd, protectedBlocks);
+  const text = protectCodexFileCitations(padCjkEmphasis(protectedText), cwd, protectedBlocks, owner);
   marked.setOptions({ gfm: true, breaks: true });
   let html = marked.parse(text, { async: false });
   const localLinks = protectLocalProtocolLinks(html);
   html = localLinks.restore(sanitizeHtml(localLinks.html)).replace(/javascript\s*:/gi, "");
   html = html.replace(/\u0000CODEX(\d+)\u0000/g, (_, index) => protectedBlocks[Number(index)] || "");
-  return stripCjkSentinels(renderLinks(renderImages(html, cwd), cwd));
+  return stripCjkSentinels(renderLinks(renderImages(html, cwd, owner), cwd, owner));
 }
 
 export function renderFileMarkdown(source) {

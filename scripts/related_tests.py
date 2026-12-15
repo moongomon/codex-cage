@@ -20,14 +20,14 @@ UNITS = {
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
-    "accounts": "native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
-    "history": "thread-import shared-conversations history-mcp turn-working",
+    "accounts": "account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
+    "history": "thread-import shared-conversations shared-activity history-mcp turn-working",
     "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
     "files": "file-streams file-search file-service folders image-service",
     "git": "project-service git-tools review-service review-state workspace-context",
     "schedules": "schedules station-mcp",
-    "ui": "ui-core codex-surfaces codex-icons standard-controls",
+    "ui": "ui-values ui-core codex-surfaces codex-icons standard-controls",
     "auth": "server-security password-store",
     "bridge": "migration server-security bridge-errors protocol-ui history-reader",
     "browser": "browser-panel",
@@ -38,7 +38,7 @@ UNITS = {
 BROWSERS = {
     "models": "model-options",
     "bridge": "migration protocol-ui history-reader",
-    "ui": "usability panel-resize controls dialog-loading",
+    "ui": "usability panel-resize controls dialog-loading ui-pages",
     "auth": "usability",
     "browser": "browser-tools",
     "session": "command-tools realtime session-tools",
@@ -87,7 +87,7 @@ EXTRA = {
     "station-account": "accounts",
     "credit-summary": "accounts",
     "station-stdio": "schedules",
-    "rendering": "session",
+    "rendering": "session files history",
     "model-limits": "extensions",
     "local-memory": "session memory",
     "memory-mcp": "session memory",
@@ -102,6 +102,7 @@ EXTRA = {
     "git-tools": "git",
     "git-panel": "git",
     "repository-picker": "git",
+    "ui-values": "ui accounts tasks history extensions git schedules session files goals auth bridge models working browser",
     "panel-kit": "git session extensions schedules browser",
     "standard-controls": "ui auth git session extensions schedules browser goals tasks history",
     "task-center": "tasks",
@@ -113,7 +114,7 @@ EXTRA = {
     "account-hub": "accounts extensions",
     "account-health": "accounts",
     "remote-hosts": "accounts",
-    "account-routing": "accounts history",
+    "account-routing": "accounts history tasks",
     "account-switcher": "accounts",
     "auth-bootstrap": "accounts auth",
     "profile-service": "accounts",
@@ -121,7 +122,7 @@ EXTRA = {
     "attention": "queue",
     "account-state": "queue schedules",
     "turn-queue": "queue",
-    "edit-service": "drafts",
+    "edit-service": "drafts history extensions",
     "shared-conversations": "history",
     "shared-activity": "history",
     "history-mcp": "history",
@@ -141,7 +142,7 @@ EXTRA = {
     "panel-resize": "ui",
     "codex-brand": "ui",
     "codex-icons": "ui",
-    "desktop": "ui git schedules extensions",
+    "desktop": "ui git schedules extensions history",
     "server": "bridge",
     "app": "ui",
     "style": "ui",
@@ -149,6 +150,7 @@ EXTRA = {
     "schedules": "schedules",
 }
 PYTHON = {
+    "storage_guidance": ("scripts", "test_storage_guidance.py"),
     "accounts": ("scripts", "test_accounts.py"),
     "account_broker": ("scripts", "test_account_broker.py"),
     "account_update": ("scripts", "test_account_update.py"),
@@ -258,7 +260,7 @@ def plan(paths, scopes, level="related"):
 
     for path in paths:
         name = Path(path).stem
-        if path.endswith(".md") or path.startswith("docs/"):
+        if (path.endswith(".md") and path != "scripts/storage-guidance.md") or path.startswith("docs/"):
             continue
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
             python.add(PYTHON["network_retry"])
@@ -285,6 +287,8 @@ def plan(paths, scopes, level="related"):
                 raise ValueError(
                     "Map the new Python module in PYTHON or pass --scope: " + path
                 )
+        if path in ("scripts/start.sh", "Dockerfile", ".dockerignore", "scripts/storage-guidance.md"):
+            python.add(PYTHON["storage_guidance"])
         if path in ("scripts/accounts.py", "scripts/account_broker.py"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
         if path in ("scripts/account_broker.py", "webui/public/account-switcher.js"):

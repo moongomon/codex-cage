@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {prefixFor} from './git-defaults.js';
 import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
 import {skeleton,node,field,row,choice,button,group,link,labeled} from './panel-kit.js';
@@ -95,7 +96,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     panel.replaceChildren(row(node('small',data.root),btn('切换仓库',()=>{
       panel.replaceChildren(repositoryPicker(rpc,choose));
     })),header,tabs,error,body);
-    if(conflicts.length)error.textContent='存在冲突，请先解决：'+conflicts.map(f=>f.slice(3)).join('、');
+    if(conflicts.length)error.replaceChildren('存在冲突，请先解决',uiList(conflicts.map(f=>f.slice(3))));
     const patchView=(text,path)=>{
       const pre=node('pre',null,'git-patch');
       if(!text){pre.textContent='没有差异';return pre}
@@ -104,7 +105,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
         const el=node('div',line||' ',kind);
         if(path&&number){
           const comment=btn(String(number),()=>{
-            const text=prompt('添加到聊天草稿 · '+path+' '+side+'行 '+number);
+            const text=prompt('添加到聊天草稿 '+path+' '+side+'行 '+number);
             if(text)draft(path+'（'+side+'行 '+number+'）\n'+line+'\n'+text);
           });
           comment.title='引用此行并评论';el.prepend(comment);
@@ -127,13 +128,13 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     };
     if(page==='变更'){
       body.append(row(...[['拉取','pull'],['推送','push'],['保存到 Stash','stash']].map(([label,op])=>btn(label,()=>{
-        if(confirm(label+' · '+data.root+' · '+branch+'？'))return change(op);
+        if(confirm(label+' '+data.root+' '+branch+'？'))return change(op);
       }))));
       if(!files.length)body.append(node('small','工作目录干净'));
       for(const staged of [false,true]){
         const set=files.filter(f=>staged?![' ','?'].includes(f[0]):f[1]!==' ');
         if(!set.length)continue;
-        body.append(node('strong',(staged?'已暂存':'未暂存')+' · '+set.length));
+        body.append(node('strong',ui`${staged?'已暂存':'未暂存'} ${set.length}`));
         for(const file of set){
           const path=file.slice(3);
           const details=node('div');
@@ -186,12 +187,12 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       if(!history.length)body.append(node('small','没有提交记录'));
       for(const item of history){
         const detail=node('div'),sha=item.sha;
-        const toggle=btn(sha.slice(0,8)+' · '+item.title,async()=>{
+        const toggle=btn(ui`${sha.slice(0,8)} ${item.title}`,async()=>{
           if(detail.childNodes.length){detail.replaceChildren();return}
           const {patch}=await readInto(detail,'commitDiff',{sha});
           detail.append(row(btn('审查提交',()=>review(reviewTarget('commit',sha))),btn('Cherry-pick',()=>confirm('将 '+sha.slice(0,8)+' 应用到当前分支？')&&change('cherryPick',{sha}))),patchView(patch));
         });
-        body.append(toggle,node('small',item.author+' · '+new Date(item.time*1000).toLocaleString()),detail);
+        body.append(toggle,node('small',ui`${item.author} ${new Date(item.time*1000)}`),detail);
       }
       const pager=row();
       if(offset)pager.append(btn('上一页',()=>{offset-=30;return reload()}));
@@ -221,7 +222,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
         btn('检查清理条件',async()=>{
           const result=await act('treeCheck',{target:tree.path});
           const reasons=[result.main&&'主工作目录',result.dirty&&'包含修改或忽略文件',!result.merged&&'提交未合并',result.busy&&'存在活动任务或待发消息'].filter(Boolean);
-          if(reasons.length)throw Error(reasons.join(' · '));
+          if(reasons.length)throw Error(reasons.join(' '));
           if(confirm('移除干净且已合并的工作目录 '+tree.path+'？保留分支。'))await change('removeTree',{target:tree.path});
         }));
       }
@@ -240,14 +241,14 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
         for(const pr of pulls){
           if(!/^\d+$/.test(pr.number))continue;
           const path=remote.provider==='github'?'/pull/':'/pulls/';
-          list.append(link('#'+pr.number+' · '+pr.state+' · '+pr.title,remote.web+path+pr.number),btn('审查 PR 分支',()=>{
+          list.append(link(ui`#${pr.number} ${pr.state} ${pr.title}`,remote.web+path+pr.number),btn('审查 PR 分支',()=>{
             const ref='refs/remotes/origin/'+pr.branch;
             if(!refs.includes(ref))throw Error('请先获取该 PR 分支。');
             return review(reviewTarget('custom','只读审查本地 '+branch+'...'+ref+' 的差异，列出问题与位置。'));
           }));
         }
       };
-      body.append(node('strong',remote.provider+' · '+branch),link('在网页查看 PR',remote.web+'/pulls'),labeled(base),labeled(title),labeled(bodyText),
+      body.append(node('strong',ui`${remote.provider} ${branch}`),link('在网页查看 PR',remote.web+'/pulls'),labeled(base),labeled(title),labeled(bodyText),
         row(btn('创建 PR',async()=>{
           if(confirm('向 '+remote.web+' 提交 PR：'+branch+' → '+base.value+'？')){
             await act('createPull',{title:title.value,body:bodyText.value,base:base.value});await refresh();

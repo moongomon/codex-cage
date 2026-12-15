@@ -117,6 +117,13 @@ test('saved preferences survive delayed account data and Save and resend uses th
     expect($('.user-edit-save').disabled).toBe(false);
     expect($('.user-message-input').value).toBe('changed');
     expect($('#prompt').value).toBe('unrelated draft');
+    const oldSave=$('.user-edit-save');
+    api.state.active={id:'other',cwd:'/tmp',turns:[]};
+    oldSave.click();
+    $('.user-edit-cancel').click();
+    $('.user-edit').click();
+    expect($('.user-message-input')).toBeNull();
+    expect(calls).toHaveLength(1);
   }finally{w.close();}
 },15000);
 
@@ -184,7 +191,7 @@ test('uploaded images and files stay out of message text but survive an edit',as
     '/app/tmp/attachment-xyz/file "q".pdf'];
   const raw=attachedText('hello',paths);
   expect(splitAttachments(raw)).toEqual({text:'hello',paths});
-  expect(attachmentSummary(raw)).toBe('hello · 图 1.png · file "q".pdf');
+  expect(attachmentSummary(raw)).toBe('hello 图 1.png file "q".pdf');
   expect(splitAttachments(attachedText('',paths))).toEqual({text:'',paths});
   expect(splitAttachments(attachedText('updated',splitAttachments(raw).paths)).paths).toEqual(paths);
   for(const plain of ['Attached file: "/some/file.txt"','Attached file: "/tmp/attachment-one/.."','Attached file: bad JSON','read /tmp/test.jpg']){
@@ -293,7 +300,7 @@ test('edit the last steering item without reverting the original turn or using t
   const calls=[];
   const edit=createMessageEditor(async(method,p)=>{
     calls.push({method,p});
-    if(method==='thread/read')return {thread:{cwd:'/tmp',cagePreviousCwd:'/old',status:{type:'idle'},turns:[{id:'t',items:messages}]}};
+    if(method==='thread/read')return {thread:{id:'chat',cwd:'/tmp',cagePreviousCwd:'/old',status:{type:'idle'},turns:[{id:'t',items:messages}]}};
     if(method==='thread/fork')return {thread:{id:'copy'}};
     if(method==='turn/start')return {turn:{id:'new'}};
   },{list:()=>({items:[]})});

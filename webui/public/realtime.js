@@ -1,3 +1,4 @@
+import {ui,uiValue} from './ui-values.js';
 import captureSource from './pcm-capture.js' with {type:'text'};
 import {node,field,button,choice,labeled,group,row,skeleton} from './panel-kit.js';
 import {livePanel} from './live-panel.js';
@@ -51,7 +52,7 @@ export class Captions{
     }
   }
 }
-const caption=r=>(r.role==='user'?'你':'Codex')+' · '+r.text;
+const caption=r=>(r.role==='user'?'你':'Codex')+' '+r.text;
 export function realtime(threadId,rpc,preferences,active){
   let session,captions=new Captions(),cursor,historyTicket=0;
   const call=(action,params={})=>rpc('host/voice',{threadId,action,...params});
@@ -67,7 +68,7 @@ export function realtime(threadId,rpc,preferences,active){
     const saved=preferences.getItem('realtime-output')||'audio';
     const list=(local?.getVoices()||[]).filter(v=>v.localService);
     output.length=2;
-    for(const v of list)output.add(new Option('本地朗读 · '+v.name+' '+v.lang,'local:'+v.voiceURI));
+    for(const v of list)output.add(new Option('本地朗读 '+v.name+' '+v.lang,'local:'+v.voiceURI));
     output.value=saved;
     if(!output.value)output.value='audio';
   }
@@ -108,7 +109,7 @@ export function realtime(threadId,rpc,preferences,active){
     update();status.textContent=message;
     if(s.sent&&!remote){
       try{await call('stop',{key:s.key})}
-      catch{if(!session)status.textContent=message+' · 停止未确认，请刷新通话列表核对。'}
+      catch{if(!session)status.replaceChildren(ui`${message} 停止未确认，请刷新通话列表核对。`)}
     }
   }
   stop.onclick=()=>void finish();
@@ -149,7 +150,7 @@ export function realtime(threadId,rpc,preferences,active){
       await call('start',{key:s.key,output:s.output==='audio'?'audio':'text'});
       if(!valid())return;
       s.input.connect(s.capture);
-      s.ready=true;update();status.textContent='通话中 · 麦克风已连接';
+      s.ready=true;update();status.textContent='通话中 麦克风已连接';
     }catch(e){
       if(valid())void finish(s.sent?e.message:'麦克风或音频初始化失败，请检查授权和设备。');
     }
@@ -186,7 +187,7 @@ export function realtime(threadId,rpc,preferences,active){
     sessions.replaceChildren();
     if(!result.rows.length)sessions.append(node('p','暂无 WebUI 通话'));
     for(const entry of result.rows){
-      sessions.append(row(node('span',entry.threadId+' · '+new Date(entry.started).toLocaleTimeString()+(entry.owned?' · 本窗口':'')),
+      sessions.append(row(node('span',ui`${entry.threadId} ${uiValue(new Date(entry.started),new Date(entry.started).toLocaleTimeString())}${entry.owned?' 本窗口':null}`),
         button('结束此通话',async()=>{
           if(!confirm('结束工作站通话 '+entry.threadId+'？'))return;
           await call('end',{threadId:entry.threadId,started:entry.started,confirmed:true});await refresh();

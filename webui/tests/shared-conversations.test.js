@@ -450,3 +450,249 @@ test('pre-existing handoffs provide a logical memory key on subsequent local tur
     expect(calls.at(-1).p.input[0].text).toBe('next');
   }finally{service.db.close()}
 });
+
+import fc from 'fast-check';
+
+const menuRequest=(service,method,extra={},actor=b)=>service.dispatch(actor,{
+  id:7,method:'cage/action',params:{threadId:'one',owner:'a',method,...extra}
+});
+test('menu rules route only explicit fields and never return full native copies',async()=>{
+  const cases=[
+    ['thread/archive',{}],['thread/unarchive',{}],['thread/delete',{}],
+    ['thread/name/set',{name:'title'}],
+    ['thread/readState/update',{operation:{type:'read'},expectedRevision:'v1'}],
+    ['thread/readState/update',{operation:{type:'unread'},expectedRevision:'v1'}],
+    ['thread/fork',{excludeTurns:true,deferGoalContinuation:true}],['host/thread/import',{}]
+  ];
+  for(const [method,fields] of cases){
+    const {service,worker}=fixture();
+    const writes=[];
+    service.call=async(p,m,params)=>{
+      if(m!==method)return worker(p,m,params);
+      writes.push([p.id,m,params]);
+      return {thread:{...root(),id:'copy',path:'private'},readState:{revision:'v2',firstUnread:{text:'private'}}};
+    };
+    const reply=await menuRequest(service,method,{...fields,cwd:'/private',path:'private',excludeTurns:false});
+    expect(writes).toEqual([['a',method,{threadId:'one',...fields}]]);
+    expect(reply.type).toBe('rpc/result');
+    expect(JSON.stringify(reply)).not.toContain('private');
+    if(['thread/fork','host/thread/import'].includes(method))
+      expect(reply.result.thread).toEqual({id:'copy',cwd:'/workspace/demo',cageOwner:'a',cageRoot:'copy'});
+    if(method==='thread/readState/update')expect(reply.result.readState).toEqual({revision:'v2',firstUnread:true});
+  }
+});
+
+test('generated owner, visibility and linkage matrix never writes outside the current shared head',async()=>{
+  const {service,threads,worker}=fixture();
+  let writes=0;
+  service.call=(p,m,v)=>m==='thread/name/set'?++writes:worker(p,m,v);
+  const check=async(actor,owner,visible,link)=>{
+    threads.get('a:one').ephemeral=!visible;
+    service.db.exec('DELETE FROM links');
+    if(link!=='none')service.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,?)')
+      .run(link==='old'?'one':'first',link==='old'?'second':'one','first','b','a','','[]',Number(link==='pending'));
+    const before=writes;
+    const result=await menuRequest(service,'thread/name/set',{name:'rename',owner},actor);
+    const allowed=actor===b&&owner==='a'&&visible&&['none','head'].includes(link);
+    expect(result.type).toBe(allowed?'rpc/result':'rpc/error');
+    expect(writes-before).toBe(Number(allowed));
+  };
+  for(const actor of [b,c])for(const owner of ['a','b','c','missing'])
+    for(const visible of [true,false])for(const link of ['none','head','pending','old'])await check(actor,owner,visible,link);
+  await fc.assert(fc.asyncProperty(fc.string({maxLength:256}),async method=>{
+    fc.pre(!['thread/delete','thread/archive','thread/unarchive','thread/fork','host/thread/import','thread/name/set','thread/readState/update'].includes(method));
+    const {service,calls}=fixture();
+    try{
+      expect((await menuRequest(service,method)).type).toBe('rpc/error');
+      expect(calls).toHaveLength(0);
+    }finally{service.db.close()}
+  }),{seed:7103,numRuns:100});
+});
+
+test('menu chaos: overlapping delete, queued work and failed acknowledgement never trigger a second write',async()=>{
+  const {service,worker,setQueued,threads}=fixture();
+  let release,writes=0;
+  service.call=async(p,m,v)=>{
+    if(m!=='thread/delete')return worker(p,m,v);
+    writes++;
+    await new Promise(resolve=>{release=resolve});
+    throw Error('disconnected');
+  };
+  setQueued(true);
+  expect((await menuRequest(service,'thread/delete')).type).toBe('rpc/error');
+  setQueued(false);
+  threads.get('a:one').status.type='active';
+  expect((await menuRequest(service,'thread/delete')).type).toBe('rpc/error');
+  threads.get('a:one').status.type='idle';
+  const pending=menuRequest(service,'thread/delete');
+  expect((await menuRequest(service,'thread/delete')).type).toBe('rpc/error');
+  await Bun.sleep(0);
+  release();
+  expect((await pending).type).toBe('rpc/error');
+  expect(writes).toBe(1);
+  expect(service.locks.size).toBe(0);
+});
+
+test('artifact owner and historical directory survive repeated handoffs, changed projects and missing workers',async()=>{
+  const {service,threads,calls}=fixture();
+  const view=async profile=>(await service.read(profile,{threadId:'one',owner:'a',includeActivity:true})).thread;
+  const start=await view(b);
+  expect((await send(service,b,start)).type).toBe('rpc/result');
+  const next=await view(a);
+  threads.get('b:'+next.id).cwd='/workspace/new';
+  expect((await send(service,a,await view(a))).type).toBe('rpc/result');
+  const current=await view(a);
+  const locations=t=>t.turns.slice(0,t.cagePriorTurns).map(turn=>[turn.cageFileOwner,turn.cageFileCwd]);
+  expect(locations(current)).toEqual([['a','/workspace/demo'],['b','/workspace/new']]);
+  threads.delete('a:one');
+  threads.delete('b:'+next.id);
+  const offline=await view(a);
+  expect(offline.cageActivityMissing).toBe(true);
+  expect(locations(offline)).toEqual(locations(current));
+  expect(JSON.stringify(calls.filter(x=>x.method==='turn/start'))).not.toContain('cageFile');
+  service.db.close();
+});
+
+test('legacy lookup outputs disappear from searches and offline re-handoffs without shifting segments',async()=>{
+  const {service,threads,calls}=fixture();
+  await send(service,b,await read(service));
+  const prior=JSON.parse(service.previous('thread1').history);
+  const lookup={type:'dynamicToolCall',tool:'history_read',output:'nested lookup'};
+  prior.push({id:'shared-old',items:[lookup]});
+  service.db.query('UPDATE links SET history=? WHERE target=?').run(JSON.stringify(prior),'thread1');
+  expect(JSON.stringify(service.historyQuery(b,'thread1','history_read',{}))).not.toContain('nested lookup');
+  threads.set('a:one',null); // offline without reusing a worker thread ID
+  threads.get('b:thread1').turns[0].items.push({...lookup,contentItems:[{type:'text',text:'nested lookup'}]});
+  const result=await send(service,a,await read(service,a,'thread1','b'));
+  expect(result).toMatchObject({type:'rpc/result'});
+  const saved=service.previous('thread2').history;
+  expect(JSON.parse(saved)).toHaveLength(3);
+  expect(saved).not.toContain('history_read');
+  expect(JSON.stringify(calls.filter(x=>x.method==='turn/start'))).not.toContain('nested lookup');
+  const {thread}=await service.read(a,{threadId:'thread2',owner:'a',includeActivity:true});
+  expect(thread.cageActivityMissing).toBe(true);
+  expect(thread.turns.at(-2).cageFileOwner).toBe('b');
+});
+
+test('large tool streams leave room for the request and keep full searchable output',async()=>{
+  for(const n of [1,3,20,411]){
+    const {service,threads,calls}=fixture();
+    const items=threads.get('a:one').turns[0].items;
+    items.splice(1,1,...Array.from({length:n},(_,i)=>({type:'commandExecution',command:'run '+i,aggregatedOutput:'文'.repeat(Math.ceil(72000/n))})));
+    await send(service,b,await read(service));
+    const value=calls.find(x=>x.method==='turn/start').p.additionalContext.sharedConversation.value;
+    expect(Buffer.byteLength(value)).toBeLessThanOrEqual(180000);
+    expect(JSON.parse(value).filter(m=>m.role==='user').map(m=>m.text)).toEqual(['first']);
+    expect(JSON.parse(value).at(-1).text).toBe('reply');
+    const tools=JSON.parse(value).filter(m=>m.role==='tool');
+    expect(tools.length).toBeGreaterThan(0);
+    expect(tools.reduce((sum,m)=>sum+Buffer.byteLength(JSON.stringify(m)),0)).toBeLessThanOrEqual(90000);
+    expect(service.previous('thread1').history).toContain('run 0');
+    service.db.close();
+  }
+});
+
+async function editedFixture(path){
+  const f=fixture(path);
+  const {threads,service,worker}=f;
+  threads.get('a:one').turns=[turn('old','archive original responses')];
+  await send(service,b,await read(service));
+  const parent=threads.get('b:thread1');
+  parent.turns=[turn('native','continue')];
+  parent.turns[0].items[0].id='original';
+  const params={threadId:'thread1',beforeTurnId:'native',messageId:'original',
+    originalText:'continue',text:'continue now',settings:{model:'test'}};
+  f.edit=()=>service.dispatch(b,{id:1,method:'host/edit',params});
+  f.parent=parent;
+  f.newChild=(id,from='thread1')=>({...root(),id,forkedFromId:from,turns:[]});
+  service.call=async(profile,method,p)=>{
+    if(method==='thread/fork'){
+      const thread=f.newChild('branch',p.threadId);
+      threads.set('b:branch',thread);
+      return {thread};
+    }
+    if(method==='turn/start'&&p.threadId==='branch'){
+      // A tool request can arrive before the worker acknowledges the first turn.
+      f.first=service.historyQuery(b,'branch','history_read',{});
+    }
+    return worker(profile,method,p);
+  };
+  return f;
+}
+
+test('shared edit binds before model delivery, survives restart and another handoff without moving its parent',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'edit-branch-')),path=join(dir,'test.db');
+  const f=await editedFixture(path);
+  let service=f.service;
+  try{
+    const result=await f.edit();
+    expect(result).toMatchObject({type:'rpc/result',result:{threadId:'branch',forked:true}});
+    expect(JSON.stringify(f.first)).toContain('archive original responses');
+    const sent=f.calls.filter(c=>c.method==='turn/start').at(-1).p;
+    expect(sent.cageMemoryRoot).toBe('branch');
+    expect(sent.additionalContext.sharedConversation.value).toContain('archive original responses');
+    expect(sent.additionalContext.sharedConversation.value).not.toContain('continue');
+    expect(service.successor('thread1')).toBeNull();
+    expect(()=>service.historyQuery(a,'branch','history_info',{})).toThrow();
+    service.db.close();
+    service=new Conversations(profiles,f.worker,path);
+    const restored=await read(service,b,'branch','b');
+    expect(restored.cageRoot).toBe('branch');
+    expect(restored.turns.map(t=>t.items[0].content[0].text)).toEqual(['archive original responses','continue now']);
+    expect((await read(service,b,'one','a')).turns.at(-1).items[0].content[0].text).toBe('continue');
+    const moved=await send(service,a,await read(service,a,'branch','b'));
+    expect(moved).toMatchObject({type:'rpc/result',result:{threadId:'branch'}});
+    const view=await service.read(a,{threadId:'branch',owner:'b',includeActivity:true});
+    expect(view.thread.turns).toHaveLength(3);
+    expect(view.thread.turns.slice(0,2).map(t=>t.cageFileOwner)).toEqual(['a','b']);
+    expect(()=>service.historyQuery(b,'branch','history_info',{})).toThrow();
+    service.clearHistory(view.thread.id);
+    expect(JSON.stringify(service.historyQuery(b,'thread1','history_read',{}))).toContain('archive original responses');
+  }finally{service.db.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('unbound legacy forks recover only from verified native parents, never from browser hints or matching directories',async()=>{
+  const f=await editedFixture();
+  const {service,threads,calls}=f;
+  try{
+    threads.set('b:legacy',f.newChild('legacy'));
+    threads.set('b:unrelated',f.newChild('unrelated','another'));
+    await service.read(b,{threadId:'unrelated',owner:'b',forkedFromId:'thread1'});
+    expect(()=>service.historyQuery(b,'unrelated','history_info',{})).toThrow();
+    const restored=await read(service,b,'legacy','b');
+    expect(restored.turns[0].items[0].content[0].text).toBe('archive original responses');
+    const sendLocal=()=>service.dispatch(b,{id:2,method:'turn/start',params:{threadId:'legacy',input:[{type:'text',text:'continue'}]}});
+    expect((await sendLocal()).type).toBe('rpc/result');
+    expect(calls.at(-1).p.additionalContext.sharedConversation.value).toContain('archive original responses');
+    expect((await sendLocal()).type).toBe('rpc/result');
+    expect(calls.at(-1).p.additionalContext?.sharedConversation).toBeUndefined();
+    service.profiles=new Map([['b',b]]);
+    expect(()=>service.historyQuery(b,'legacy','history_info',{})).toThrow();
+    expect((await sendLocal()).type).toBe('rpc/error');
+  }finally{service.db.close()}
+});
+
+test('unverified fork, queue, stale identity, revoked access or invalid history never dispatch an edit turn',async()=>{
+  for(const fault of ['wrong','missing','same','busy','stale','revoked','empty','malformed','db']){
+    const f=await editedFixture();
+    const {service,calls}=f;
+    const call=service.call;
+    service.call=async(p,m,v)=>{
+      if(m==='thread/fork'){
+        if(fault==='revoked')service.profiles=new Map([['b',b]]);
+        if(fault==='wrong')return {thread:f.newChild('branch','unrelated')};
+        if(fault==='missing')return {thread:{...root(),id:'branch'}};
+        if(fault==='same')return {thread:f.newChild('thread1')};
+      }
+      return call(p,m,v);
+    };
+    if(fault==='busy')f.setQueued(true);
+    if(fault==='stale')f.parent.id='unrelated';
+    if(fault==='empty'||fault==='malformed')service.db.query('UPDATE links SET history=?').run(fault==='empty'?'[]':'invalid');
+    if(fault==='db')service.db.exec("CREATE TRIGGER refuse BEFORE INSERT ON fork_history BEGIN SELECT RAISE(ABORT,'offline'); END");
+    calls.length=0;
+    expect((await f.edit()).type).toBe('rpc/error');
+    expect(calls.some(c=>['thread/revert','turn/start'].includes(c.method))).toBe(false);
+    service.db.close();
+  }
+});

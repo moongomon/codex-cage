@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {localReport} from './local-report.js';
 import {node,row,button,choice,skeleton,link} from './panel-kit.js';
 
@@ -7,12 +8,12 @@ export function settingsCatalog(container,{openRemote,page,rpc,cwd,warnings,stat
   const box=node('div',null,'tool-stack extension-list');
   container.replaceChildren(box);
   if(page==='cloud-environments'){
-    box.append(node('strong','当前运行位置 · '+(remoteHost?.name||'本机')),node('small','在新标签页选择项目，当前会话和草稿保留在原工作站。'));
+    box.append(node('strong',ui`当前运行位置 ${remoteHost?.name||'本机'}`),node('small','在新标签页选择项目，当前会话和草稿保留在原工作站。'));
     for(const host of [{name:'本机',id:''},...(hosts||[])]){
       const url=new URL('/',location.origin);
       if(host.id)url.searchParams.set('remote',host.id);
       url.hash='choose-project';
-      box.append(row(link([host.transport,host.name].filter(Boolean).join(' · '),url.href)));
+      box.append(row(link(uiList([host.transport,host.name]),url.href)));
     }
     if(openRemote)box.append(row(button('执行环境与远程控制',openRemote)));
     if(!hosts?.length)box.append(node('small','未配置远程工作站'));
@@ -32,8 +33,8 @@ export function settingsCatalog(container,{openRemote,page,rpc,cwd,warnings,stat
     try{
       if(page==='diagnostics'){
         const clear=button('清空本页提示',()=>{warnings.length=0;load()});
-        content.replaceChildren(node('strong','当前页面 · '+(state.connected?'已连接':'未连接')),
-          node('small','可用模型 '+state.models.length+' 个 · 图形桌面'+(state.config.desktopUrl?'已配置':'未配置')),
+        content.replaceChildren(node('strong',ui`当前页面 ${state.connected?'已连接':'未连接'}`),
+          node('small',ui`可用模型 ${state.models.length} 个 图形桌面${state.config.desktopUrl?'已配置':'未配置'}`),
           row(button('导出诊断报告',()=>localReport(state,warnings)),button('整理问题反馈',()=>localReport(state,warnings,true))),
           row(node('strong','近期配置和模型提示'),clear),
           ...(warnings.length?warnings:['暂无提示']).map(text=>node('p',text)));
@@ -42,12 +43,12 @@ export function settingsCatalog(container,{openRemote,page,rpc,cwd,warnings,stat
       if(page==='hooks-settings'){
         const {hooks,warnings,errors}=await invoke('hooks',{cwd});
         if(id!==ticket||!box.isConnected)return;
-        content.replaceChildren(node('strong',cwd),node('small','只读清单 · '+hooks.length+' 项 · '+warnings+' 条警告 · '+errors+' 个错误'));
+        content.replaceChildren(node('strong',cwd),node('small',ui`只读清单 ${hooks.length} 项 ${warnings} 条警告 ${errors} 个错误`));
         if(errors||warnings)content.append(node('p','请核对当前目录的 Hook 配置。原始错误可能包含命令或凭据，已省略。'));
         if(!hooks.length)content.append(node('p','当前目录没有 Hook'));
-        for(const h of hooks)content.append(row(node('strong',h.event+' · '+h.kind),
-          node('small',[h.enabled?'已启用':'已停用',sources[h.source]||h.source,trusts[h.trust]||'信任状态未知',
-            h.managed?'受管':'',h.timeout!=null?h.timeout+' 秒':''].filter(Boolean).join(' · '))));
+        for(const h of hooks)content.append(row(node('strong',ui`${h.event} ${h.kind}`),
+          node('small',uiList([h.enabled?'已启用':'已停用',sources[h.source]||h.source,trusts[h.trust]||'信任状态未知',
+            h.managed?'受管':'',h.timeout!=null?ui`${h.timeout} 秒`:'']))));
         return;
       }
       const {rows,version}=await invoke('features');
@@ -69,8 +70,8 @@ export function settingsCatalog(container,{openRemote,page,rpc,cwd,warnings,stat
         },error=>{status.textContent="保存失败，请刷新并核对配置版本和当前值"});
         save.disabled=true;
         select.onchange=()=>{save.disabled=item.locked||select.value===String(item.value??'')};
-        content.append(row(node('strong',item.label),node('small',[item.name,item.stage==='beta'?'测试版':'开发中',
-          item.enabled?'当前已开启':'当前已关闭',item.locked?'其他配置层管理或不可写':''].filter(Boolean).join(' · ')),select,save));
+        content.append(row(node('strong',item.label),node('small',uiList([item.name,item.stage==='beta'?'测试版':'开发中',
+          item.enabled?'当前已开启':'当前已关闭',item.locked?'其他配置层管理或不可写':''])),select,save));
       }
     }catch(error){
       if(id!==ticket||!box.isConnected)return;

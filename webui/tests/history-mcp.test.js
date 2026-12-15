@@ -98,3 +98,16 @@ test('MCP describes limits, distinguishes invalid arguments and pages past ten m
     expect([...first.hits,...next.hits].map(h=>h.id)).toEqual(Array.from({length:12},(_,i)=>12-i));
   }finally{await client.close();f.close()}
 });
+
+test('fork history is readable by its own worker through MCP, never by an unrelated account',async()=>{
+  const f=fixture();
+  try{
+    const profile=f.profiles.get('b');
+    f.service.bindFork(profile,{id:'child',forkedFromId:'current',cwd:'/workspace',originator:'codex-webui'},'current');
+    expect(data(await f.call('history_info',{},'child')).count).toBe(3);
+    expect(data(await f.call('history_read',{limit:1},'child')).items[0].text).toBe('第一条需求');
+    expect((await f.call('history_info',{},'child','c')).success).toBe(false);
+    f.profiles.get('a').shared=false;
+    expect((await f.call('history_info',{},'child')).success).toBe(false);
+  }finally{f.close()}
+});

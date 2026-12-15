@@ -1,5 +1,6 @@
+import {ui,uiList} from './ui-values.js';
 import {fields,configValue} from './config-fields.js';
-import {button,choice,field,group,labeled,node,row,skeleton} from './panel-kit.js';
+import {button,choice,dialogHeader,field,group,labeled,node,row,skeleton} from './panel-kit.js';
 
 const inherit=['','继承上层或默认值'];
 const sourceNames={user:'用户',project:'项目',system:'系统',mdm:'设备管理',sessionFlags:'启动参数',enterpriseManaged:'组织策略',packagedDefaults:'内置默认值'};
@@ -16,7 +17,7 @@ function editor([key,label,section,type,max],value,models){
     control=choice(label,[inherit,...values.map(v=>[v,show(v)])],initial);
   }else if(type==='model'){
     control=field(label,initial);
-    control.placeholder='默认 · 可填写模型 ID';
+    control.placeholder='默认 可填写模型 ID';
     const list=node('datalist');
     list.id='models-'+key.replaceAll('.','-');
     control.setAttribute('list',list.id);
@@ -72,7 +73,7 @@ export function configurationPanel(container,{rpc,cwd,models,review=false,openOp
         const count=editors.filter(e=>e.control.value!==e.initial).length;
         box.toggleAttribute('data-unsaved',count>0);
         save.disabled=!state.version||!count;
-        save.textContent=count?'保存 '+count+' 项修改':'保存修改';
+        save.replaceChildren(count?ui`保存 ${count} 项修改`:'保存修改');
       }
       for(const section of new Set(fields.map(f=>f[2]))){
         const grid=node('div',null,'preference-grid');
@@ -87,7 +88,7 @@ export function configurationPanel(container,{rpc,cwd,models,review=false,openOp
           const label=labeled(control);
           if(control.modelList)label.append(control.modelList);
           const applied=show(data.effective);
-          label.append(node('small','生效 · '+applied.slice(0,95)+(applied.length>95?'…':'')+'　'+sourceName(data.source)));
+          label.append(node('small',ui`生效 ${applied.slice(0,95)+(applied.length>95?'…':'')} ${sourceName(data.source)}`));
           grid.append(label);
         }
         if(!grid.childNodes.length)continue;
@@ -106,7 +107,7 @@ export function configurationPanel(container,{rpc,cwd,models,review=false,openOp
       update();
       if(review)return;
       const layers=node('div',null,'tool-stack');
-      for(const layer of state.layers||[])layers.append(node('p',[sourceName(layer),layer.profile||layer.name,layer.file||layer.dotCodexFolder,layer.disabled?'已禁用':''].filter(Boolean).join(' · ')));
+      for(const layer of state.layers||[])layers.append(node('p',uiList([sourceName(layer),layer.profile||layer.name,layer.file||layer.dotCodexFolder,layer.disabled?'已禁用':''])));
       const constraints=node('pre','正在读取…');
       const diagnostic=group('配置来源与受管限制',layers,constraints);
       diagnostic.open=showSources;
@@ -155,11 +156,11 @@ function providerPanel(box,invoke,refreshModels){
       list.replaceChildren(info);
       void invoke('capabilities').then(data=>{
         const label=b=>b==null?'未知':b?'支持':'不支持';
-        info.textContent='当前提供商 · 图像生成 '+label(data.imageGeneration)+' · 网页搜索 '+label(data.webSearch);
-      }).catch(e=>{info.textContent='能力查询失败 · '+e.message});
+        info.replaceChildren(ui`当前提供商 图像生成 ${label(data.imageGeneration)} 网页搜索 ${label(data.webSearch)}`);
+      }).catch(e=>{info.replaceChildren(ui`能力查询失败 ${e.message}`)});
       for(const p of result.data){
         const active=p.id===result.defaultProviderId;
-        const controls=row(node('strong',p.name+(active?' · 默认':'')));
+        const controls=row(node('strong',ui`${p.name}${active?' 默认':null}`));
         if(p.canEdit&&p.settings.type!=='openai')controls.append(button('编辑',()=>edit(p)));
         if(!active&&result.canChangeDefault)controls.append(button('设为默认',async()=>{
           if(!confirm('切换到 '+p.name+'？新会话的模型请求与上下文将交给选择的提供商。'))return;
@@ -167,7 +168,7 @@ function providerPanel(box,invoke,refreshModels){
           await load();
           await refreshModels();
         }));
-        list.append(controls,node('small',[p.id,p.baseUrl,gatewayAuthLabel(p.settings),p.settings.auth?.envKey].filter(Boolean).join(' · ')));
+        list.append(controls,node('small',uiList([p.id,p.baseUrl,gatewayAuthLabel(p.settings),p.settings.auth?.envKey])));
       }
       list.append(row(button('添加自定义网关',()=>edit()),button('刷新',load)));
     }catch(e){list.replaceChildren(node('p',e.message),button('重试',load))}

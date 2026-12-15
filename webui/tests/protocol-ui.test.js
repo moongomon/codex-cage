@@ -1,13 +1,13 @@
 import {test,expect} from 'bun:test';
 import {JSDOM} from 'jsdom';
 import fc from 'fast-check';
-import {requestForm,notice} from '../public/protocol-ui.js';
+import {requestForm,notice,diagnosticsOnly,safeNotification} from '../public/protocol-ui.js';
 import {Attention} from '../attention.js';
 import {recentThread,alreadySent} from '../turn-pages.js';
 
 test('notice rules',()=>{
-  expect(notice('configWarning',{summary:'invalid'})).toBe('配置警告 · invalid');
-  expect(notice('model/rerouted',{fromModel:'A',toModel:'B',reason:'busy'})).toContain('A → B · busy');
+  expect(notice('configWarning',{summary:'invalid'})).toBe('配置警告 invalid');
+  expect(notice('model/rerouted',{fromModel:'A',toModel:'B',reason:'busy'})).toContain('A → B busy');
   expect(notice('unknown',{})).toBeUndefined();
 });
 test('URL policy and submission retry after disconnect',async()=>{
@@ -103,7 +103,6 @@ test('threadless unknown request is redacted and only pending numeric or string 
   expect(a.accepts(null)).toBe(false);
 });
 
-import {safeNotification} from '../public/protocol-ui.js';
 test('outgoing diagnostics exclude common credentials and preserve routing fields',()=>{
   const message={method:'configWarning',params:{summary:'bad config',details:'Bearer private',path:'https://example.org/?key=private',threadId:'t'}};
   const safe=safeNotification(message);
@@ -130,6 +129,15 @@ test('both browser transports see only startup config summaries in delivery orde
   expect(ws.map(m=>m.payload.params.summary)).toEqual(Array.from({length:8},(_,i)=>'warning '+(i+2)));
   expect(JSON.stringify(ws)).not.toContain('private');
   expect(ws.every(m=>m.type==='codex/notification')).toBe(true);
-  expect(notice('warning',{message:'temporary warning'})).toBe('工作站提示 · temporary warning');
+  expect(notice('warning',{message:'temporary warning'})).toBe('工作站提示 temporary warning');
   expect(notice('warning',{message:'api_key=private'})).not.toContain('private');
+});
+
+test('default questions warning remains in diagnostics with the native suppression hint',()=>{
+  const message='Under-development features enabled: default_mode_request_user_input. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in /home/dev/.codex/config.toml.';
+  const event=safeNotification({method:'warning',params:{message}});
+  expect(diagnosticsOnly(event.method,event.params)).toBe(true);
+  expect(diagnosticsOnly('warning',{message:message.replaceAll('Under-development','Under-\ndevelopment')})).toBe(true);
+  expect(notice(event.method,event.params)).toContain('default_mode_request_user_input');
+  expect(diagnosticsOnly('warning',{message:message+' Additional error.'})).toBe(false);
 });

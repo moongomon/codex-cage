@@ -19,6 +19,12 @@ await workbench({thread,handle},async({page,command,notify,calls})=>{
   });
   await command('realtime');
   const box=page.getByRole('dialog',{name:'实时语音'}),click=name=>box.getByRole('button',{name,exact:true}).click();
+  for(const title of ['服务音色说明','工作站通话']){
+    const summary=box.getByText(title,{exact:true});
+    await summary.click();
+    assert(await summary.evaluate(el=>el.parentElement.open));
+    await summary.click();
+  }
   assert.equal(await page.evaluate(()=>window.attempts),0);
   await click('开始通话');await box.getByText(/音频初始化失败/).waitFor();
   assert(!calls.some(c=>c.params?.action==='start'));

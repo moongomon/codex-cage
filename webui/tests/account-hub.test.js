@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
 import {workerRpc,sharedRpcLimit,effectiveDate,readProfiles,publicProfiles,profileRoute} from '../account-hub.js';
-import {accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
+import fc from 'fast-check';
+import {threadAddress,accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
 import {usageText} from '../public/account-switcher.js';
 const profiles=readProfiles(JSON.stringify(['personal','work'].map((id,i)=>({
   id, name:id, host:'worker-'+id, secret:String(i).repeat(64)
@@ -247,3 +248,31 @@ test('MCP subscriptions stay on their own worker socket through the account gate
     server.stop(true);
   }
 },15000);
+
+test('thread URL matrix preserves the viewing account, keeps a stable root and drops stale owner hints',()=>{
+  const base='https://example.test/settings/general?account=work&thread=old&threadOwner=old&keep=1#section';
+  for(const shared of [true,false])for(const owner of [undefined,'work','other']){
+    for(const thread of [null,{id:'leaf',cageOwner:owner},{id:'leaf',cageRoot:'root',cageOwner:owner}]){
+      const account={id:'work',shared};
+      const url=threadAddress(base,thread,account);
+      expect(url.pathname+url.hash).toBe('/settings/general#section');
+      expect(url.searchParams.get('keep')).toBe('1');
+      expect(url.searchParams.get('account')).toBe('work');
+      expect(url.searchParams.get('thread')).toBe(thread?.cageRoot||thread?.id||null);
+      expect(url.searchParams.get('threadOwner')).toBe(thread&&shared&&owner==='other'?'other':null);
+      expect(threadAddress(url.href,thread,account).href).toBe(url.href);
+    }
+  }
+});
+test('generated navigation never lets an ID modify other URL fields',()=>{
+  fc.assert(fc.property(fc.array(fc.option(fc.string({minLength:1,maxLength:256})),{maxLength:24}),steps=>{
+    let url=new URL('https://example.test/?remote=lab#part');
+    for(const id of steps){
+      url=threadAddress(url.href,id?{id}:null);
+      expect(url.searchParams.get('thread')).toBe(id);
+      expect(url.searchParams.get('remote')).toBe('lab');
+      expect(url.searchParams.has('account')).toBe(false);
+      expect(url.hash).toBe('#part');
+    }
+  }),{seed:9127,numRuns:100});
+});

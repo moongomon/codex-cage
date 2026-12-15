@@ -208,7 +208,7 @@ function scenario(){
 }
 const variants={
   ordinary:t=>{},
-  imported:t=>{t.name='old · 导入';t.sessionId=t.id},
+  imported:t=>{t.name='old 导入';t.sessionId=t.id},
   fork:t=>{t.forkedFromId='prior'},
   home:t=>{t.cwd='/home/dev'},
   interrupted:t=>{t.turns[0].status='interrupted'},

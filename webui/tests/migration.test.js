@@ -5,7 +5,7 @@ import {writeFileSync,mkdirSync,symlinkSync} from 'node:fs';
 import {localSummary,issueText} from '../public/local-report.js';
 import {isAllowedBrowserRpcMethod} from '../server-security.js';
 test('diagnostic export is a projection, feedback redacts common credentials and private paths',()=>{
-  const report=localSummary({models:[{name:'secret'}],active:{id:'secret'},config:{desktopUrl:'secret'},transport:'secret'},['配置警告 · secret','模型切换 · secret']);
+  const report=localSummary({models:[{name:'secret'}],active:{id:'secret'},config:{desktopUrl:'secret'},transport:'secret'},['配置警告 secret','模型切换 secret']);
   expect(report.warnings).toEqual({model:1,config:1});
   expect(JSON.stringify(report)).not.toContain('secret');
   expect(issueText('hello\nBearer hidden\n/home/hidden/file user@hidden.org https://hidden.example\napi_key=hidden')).not.toContain('hidden');

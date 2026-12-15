@@ -49,12 +49,16 @@ await withPanel(async(method,p,thread,send)=>{
   authorized=true;
   send('mcpServer/oauthLogin/completed',{...receipt,loginId:'current'});
   await box.getByText('授权成功',{exact:true}).waitFor();
-  await click('资源和模板 · 2');await click('By ID');
+  await click('工具 0');
+  await click('资源和模板 2');
+  await click('Greeting');
+  await click('Greeting');
+  await click('By ID');
   await box.getByLabel('id',{exact:true}).fill('hello/world');
   await box.getByRole('button',{name:'读取资源',exact:true}).click();
   await box.getByText('<img> test://item/hello%2Fworld').waitFor();
   assert.equal(await box.locator('pre img').count(),0);
-  await click('工具 · 1');await click('echo');
+  await click('工具 1');await click('echo');
   const input=box.getByRole('textbox',{name:'JSON 参数'});
   await input.fill('[]');await click('手动调用');
   await box.getByText('请输入 JSON 对象').waitFor();

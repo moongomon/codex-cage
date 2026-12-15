@@ -17,6 +17,7 @@ const handle=(m,p)=>{
   if(m==='mcpServerStatus/list')return {data:[]};
 };
 await workbench({thread,handle},async({page,command,calls})=>{
+  assert.equal(new URL(page.url()).searchParams.get('thread'),'one');
   page.on('dialog',d=>accept?d.accept('Renamed'):d.dismiss());
   await page.evaluate(()=>{
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>window.copied=t}});
@@ -46,6 +47,11 @@ await workbench({thread,handle},async({page,command,calls})=>{
   await command('pwd');assert.equal(await page.textContent('#toast'),'/workspace');
   await command('voice');assert.equal(await page.inputValue('#prompt'),'voice sample');
   await command('copy');await page.waitForFunction(()=>window.copied==='latest reply');
+  await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw Error('clipboard unavailable')}});
+  await command('copy');
+  const fallback=page.getByRole('dialog',{name:'复制最新回复'});
+  assert.equal(await fallback.locator('textarea').inputValue(),'latest reply');
+  await escape();
   await command('export');const download=page.waitForEvent('download');
   await page.getByText('下载 JSON').click();
   const data=JSON.parse(await readFile(await (await download).path(),'utf8'));
@@ -70,8 +76,11 @@ await workbench({thread,handle},async({page,command,calls})=>{
     await escape();
   }
   for(const [cmd,pageId] of Object.entries({theme:'appearance',skills:'skills-settings',plugins:'plugins-settings',config:'agent',mcp:'connections',hooks:'hooks-settings',apps:'apps-settings',experimental:'experimental','debug-config':'config-sources'})){
+    const currentThread=new URL(page.url()).searchParams.get('thread');
     await visible(cmd,'#settingsDialog[open] [data-settings-page="'+pageId+'"].active');
+    assert.equal(new URL(page.url()).searchParams.get('thread'),currentThread);
     await escape();await page.waitForFunction(()=>!location.pathname.startsWith('/settings'));
+    assert.equal(new URL(page.url()).searchParams.get('thread'),currentThread);
   }
   for(const cmd of ['model','reasoning','permissions']){
     await visible(cmd,cmd==='permissions'?'#permissionMenu':'#modelMenu');

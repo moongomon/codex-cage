@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 // The fitted image is the reference frame. Translation stays in viewport pixels.
 export function installImageViewer(dialog){
   const stage=dialog.querySelector('.image-viewer-stage');
@@ -18,7 +19,7 @@ export function installImageViewer(dialog){
     x=bound(x,stage.clientWidth,image.offsetWidth);
     y=bound(y,stage.clientHeight,image.offsetHeight);
     image.style.transform=`translate(${x}px,${y}px) scale(${scale})`;
-    label.textContent=Math.round(scale*100)+'%';
+    label.replaceChildren(ui`${Math.round(scale*100)}%`);
     minus.disabled=image.hidden||scale<=0.1;
     plus.disabled=image.hidden||scale>=32;
     reset.disabled=image.hidden;

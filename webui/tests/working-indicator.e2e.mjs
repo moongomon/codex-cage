@@ -14,6 +14,7 @@ try{
   const thread={id:'thread',name:'Working test',cwd:'/workspace',status:{type:'active'}};
   await page.addInitScript(()=>{
     if(window!==window.top)return;
+    if('serviceWorker' in navigator)navigator.serviceWorker.register=async()=>({});
     localStorage.setItem('codex-webui-locale','zh-CN');
     localStorage.setItem('codex-webui-active-thread','thread');
     Date.now=()=>Number(sessionStorage.getItem('test-now')||1800000042000);
@@ -46,13 +47,14 @@ try{
   const indicator=page.locator('#conversation .turn-working');
   async function check(seconds){
     await indicator.waitFor();
+    assert.equal(await page.locator('#productModeButton').getAttribute('aria-label'),'Codex 快捷操作');
     assert.equal(await indicator.count(),1);
     assert.equal(await indicator.textContent(),'正在工作...');
     assert.equal(await indicator.getAttribute('data-elapsed'),seconds+'s');
     assert.equal(await indicator.evaluate(el=>getComputedStyle(el,'::after').content),'"'+seconds+'s"');
   }
   const clock=ms=>page.evaluate(value=>sessionStorage.setItem('test-now',value),String(ms));
-  await page.goto('http://localhost:8899/');
+  await page.goto('https://clock-fixture.test/');
   await check(42);
   await clock(1800000045000);
   await page.waitForFunction(()=>document.querySelector('.turn-working')?.dataset.elapsed==='45s');

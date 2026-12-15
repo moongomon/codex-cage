@@ -34,8 +34,8 @@ await workbench({handle:async(m,p)=>{
   await box.getByText('管理插件市场').click();
   await box.getByLabel('市场来源').fill('owner/demo');
   await click('添加市场');assert.equal(count('add'),0);
-  consent=true;await click('添加市场');await box.getByText('已添加 · Demo').waitFor();
-  await click('升级');await box.getByText(/更新 1 个目录 · 失败 1 项/).waitFor();
+  consent=true;await click('添加市场');await box.getByText('已添加 Demo').waitFor();
+  await click('升级');await box.getByText(/更新 1 个目录 失败 1 项/).waitFor();
   await click('移除市场');await box.getByText('已移除市场').waitFor();
   const search=box.getByLabel('搜索插件');
   await search.fill('slow');await click('远程搜索');
@@ -55,8 +55,9 @@ await workbench({handle:async(m,p)=>{
   await page.keyboard.press('Escape');
   await command('apps');
   await box.getByText('Local app').waitFor();
-  await click('详情');await box.getByText('Inspect').waitFor();
-  await click('停用');await box.getByText(/已停用 · 不可调用/).waitFor();
+  await click('详情');await box.getByText('Inspect').click();
+  await box.getByText(/声明只读/).waitFor();
+  await click('停用');await box.getByText(/已停用 不可调用/).waitFor();
   assert.equal(count('setApp'),1);
   await click('应用目录');
   await box.getByText('读取中…').waitFor();

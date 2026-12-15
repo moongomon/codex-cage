@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {button,dialogHeader,node,row} from './panel-kit.js';
 
 const root=t=>t.cageRoot||t.id;
@@ -104,7 +105,7 @@ export function threadGroups({key,render,title,threads,toast}){
       for(const group of store.all){
         const {id,name}=group;
         const section=node('section');
-        section.append(node('strong',name+(current===group?' · 当前分组':'')));
+        section.append(node('strong',ui`${name}${current===group?' 当前分组':null}`));
         if(target&&current!==group)section.append(button('移入此组',()=>change('move',{id,threadId:target})));
         section.append(row(...arrows(group),button('改名',()=>{
           const value=prompt('新的分组名称',name);
@@ -114,7 +115,7 @@ export function threadGroups({key,render,title,threads,toast}){
         })));
         for(const threadId of group.ids){
           const t=known.get(threadId);
-          section.append(row(node('span',t?title(t):'未加载 · '+threadId.slice(0,8)),...arrows(group,threadId)));
+          section.append(row(node('span',t?title(t):ui`未加载 ${threadId.slice(0,8)}`),...arrows(group,threadId)));
         }
         list.append(section);
       }

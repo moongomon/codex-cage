@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {renderCatalog} from './extension-catalog.js';
 import {registration,skillRoots,connectionView,connectionStatus,resources,manualCall} from './mcp-workbench.js';
 import {diagnosticText} from './protocol-ui.js';
@@ -126,7 +127,7 @@ async function mcp(list,rpc,reload,threadId){
     list.append(controls,auth);
     if(item?.toolsError)list.append(node('small',diagnosticText(item.toolsError)));
     const tools=Object.entries(item?.tools||{});
-    list.append(group('工具 · '+tools.length,...tools.map(([key,t])=>{
+    list.append(group(ui`工具 ${tools.length}`,...tools.map(([key,t])=>{
       const detail=group(key,node('p',t.description),pretty(t.inputSchema));
       detail.ontoggle=()=>{
         if(detail.open&&!detail.dataset.loaded){

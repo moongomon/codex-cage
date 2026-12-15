@@ -83,7 +83,7 @@ await withPanel((method,params)=>{
   page.once('dialog',d=>d.accept());
   await section('data-controls');
   await page.getByRole('button',{name:'查看已归档的会话'}).click();
-  await page.getByText('恢复 · 归档示例').waitFor();
+  await page.getByText('恢复 归档示例').waitFor();
   assert(calls.some(c=>c.method==='thread/list'&&c.params.archived));
   await page.keyboard.press('Escape');
   await section('appearance');
@@ -159,6 +159,10 @@ const created=[];
 await withPanel(()=>undefined,async page=>{
   await page.click('#projectButton');
   await page.waitForFunction(()=>!document.querySelector('#folderConfirm').disabled);
+  const clone=page.locator('#folderDialog summary').filter({hasText:'克隆 Git'});
+  await clone.click();
+  assert(await clone.evaluate(el=>el.parentElement.open));
+  await clone.click();
   await page.fill('#folderPathInput','新项目/sub folder');
   await page.waitForFunction(()=>!document.querySelector('#folderConfirm').disabled);
   assert.equal(await page.innerText('#folderSelection'),'/workspace/demo/新项目/sub folder');

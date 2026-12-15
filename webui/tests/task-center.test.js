@@ -107,10 +107,10 @@ import {timelineLabel} from '../public/thread-records.js';
 
 test('activity details are bound to the local child, independent of the active conversation',()=>{
   const child={id:'child',parent:'parent',profile:{id:'local'},role:'检查员',title:'验证',model:'model'};
-  expect(taskActivity(child,'local')).toEqual({id:'child',activityTitle:'检查员 · 验证 · model'});
+  expect(taskActivity(child,'local')).toEqual({id:'child',activityTitle:'检查员 验证 model'});
   expect(taskActivity(child,'remote')).toBeNull();
   expect(taskActivity({...child,parent:null},'local')).toBeNull();
-  expect(timelineLabel({type:'turnCompleted',position:0,status:'completed',durationMs:0})).toBe('0 · 回合结束 · completed · 0 ms');
-  expect(timelineLabel({type:'item',position:1,item:{type:'mcpToolCall',server:'local',tool:'list',arguments:{hidden:'value'}}})).toBe('1 · MCP 调用 · local / list');
-  expect(timelineLabel({type:'unknown',position:2})).toBe('2 · unknown');
+  expect(timelineLabel({type:'turnCompleted',position:0,status:'completed',durationMs:0})).toBe('0 回合结束 completed 0 ms');
+  expect(timelineLabel({type:'item',position:1,item:{type:'mcpToolCall',server:'local',tool:'list',arguments:{hidden:'value'}}})).toBe('1 MCP 调用 local / list');
+  expect(timelineLabel({type:'unknown',position:2})).toBe('2 unknown');
 });

@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {liveKey,liveListener} from './live-panel.js';
 import {button,dialogHeader,node,row,field,group,choice,skeleton} from './panel-kit.js';
 
@@ -45,13 +46,16 @@ const activityTypes=new Map(Object.entries({
   commandExecution:'执行命令',fileChange:'文件变更',mcpToolCall:'MCP 调用',plan:'计划',
   collabAgentToolCall:'协作',webSearch:'网页搜索',realtime:'实时对话',reasoning:'推理摘要'
 }));
-export function timelineLabel(entry){
+function timelineFields(entry){
   const item=entry.item,type=item?.type||entry.type;
   const summary=item?.type==='mcpToolCall'?[item.server,item.tool].filter(Boolean).join(' / '):
     item?.type==='commandExecution'?item.command:['agentMessage','plan'].includes(item?.type)?item.text:null;
   const preview=typeof summary==='string'?summary.slice(0,120).replace(/\s+/g,' ').trim()+(summary.length>120?'…':''):'';
   return [entry.position,activityTypes.get(type)||type,entry.status??item?.status,
-    entry.durationMs!=null?entry.durationMs+' ms':'',preview].filter(v=>v!=null&&v!=='').join(' · ');
+    entry.durationMs!=null?entry.durationMs+' ms':'',preview].filter(v=>v!=null&&v!=='');
+}
+export function timelineLabel(entry){
+  return timelineFields(entry).join(' ');
 }
 
 export function showRecords(thread,rpc,initial){
@@ -89,7 +93,7 @@ export function showRecords(thread,rpc,initial){
         if(current())await load(view,[],attachment,result?.outcome==='existing'?'该附件已存在，原内容保持不变':result?.turnId?'已启动回合':view==='queue'&&result?.id?'已提交，可能已自动执行。':'已刷新');
       }catch(error){
         if(current()){
-          message.textContent=error.message+'。如遇断线，请先刷新核对。';
+          message.replaceChildren(ui`${error.message}。如遇断线，请先刷新核对。`);
           body.inert=false;
         }
       }
@@ -114,7 +118,7 @@ export function showRecords(thread,rpc,initial){
         async function projectPage(cursor){
           const data=await rpc('host/nativeProjects',{cursor});
           if(!current())return;
-          const select=choice('原生项目',[['','移除项目关联'],...data.data.map(r=>[r.id,r.name+' · '+r.id])]);
+          const select=choice('原生项目',[['','移除项目关联'],...data.data.map(r=>[r.id,r.name+' '+r.id])]);
           projects.replaceChildren(select,button('更新项目关联',()=>{
             if(confirm('修改原生项目关联？工作目录保持不变。'))return write('thread/metadata/update',{projectId:select.value});
           }));
@@ -127,7 +131,7 @@ export function showRecords(thread,rpc,initial){
           }),button('清除所选字段',()=>{
             if(confirm('清除 '+target.selectedOptions[0].text+' 记录？'))return write('thread/metadata/update',{gitInfo:{[target.value]:null}});
           }))),group('原生项目关联',node('p',thread.projectId||'未关联'),button('列出已有项目',()=>projectPage()),projects));
-        if(page.unavailableTurnIds?.length)body.append(node('p','元数据暂不可用 · '+page.unavailableTurnIds.join(', ')));
+        if(page.unavailableTurnIds?.length)body.append(node('p',ui`元数据暂不可用 ${uiList(page.unavailableTurnIds)}`));
       }
       if(view==='queue'){
         const text=field('原生待发文本','','textarea'),clientId=liveKey();
@@ -140,20 +144,20 @@ export function showRecords(thread,rpc,initial){
       if(!page.data.length)body.append(node('p','本页暂无记录'));
       for(const entry of page.data){
         if(view==='timeline'){
-          const details=group(timelineLabel(entry));
+          const details=group(uiList(timelineFields(entry)));
           details.ontoggle=()=>{
             if(details.open&&details.childElementCount===1)details.append(node('pre',JSON.stringify(entry,null,2)));
           };
           body.append(details);
         }else if(view==='owners'){
-          body.append(node('p',(entry.archived?'已归档 · ':'当前 · ')+entry.threadId));
+          body.append(node('p',ui`${entry.archived?'已归档':'当前'} ${entry.threadId}`));
         }else if(view==='attachments'){
-          body.append(group(entry.attachmentType+' · '+entry.identityKey,node('pre',JSON.stringify(entry.payload,null,2)),
+          body.append(group(ui`${entry.attachmentType} ${entry.identityKey}`,node('pre',JSON.stringify(entry.payload,null,2)),
             row(button('查看关联会话',()=>load('owners',[],entry)),button('移除',()=>{
               if(confirm('从当前会话移除附件记录 '+entry.identityKey+'？'))return write('thread/attachment/remove',identity(entry));
             }))));
         }else if(view==='metadata'){
-          body.append(group(entry.turnId+' · '+(entry.record?.type||entry.firstSeenOrdinal),node('pre',JSON.stringify(entry,null,2))));
+          body.append(group(ui`${entry.turnId} ${entry.record?.type||entry.firstSeenOrdinal}`,node('pre',JSON.stringify(entry,null,2))));
         }else{
           const actions=row(...[-1,1].map(step=>button(step<0?'上移':'下移',()=>mutate(()=>reorder(rpc,threadId,entry.id,step)))));
           if(editable(entry))actions.append(button('编辑',()=>{
@@ -174,7 +178,7 @@ export function showRecords(thread,rpc,initial){
       }
       const footer=node('footer');
       if(path.length)footer.append(button('上一页',()=>load(view,path.slice(0,-1),attachment)));
-      footer.append(node('span','第 '+(path.length+1)+' 页'));
+      footer.append(node('span',ui`第 ${path.length+1} 页`));
       if(page.nextCursor)footer.append(path.includes(page.nextCursor)?node('span','分页游标重复'):
         button('下一页',()=>load(view,[...path,page.nextCursor],attachment)));
       body.append(footer);

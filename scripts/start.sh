@@ -13,4 +13,5 @@ if [ "${CAGE_SHARED_HOME:-false}" = true ]; then
   done
 fi
 mkdir -p "$HOME/.codex" "$HOME/proxy"
+python3 /usr/local/lib/storage_guidance.py || echo "Warning: storage guidance unavailable, check Codex home instructions" >&2
 exec supervisord -n -c /etc/supervisor/supervisord.conf

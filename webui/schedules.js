@@ -107,7 +107,7 @@ export class Schedules {
       // A completed notification can arrive before the start RPC times out.
       if(active(run)){
         if(e.code==='login_required'||job.worktree)job.enabled=false;
-        run.status='启动失败 · '+e.message;run.unread=true;run.endedAt=Date.now();
+        run.status='启动失败 '+e.message;run.unread=true;run.endedAt=Date.now();
       }
     }
     this.save();

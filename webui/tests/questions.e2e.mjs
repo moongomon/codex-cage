@@ -83,6 +83,8 @@ await withPanel((method,params,thread)=>{
   assert.equal(await page.locator('.user-message').count(),40);
   await page.click('.load-older');
   assert.equal(await page.locator('.user-message').count(),47);
+  await page.click('#backToLatest');
+  await page.locator('#backToLatest').waitFor({state:'hidden'});
   assert.equal(await page.locator('.user-message').first().innerText(),'问题 0');
   assert(await card.locator('input[type=radio]').last().isChecked());
   await page.click('#jumpQuestion');

@@ -21,6 +21,12 @@ Linux x86-64 · Docker Compose v2+ · Bash 4+ · OpenSSL · curl · sha256sum
 
 > 仅供单人使用。WebUI 有终端权限，修改会直接写回挂载目录。默认只监听本机。
 
+## 工作站文件保存
+
+默认部署会保留 `/home/dev` 和 `/workspace` 挂载卷内的文件。独立任务使用 `/home/dev/Tasks/` 下的专属目录。重建容器时，`/tmp`、`/var/tmp` 和 `/mnt/data` 中未另行挂载的文件会丢失。请在更新前迁出已有文件。保留挂载卷不能代替备份。
+
+工作站启动时将[默认保存规则](scripts/storage-guidance.md)写入 Codex 用户目录的 `AGENTS.md`。如果存在非空的 `AGENTS.override.md`，则写入该文件。只更新标记内的内容，其他指令原样保留。新会话读取规则，正在运行的会话可能仍使用旧指令。
+
 ## 远程访问
 
 ```bash

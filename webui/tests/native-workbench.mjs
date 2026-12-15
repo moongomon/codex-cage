@@ -20,7 +20,7 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const body=await req.json();
   calls.push(body);
   const id='resp_'+calls.length;
-  const text=body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified':'Synthetic response '+calls.length;
+  const text=body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
   const executing=launchTerminal;
   launchTerminal=false;
   const item=executing?{type:'function_call',id:'fc_'+calls.length,call_id:'call_'+calls.length,
@@ -71,6 +71,10 @@ async function start(){
     'args='+JSON.stringify([profilesMode?'/app/tests/fixture-elicitation.mjs':join(import.meta.dir,'fixture-elicitation.mjs')]),
     '[projects.'+JSON.stringify(profilesMode?'/home/dev/fixture':cwd)+']','trust_level="trusted"',
   ].join('\n'));
+  if(!profilesMode){
+    const setup=Bun.spawnSync(["python3",join(import.meta.dir,"../../scripts/storage_guidance.py")],{env:{PATH:process.env.PATH,HOME:root,CODEX_HOME:codexHome}});
+    assert.equal(setup.exitCode,0,setup.stderr.toString());
+  }
   if(!profilesMode)await startWorker();
 }
 async function startWorker(extra={}){
@@ -117,9 +121,11 @@ async function profilesTest(){
     // Reproduce the deployment's exact shared directory and upload paths,
     // without mounting the developer's real home in either workstation.
     const home='/home/dev',project=home+'/fixture';
+    const artifact=join(root,'worker-'+port+'.txt');
+    file(artifact,extra.CODEX_HOME?.split('/').at(-1)||'hub');
     const child=spawn('bwrap',['--die-with-parent','--ro-bind','/','/',
       '--ro-bind',join(import.meta.dir,'..'),'/app','--bind',join(root,'public'),'/app/public','--bind',root,home,
-      '--tmpfs','/tmp','--dev','/dev','--proc','/proc','--chdir','/app',
+      '--tmpfs','/tmp','--ro-bind',artifact,'/tmp/worker-output.txt','--dev','/dev','--proc','/proc','--chdir','/app',
       '--',process.execPath,'server.ts'],{
       env:{...localEnv(port),HOME:home,CODEX_HOME:home+'/.codex',CODEX_WEBUI_CWD:project,
         CODEX_WEBUI_REVIEW_ROOT:project,...extra},stdio:['ignore','ignore','pipe']});
@@ -166,12 +172,15 @@ async function profilesTest(){
           PLAYWRIGHT_EXECUTABLE_PATH:process.env.PLAYWRIGHT_EXECUTABLE_PATH},stdio:'inherit'});
       assert.equal((await once(child,'exit'))[0],0,name);
     }
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,4);
+    const edited=JSON.stringify(calls.at(-1).input);
+    assert(edited.includes('shared-text-proof')&&edited.includes('second question')&&edited.includes('continue after editing'));
+    assert(!edited.includes('reply from first account'));
     for(const call of calls)assert(JSON.stringify(call.input).includes(note));
     const [{id,version}]=created;
     await memory(profiles[1],{action:'delete',id,version});
     assert.deepEqual(await memory(profiles[0],{action:'list'}),[]);
-    console.log('PASS memory recall on all three turns and shared deletion');
+    console.log('PASS memory recall on all four turns and shared deletion');
   }finally{await Promise.all(children.map(stop))}
 }
 async function singleTest(){
@@ -201,6 +210,8 @@ async function singleTest(){
   const {turn}=await run('turn/start',{input:input('first fixture'),effort:'medium',serviceTier:'priority',serviceTierForTurn:'flex',summary:'detailed',outputSchema:schema});
   await until(()=>calls.length,'model request');
   if(process.env.CAGE_FIXTURE_DEBUG)console.log('tier',calls[0].service_tier,calls[0].text?.verbosity,calls[0].tools.map(t=>t.name));
+  assert.match(JSON.stringify(calls[0].input),/\/home\/dev\/Tasks\//);
+  console.log("PASS persistent storage guidance reaches the model");
   assert.equal(calls[0].service_tier,'flex');
   assert.equal(calls[0].text.verbosity,'high');
   const update=await run('turn/settings/update',{turnId:turn.id,model:'gpt-5.5',effort:'high'});

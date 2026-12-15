@@ -1,6 +1,7 @@
+import {ui,plain} from './ui-values.js';
 function add(parent,tag,text=''){
   const node=document.createElement(tag);
-  node.textContent=text;
+  node.append(text??'');
   parent.append(node);
   return node;
 }
@@ -51,10 +52,20 @@ export function rememberWarning(list,line){
   if(list.length>30)list.length=30;
   return true;
 }
-export function notice(method,p={}){
-  if(method==='warning'&&typeof p?.message==='string'&&p.message.trim())return '工作站提示 · '+diagnosticText(p.message);
-  if(method==='model/rerouted')return '模型切换 · '+[p.fromModel,p.toModel].map(diagnosticText).join(' → ')+(p.reason?' · '+diagnosticText(p.reason):'');
-  if(method==='configWarning')return ['配置警告',p.summary,p.details,p.path].map(diagnosticText).filter(Boolean).join(' · ');
+// The WebUI enables this feature for questions in default mode. Keep the
+// CLI notice in diagnostics, without muting other experiments or failures.
+export function diagnosticsOnly(method,p){
+  if(method!=='warning'||typeof p?.message!=='string')return false;
+  const message=p.message.replace(/Under-\s+development/g,"Under-development").replace(/\s+/g,' ').trim();
+  return /^Under-development features enabled: default_mode_request_user_input\. Under-development features are incomplete and may behave unpredictably\.(?: To suppress this warning, set `suppress_unstable_features_warning = true` in .+config\.toml\.)?$/.test(message);
+}
+export function notice(method,p={},format=plain){
+  if(method==='warning'&&typeof p?.message==='string'&&p.message.trim())return format`工作站提示 ${diagnosticText(p.message)}`;
+  if(method==='model/rerouted')return format`模型切换 ${diagnosticText(p.fromModel)} → ${diagnosticText(p.toModel)}${p.reason?format` ${diagnosticText(p.reason)}`:null}`;
+  if(method==='configWarning'){
+    const fields=[p.summary,p.details,p.path].map(diagnosticText).filter(Boolean);
+    return fields.reduce((line,value)=>format`${line} ${value}`,'配置警告');
+  }
 }
 
 function field(form,key,s,required){
@@ -96,7 +107,7 @@ export function requestForm(req,send){
   const p=req.params||{},mcp=req.method==='mcpServer/elicitation/request';
   const form=document.createElement('form');
   form.className='approval-card';
-  add(form,'strong',mcp?'MCP · '+p.serverName:'未支持的请求 · '+req.method);
+  add(form,'strong',mcp?ui`MCP ${p.serverName}`:ui`未支持的请求 ${req.method}`);
   const error=add(form,'p');
   error.setAttribute('role','alert');
   const fields=[];
@@ -124,7 +135,7 @@ export function requestForm(req,send){
     if(p.mode==='url'){
       const url=new URL(p.url);
       if(url.protocol!=='https:'||url.username||url.password)throw Error('仅允许 HTTPS 授权链接');
-      const link=add(form,'a','打开授权页面 · '+url.host);
+      const link=add(form,'a',ui`打开授权页面 ${url.host}`);
       Object.assign(link,{href:url.href,target:'_blank',rel:'noopener noreferrer'});
     }else if(['form','openai/form','openaiForm'].includes(p.mode)&&p.requestedSchema?.type==='object'){
       const schema=p.requestedSchema;
@@ -171,7 +182,7 @@ export function terminals(threadId,rpc){
       if(!rows.length)add(body,'p','暂无后台终端');
       else add(body,'button','全部清理').onclick=()=>confirm('终止此会话全部后台进程，包括刚启动的进程？')&&load('clean');
       for(const r of rows){
-        const line=add(body,'p',r.processId+' · '+r.cwd+' · '+r.command+' ');
+        const line=add(body,'p',ui`${r.processId} ${r.cwd} ${r.command} `);
         line.style.overflowWrap='anywhere';
         add(line,'button','终止').onclick=()=>confirm('终止进程 '+r.processId+'？')&&load('terminate',r.processId);
       }
@@ -187,7 +198,7 @@ export function installMatches(panel,hits,focus){
   const count=add(bar,'span');
   function move(delta){
     index=(index+delta+hits.length)%hits.length;
-    count.textContent=(index+1)+' / '+hits.length+' ';
+    count.replaceChildren(ui`${index+1} / ${hits.length} `);
     focus(hits[index]);
   }
   for(const [title,direction] of [['上一条',-1],['下一条',1]]){

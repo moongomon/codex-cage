@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {createControl,controlModel} from './standard-controls.js';
 const $ = id => document.getElementById(id);
 const clamp = x => Math.max(0, Math.min(1, x));
@@ -8,7 +9,7 @@ export function region(a, b) {
 export function describeMarks(url, marks) {
   const page = url ? new URL(url) : null;
   const source = page ? page.origin + page.pathname : '导入的截图';
-  return ['网页标注 · '+source+'（左、上、宽、高，按截图百分比）',
+  return ['网页标注 '+source+'（左、上、宽、高，按截图百分比）',
     ...marks.map(({rect,note,selector},i) => {
       const box = rect.map(v => (100*v).toFixed(1)+'%').join(', ');
       return `#${i+1} ${selector||''} [${box}] ${note.trim()}`;
@@ -180,7 +181,7 @@ export function installAnnotations({open, attach, toast, remoteUrl, navigate}) {
     $('markAdd').disabled=!marks.length;
     marks.forEach((mark,i)=>{
       const row=document.createElement('div'), number=document.createElement('b');
-      number.textContent='#'+(i+1);
+      number.replaceChildren(ui`#${i+1}`);
       const input=createControl('input');
       input.setAttribute('aria-label','标注 '+(i+1)+' 的修改说明');
       input.value=mark.note; input.placeholder=mark.selector||'你想怎么改？'; input.maxLength=1000;

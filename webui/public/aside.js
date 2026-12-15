@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {node,field,button,dialogHeader} from './panel-kit.js';
 
 function panel(title){
@@ -21,13 +22,13 @@ export function recapRows(thread){
 }
 export function recap(thread){
   const dialog=panel('近期回顾');
-  dialog.append(node('p','本地摘录 · 最近已加载的 8 个回合，长消息仅展示开头。'));
+  dialog.append(node('p','本地摘录 最近已加载的 8 个回合，长消息仅展示开头。'));
   const rows=recapRows(thread);
   if(!rows.length)dialog.append(node('p','暂无可显示的内容'));
   for(const r of rows){
     dialog.append(node('strong',r.user||r.status));
     if(r.reply)dialog.append(node('pre',r.reply));
-    if(r.files.length)dialog.append(node('p','文件 · '+r.files.join('、')));
+    if(r.files.length)dialog.append(node('p',ui`文件 ${uiList(r.files)}`));
   }
 }
 
@@ -39,6 +40,7 @@ export async function side(thread,rpc,toast){
     const {thread:fork}=await rpc('thread/fork',{threadId:thread.id,excludeTurns:true,deferGoalContinuation:true});
     const url=new URL(location.href);
     url.pathname='/';url.hash='';
+    url.searchParams.delete('threadOwner');
     url.searchParams.set('thread',fork.id);
     if(target.closed)return toast('分叉已创建，可从会话列表打开');
     target.location.replace(url.href);

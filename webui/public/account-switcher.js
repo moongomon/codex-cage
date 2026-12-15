@@ -1,8 +1,9 @@
+import {ui,uiValue,uiList,plain} from './ui-values.js';
 import {resetSummary} from './credit-summary.js';
-import {skeleton,node,button,dialogHeader} from './panel-kit.js';
+import {skeleton,node,button,dialogHeader,choice,row} from './panel-kit.js';
 import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
-import { accounts, accountPath, browserAddress } from './account-routing.js';
+import { accounts, accountPath, browserAddress, threadAddress } from './account-routing.js';
 
 export function enrollmentStatus(job){
   const phase=job.phase;
@@ -34,39 +35,71 @@ async function profileData(profile, path, body) {
 const rpc = async (profile,method,params = {}) =>
   (await profileData(profile,'/api/rpc',{id:1,method,params})).result;
 
-export function usageText(usage) {
-  const limits = usage?.rateLimitsByLimitId?.codex ?? usage?.rateLimits;
-  const lines=[limits?.primary,limits?.secondary].filter(w=>w && Number.isFinite(w.usedPercent)&&w.usedPercent>=0&&w.usedPercent<=100)
-    .map(w=>{
-      const duration = w.windowDurationMins;
-      const label = duration===10080?'每周':duration>=60?(duration/60)+' 小时':duration?duration+' 分钟':'额度';
-      const reset = Number.isSafeInteger(w.resetsAt)&&w.resetsAt>0&&w.resetsAt<8640000000000 ? ' · '+new Date(w.resetsAt*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置' : '';
-      return label+'剩余 '+Math.max(0,Math.round(100-w.usedPercent))+'%'+reset;
-    });
+export function accountAvailable(usage){
+  if(resetSummary(usage?.rateLimitResetCredits)?.count>0)return true;
+  const limits=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
+  return [300,10080].every(minutes=>[limits?.primary,limits?.secondary].some(w=>
+    w?.windowDurationMins===minutes&&Number.isFinite(w.usedPercent)&&w.usedPercent>=0&&w.usedPercent<100));
+}
+
+// Keep the plain-text export and both panels on the same formatting rules.
+function usageLines(usage,format){
+  const limits=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
+  const lines=[];
+  const number=(value,label)=>format===ui?uiValue(value,label):label;
+  const stamp=(seconds,options)=>{
+    const date=new Date(seconds*1000);
+    const label=date.toLocaleString(undefined,options);
+    return format===ui?uiValue(date,label):label;
+  };
+  for(const w of [limits?.primary,limits?.secondary]){
+    if(!Number.isFinite(w?.usedPercent)||w.usedPercent<0||w.usedPercent>100)continue;
+    const duration=w.windowDurationMins;
+    const label=duration===10080?'每周':duration>=60?format`${duration/60} 小时`:duration?format`${duration} 分钟`:'额度';
+    const remaining=100-w.usedPercent;
+    const percent=number(remaining,remaining>0&&remaining<0.5?'<1':String(Math.round(remaining)));
+    const reset=Number.isSafeInteger(w.resetsAt)&&w.resetsAt>0&&w.resetsAt<8640000000000
+      ?format` ${stamp(w.resetsAt,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 重置`:null;
+    lines.push(format`${label}剩余 ${percent}%${reset}`);
+  }
   const resets=resetSummary(usage?.rateLimitResetCredits);
   if(resets){
     const expiry=resets.earliestReportedExpiry;
-    lines.push('可用重置次数 '+resets.count+(expiry?' · 已知最早到期 '+new Date(expiry*1000).toLocaleString():''));
+    lines.push(format`可用重置次数 ${resets.count}${expiry?format` 已知最早到期 ${stamp(expiry)}`:null}`);
   }
   const credits=limits?.credits;
-  if(credits?.unlimited===true)lines.push('额外信用额度 · 不限量');
-  else if(typeof credits?.balance==='string'&&/^\d{1,15}(\.\d{1,10})?$/.test(credits.balance))lines.push('信用余额 '+credits.balance);
+  if(credits?.unlimited===true)lines.push('额外信用额度不限量');
+  else if(typeof credits?.balance==='string'&&/^\d{1,15}(\.\d{1,10})?$/.test(credits.balance))lines.push(format`信用余额 ${credits.balance}`);
   else if(typeof credits?.hasCredits==='boolean')lines.push(credits.hasCredits?'有可用信用额度':'暂无可用信用额度');
-  return lines.join('\n');
+  return lines;
 }
 
-export function cumulativeUsage(estimate){
+export function usageText(usage){
+  return usageLines(usage,plain).join('\n');
+}
+
+export function cumulativeUsage(estimate,format=plain){
   if(!Number.isFinite(estimate?.percent)||!Number.isFinite(estimate.usd))return null;
   if(!Number.isFinite(estimate.since)||estimate.since<0||estimate.since>8640000000000)return null;
-  const since=new Date(estimate.since*1000).toISOString().slice(0,10);
-  const amount=(value,count)=>count===0||!Number.isFinite(value)?'无记录':value.toFixed(1)+'%';
-  const notes=['自 '+since+' 起的可用记录（UTC）',
-    '累计周额度 '+amount(estimate.weekly,estimate.weekCount)+' · 5 小时额度 '+amount(estimate.short,estimate.shortCount),
+  const date=new Date(estimate.since*1000);
+  const since=date.toISOString().slice(0,10);
+  const fixed=(value,digits)=>format===ui?uiValue(value,value.toFixed(digits)):value.toFixed(digits);
+  const amount=(value,count)=>count===0||!Number.isFinite(value)?'无记录':format`${fixed(value,1)}%`;
+  const notes=[format`自 ${format===ui?uiValue(date,since):since} 起的可用记录（UTC）`,
+    format`累计周额度 ${amount(estimate.weekly,estimate.weekCount)} 5 小时额度 ${amount(estimate.short,estimate.shortCount)}`,
     '1 个月按 4.348 周、20 美元折算。重叠时只计周额度，累计可超过 100%。'];
-  if(estimate.extra>0)notes.push('缺少周记录时，按 5 小时用量的 15.65% 换算，累计补计 '+estimate.extra.toFixed(1)+'% 周额度。');
+  if(estimate.extra>0)notes.push(format`缺少周记录时，按 5 小时用量的 15.65% 换算，累计补计 ${fixed(estimate.extra,1)}% 周额度。`);
   if(estimate.partial)notes.push('部分记录读取或保存失败。');
   notes.push('仅估算 Plus 订阅额度等值，不代表实际扣费。历史缺失可能导致低估。');
-  return {label:'累计约用掉月额度的 '+estimate.percent.toFixed(1)+'% · 折合 '+estimate.usd.toFixed(2)+' 美元',detail:notes.join('\n')};
+  const label=format`累计约用掉月额度的 ${fixed(estimate.percent,1)}% 折合 ${fixed(estimate.usd,2)} 美元`;
+  return {label,detail:format===ui?linesFragment(notes):notes.join('\n')};
+}
+
+function linesFragment(lines){
+  const fragment=document.createDocumentFragment();
+  if(!lines.length)fragment.append('暂无额度数据');
+  lines.forEach((line,i)=>fragment.append(i?'\n':'',line));
+  return fragment;
 }
 
 export async function showUsage(rpc){
@@ -80,9 +113,8 @@ export async function showUsage(rpc){
     body.replaceChildren(skeleton('正在读取额度…','compact'));
     try{
       const data=await rpc('account/rateLimits/read',{includeUsageHistory:true});
-      const label=usageText(data);
-      body.replaceChildren(...(label||'暂无额度数据').split('\n').map(line=>node('p',line)));
-      const estimate=cumulativeUsage(data.cageUsageEstimate);
+      body.replaceChildren(node('small',linesFragment(usageLines(data,ui))));
+      const estimate=cumulativeUsage(data.cageUsageEstimate,ui);
       if(estimate)body.append(node('strong',estimate.label),node('small',estimate.detail));
     }catch{body.replaceChildren(node('p','无法读取当前工作站额度'))}
     body.append(button('刷新额度',load));
@@ -102,12 +134,6 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const dialog = node('dialog',null,'cage-menu account-switcher');
   dialog.setAttribute('aria-label','账号工作站');
   document.body.append(dialog);
-  let requested = new URL(location.href).searchParams.get('thread');
-  if (requested) {
-    const address = new URL(location.href);
-    address.searchParams.delete('thread');
-    history.replaceState(history.state,'',address);
-  }
   const visit = (target, thread) => {
     const currentThread=state.active;
     const keep=!thread && current.shared && target.shared && currentThread?.cageShared;
@@ -126,7 +152,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     address.searchParams.set('account',target.id);
     if (thread) address.searchParams.set('thread',thread);
     localStorage.setItem('cage:last',target.id);
-    location.assign(address.href);
+    location.assign(keep?threadAddress(address.href,{id:thread,cageOwner:currentThread.cageOwner||current.id},target).href:address.href);
   };
   const body=node('div',null,'account-pages');
   function page(title) {
@@ -182,8 +208,9 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       ]);
       const loggedIn=identity.type && identity.type!=='unknown';
       const running=threads.data.filter(t=>t.status?.type==='active');
-      detail.textContent=loggedIn?[['Profile','ChatGPT'].includes(identity.displayName)?profile.name:identity.displayName,identity.planType].filter(Boolean).join(' · '):'未登录或授权已失效';
-      if(running.length)detail.textContent+=' · '+running.length+' 个任务运行中';
+      const name=['Profile','ChatGPT'].includes(identity.displayName)?profile.name:identity.displayName;
+      detail.replaceChildren(loggedIn?ui`${name} ${identity.planType}`:'未登录或授权已失效');
+      if(running.length)detail.append(ui` ${running.length} 个任务运行中`);
       if (active && !loggedIn) actions.append(button('登录 Codex',login));
       if (active && loggedIn) actions.append(button('退出账号',async()=>{
         if(running.length)return toast('请先完成当前账号的任务');
@@ -192,7 +219,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }));
       if(threads.data.length && !(current.shared && profile.shared)) {
         const recent=node('details');
-        recent.append(node('summary','最近会话 · '+threads.data.length));
+        recent.append(node('summary',ui`最近会话 ${threads.data.length}`));
         for (const t of threads.data) {
           const entry=button(attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
             if(!active)return visit(profile,t.id);
@@ -208,13 +235,14 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         quota.append(skeleton('正在读取额度…','inline'));
         card.insertBefore(quota,actions);
         const usage=await rpc(profile,'account/rateLimits/read',{includeUsageHistory:true}).catch(()=>null);
-        quota.textContent=usageText(usage)||'暂无额度数据';
-        const estimate=cumulativeUsage(usage?.cageUsageEstimate);
+        quota.replaceChildren(linesFragment(usageLines(usage,ui)));
+        const estimate=cumulativeUsage(usage?.cageUsageEstimate,ui);
         if(estimate){
           const history=node('details');
           history.append(node('summary',estimate.label),node('small',estimate.detail));
           card.insertBefore(history,actions);
         }else if(usage&&identity.planType==='plus')quota.append('\n累计月用量估算暂不可用');
+        return accountAvailable(usage);
       }
     } catch { detail.textContent='工作站离线或无法读取状态'; }
   }
@@ -228,10 +256,16 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     const reason={
       backoff:'长时间过载重试',capacity:'容量异常回合',slow:'首个进展等待至少 3 分钟的回合'
     }[health.reason];
-    const stamp=new Date(health.last).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-    line.append(node('strong',health.stale?'疑似软封禁 · 恢复待确认':'疑似软封禁'),
-      node('span',reason+' × '+health.count+' · 最近 '+stamp),
-      node('span','仅据响应表现判断，限制原因未确认。恢复进度 '+health.good+'/2，连续两次正常回复后解除。'));
+    const date=new Date(health.last);
+    const stamp=date.toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    const metrics=node('div',null,'health-metrics');
+    const retries=node('span',reason);
+    retries.append(ui` ${health.count} 次`);
+    metrics.append(retries,
+      node('span',ui`最近 ${uiValue(date,stamp)}`),
+      node('span',ui`恢复进度 ${health.good}/2`));
+    line.append(node('strong',health.stale?'疑似软封禁 恢复待确认':'疑似软封禁'),metrics,
+      node('span','仅据响应表现判断，限制原因未确认。连续两次正常回复后解除。'));
   }
   async function activity(profile){
     const id=profile.id;
@@ -261,16 +295,16 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           running+=result.running;
           if(current.shared && profile.shared && result.running)conflict=true;
           if(result.lastFinished && lastFinished.has(profile.id) && lastFinished.get(profile.id)!==result.lastFinished.id){
-            completed.push(profile.name+' 的任务'+(result.lastFinished.status==='completed'?'已完成':'已停止'));
+            completed.push(result.lastFinished.status==='completed'?ui`${profile.name} 的任务已完成`:ui`${profile.name} 的任务已停止`);
           }
           lastFinished.set(profile.id,result.lastFinished?.id);
         } catch { /* An offline account must not disrupt the selected account. */ }
       }));
       if(!trigger.isConnected)return;
-      runningLabel.textContent=running?running+' 运行中':'';
+      runningLabel.replaceChildren(running?ui`${running} 运行中`:'');
       if(conflict&&!sharingWarning)completed.push('其他账号正在使用共享工作区。并行修改同一项目时，建议在设置中创建独立 Worktree。');
       sharingWarning=conflict;
-      if(completed.length)toast(completed.join(' · '),6000);
+      if(completed.length)toast(uiList(completed),6000);
     } finally {checking=false;}
   }
   void checkActivity();
@@ -288,7 +322,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       for(const page of dates){
         if(!page.date)continue;
         const key=policyKey+':'+page.url,previous=localStorage.getItem(key);
-        if(previous && previous!==page.date)toast('OpenAI '+page.name+'的生效日期有变，请查看官方说明。',9500);
+        if(previous && previous!==page.date)toast(ui`OpenAI ${page.name}的生效日期有变，请查看官方说明。`,9500);
         localStorage.setItem(key,page.date);
       }
     }catch{ /* Policy page availability does not gate sign-in. */ }
@@ -329,7 +363,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     const id=field('账号标识（可选）',{pattern:'[a-z][a-z0-9\\-]{0,30}',maxLength:31,
       placeholder:'留空自动生成，或填写小写英文标识',name:'id'});
     const port=field('浏览器端口（可选）',{type:'number',name:'port',min:limits[0],max:limits[1],
-      placeholder:nextPort?'自动分配 · 预计 '+nextPort:'暂无空闲端口'});
+      placeholder:nextPort?'自动分配 预计 '+nextPort:'暂无空闲端口'});
     const sharing=node('label','', 'enroll-check');
     const shared=Object.assign(node('input'),{type:'checkbox',name:'shared',checked:true});
     sharing.append(shared,'共享项目和会话列表');
@@ -347,7 +381,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     shared.addEventListener('change',updateAvailability);
     updateAvailability();
     const footer=node('footer');footer.append(button('返回',show),add);
-    form.append(node('small','留空从已分配的端口递增，自动跳过占用。范围 '+limits.join('–')+'。'),sharing,hint,availability,error,footer);
+    form.append(node('small',ui`留空从已分配的端口递增，自动跳过占用。范围 ${limits[0]}–${limits[1]}。`),sharing,hint,availability,error,footer);
     form.onsubmit=async e=>{
       e.preventDefault();
       if(add.disabled)return;
@@ -366,7 +400,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     let job=initial;
     const card=node('section'),content=node('div'),status=node('p'),deadline=node('small');
     status.setAttribute('role','status');
-    card.append(node('strong',job.name),node('small',job.id+' · '+job.port+' · '+(job.shared?'共享项目':'独立项目')),status,deadline,content);
+    card.append(node('strong',job.name),node('small',ui`${job.id} ${job.port} ${job.shared?'共享项目':'独立项目'}`),status,deadline,content);
     body.append(card);
     let last='',requesting=false;
     async function refresh(action){
@@ -382,7 +416,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           await updateProfiles();
           if(version!==generation)return;
           if(!profiles.some(p=>p.id===job.id))throw Error('正在同步账号…');
-          show();toast(job.name+' 已添加，当前任务不受影响。');return;
+          show();toast(ui`${job.name} 已添加，当前任务不受影响。`);return;
         }
         if(job.phase==='cancelled'){addForm(result);return;}
         draw();
@@ -396,8 +430,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     function draw(){
       status.textContent=enrollmentStatus(job);
       const expiry=Number.isFinite(job.expires)&&job.expires>0?new Date(job.expires*1000):null;
-      deadline.textContent=expiry&&Number.isFinite(expiry.getTime())&&['creating','waiting'].includes(job.phase)?
-        '本次添加截止时间（本地） '+expiry.toLocaleString():'';
+      deadline.replaceChildren(expiry&&Number.isFinite(expiry.getTime())&&['creating','waiting'].includes(job.phase)?
+        ui`本次添加截止时间（本地） ${expiry}`:'');
       deadline.hidden=!deadline.textContent;
       if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
       last=job.phase;content.dataset.ready=String(Boolean(job.url));
@@ -443,10 +477,35 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   function show(){
     page('账号工作站');
     body.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
+    const key='cage:account-sort';
+    const sort=choice('账号排序',[['default','默认顺序'],['available','可用优先']],
+      localStorage.getItem(key)==='available'?'available':'default');
+    const hint=node('small','五小时和周额度均有剩余，或有可用重置卡的账号排在前面。','sort-hint');
+    const toolbar=row(node('span','排序'),sort);
+    body.append(toolbar,hint);
+    const cards=[];
+    function reorder(){
+      if(!body.contains(toolbar))return;
+      const prioritize=sort.value==='available';
+      hint.hidden=!prioritize;
+      const ordered=prioritize?[...cards].sort((a,b)=>Number(b.available)-Number(a.available)):cards;
+      let next=hint.nextSibling;
+      for(const {card} of ordered){
+        if(card!==next){
+          if(body.moveBefore)body.moveBefore(card,next);
+          else body.insertBefore(card,next);
+        }
+        next=card.nextSibling;
+      }
+    }
+    sort.onchange=()=>{
+      localStorage.setItem(key,sort.value);
+      reorder();
+    };
     for (const profile of profiles) {
       const selected=profile.id===current.id;
       const card=node('section',null,selected?'current':'');
-      card.append(node('strong',profile.name+(selected?' · 当前':'')+(profile.shared?' · 共享工作区':'')));
+      card.append(node('strong',ui`${profile.name}${selected?' 当前':null}${profile.shared?' 共享工作区':null}`));
       const health=node('div',null,'account-health');
       health.setAttribute('role','status');
       healthCards.set(profile.id,health);
@@ -457,7 +516,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         if(result.unavailable)notices.append(node('small','工作站公告暂时不可用'));
         for(const entry of result.items||[]){
           if(entry.expiresAt<=Date.now())continue;
-          const line=node('p','工作站公告 · '+entry.text);
+          const line=node('p',ui`工作站公告 ${entry.text}`);
           notices.append(line);
           const expire=()=>{
             if(!line.isConnected)return;
@@ -471,8 +530,16 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       body.append(card);
       displayHealth(profile.id,healthCache.get(profile.id));
       void activity(profile).catch(()=>{});
-      void populate(profile,card);
+      const entry={card,available:false};
+      cards.push(entry);
+      void populate(profile,card).then(available=>{
+        if(available){
+          entry.available=true;
+          if(sort.value==='available')reorder();
+        }
+      });
     }
+    reorder();
     const add=button('添加账号',enroll);
     add.insertAdjacentHTML('afterbegin',codexIcon('plus','inline-mark'));
     add.classList.add('enroll-add');
@@ -483,7 +550,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       if(job.phase==='done'&&!profiles.some(p=>p.id===job.id)){
         await updateProfiles();
         if(version===generation&&profiles.some(p=>p.id===job.id))show();
-      }else if(!['done','cancelled'].includes(job.phase))add.textContent='继续添加 · '+job.name;
+      }else if(!['done','cancelled'].includes(job.phase))add.replaceChildren(ui`继续添加 ${job.name}`);
     }).catch(()=>{});
     const security=node('details'),securityText=node('small','展开查看本地状态');
     security.append(node('summary','WebUI 访问状态'),securityText);
@@ -495,7 +562,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         const data=await response.json();
         if(typeof data.passwordRequired!=='boolean'||typeof data.authenticated!=='boolean')throw Error();
         securityText.textContent=[data.authenticated?'当前浏览器已通过验证':'当前浏览器未验证',
-          data.passwordRequired?'已配置 WebUI 密码或访问令牌':'未配置 WebUI 密码或访问令牌','云端账号安全设置未知'].join(' · ');
+          data.passwordRequired?'已配置 WebUI 密码或访问令牌':'未配置 WebUI 密码或访问令牌','云端账号安全设置未知'].join(' ');
       }catch{securityText.textContent='暂时无法读取本地访问状态'}
     };
     body.append(security);
@@ -508,7 +575,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       if(!checkbox.checked)return;
       if(!dates.length)results.textContent='暂未获取日期';
       for(const page of dates){
-        const link=node('a',page.name+' · '+(page.date||'无法确认日期'));
+        const link=node('a',ui`${page.name} ${page.date||'无法确认日期'}`);
         link.href=page.url;link.rel='noopener noreferrer';link.target='_blank';
         results.append(link,node('br'));
       }
@@ -547,25 +614,22 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         if(data.id===id && data.expires>Date.now())return data;
       }catch{}
     },
-    takeThread(){
-      const thread=requested;requested=null;return thread;
-    },
     loginResult(success){
       if(canceling&&!success)return;
       if(dialog.querySelector('input[aria-label="授权链接"]')&&!dialog.querySelector('.enroll-form'))dialog.close();
-      if(success){toast('已登录 '+current.name);void loadInitial(true);}
+      if(success){toast(ui`已登录 ${current.name}`);void loadInitial(true);}
       else toast('账号授权未完成，请重新登录。',5000);
     },
     identity(account){
-      if(wasSignedIn && account?.type==='unknown')toast(current.name+' 登录已失效，请在该账号中重新授权。',6500);
+      if(wasSignedIn && account?.type==='unknown')toast(ui`${current.name} 登录已失效，请在该账号中重新授权。`,6500);
       if(account?.type) wasSignedIn=account.type!=='unknown';
-      label.textContent=current.name+(account?.type==='unknown'?' · 待登录':'');
+      label.replaceChildren(uiValue(current.name),account?.type==='unknown'?' 待登录':'');
     },
     checkModel(selected){
       if(checked)return;
       checked=true;
       const wanted=localStorage.getItem('codex-webui-model');
-      if(wanted && wanted!==selected) toast('当前账号不支持 '+wanted+'，请在发送前确认模型。',6500);
+      if(wanted && wanted!==selected) toast(ui`当前账号不支持 ${wanted}，请在发送前确认模型。`,6500);
     },
   };
 }

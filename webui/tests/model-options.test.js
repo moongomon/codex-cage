@@ -78,7 +78,7 @@ test('queue and edit keep model fields, not arbitrary additional context',async(
   q.change({action:'add',threadId:'t',turnId:'a',input:[{type:'text',text:'queued'}],settings});
   await q.completed({threadId:'t',turn:{id:'a',status:'completed'}});
   const edit=createMessageEditor(async(method,p)=>{
-    if(method==='thread/read')return {thread:{cwd:'/tmp',status:{type:'idle'},turns:[{id:'u',items:[{id:'i',type:'userMessage',content:[]}]}]}};
+    if(method==='thread/read')return {thread:{id:'t',cwd:'/tmp',status:{type:'idle'},turns:[{id:'u',items:[{id:'i',type:'userMessage',content:[]}]}]}};
     if(method==='turn/start'){captured.push(p);return {turn:{id:'next'}}}
   },{list:()=>({items:[]})});
   await edit({threadId:'t',beforeTurnId:'u',messageId:'i',text:'changed',settings});

@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {node,row,button,skeleton} from './panel-kit.js';
 import {livePanel} from './live-panel.js';
 
@@ -15,7 +16,7 @@ export function nativeRemote(rpc,active){
     current=data;
     const {environmentId,status:state}=data;
     const label={disabled:'未开启',connecting:'连接中',connected:'已连接',errored:'连接失败'};
-    status.textContent='远程控制 · '+(label[state]||'未知');
+    status.replaceChildren(ui`远程控制 ${label[state]||'未知'}`);
     const enable=state==='disabled'||state==='errored';
     panel.append(action(enable?'临时开启':'关闭远程控制',async()=>{
       if(!confirm(enable?'允许通过官方服务远程控制当前工作站？可能向该服务注册此设备。':'关闭当前工作站的远程控制？'))return;
@@ -33,7 +34,7 @@ export function nativeRemote(rpc,active){
       const {code,key,expiresAt}=result;
       const expire=()=>{clearPair();pair.textContent='配对码已过期'};
       timer=setTimeout(expire,Math.max(0,expiresAt-Date.now()));
-      pair.append(node('pre',code),node('small','失效时间 · '+new Date(expiresAt).toLocaleString()),
+      pair.append(node('pre',code),node('small',ui`失效时间 ${new Date(expiresAt)}`),
         row(action('检查配对状态',async()=>{
           if(Date.now()>=expiresAt)return expire();
           const r=await call('check',{environmentId,key});
@@ -54,8 +55,8 @@ export function nativeRemote(rpc,active){
       if(!more)clients.replaceChildren();
       next.remove();
       for(const c of data.rows){
-        const last=c.lastSeenAt?new Date(Number(c.lastSeenAt)*(c.lastSeenAt<1e12?1000:1)).toLocaleString():'';
-        clients.append(row(node('span',[c.name,c.platform,last].filter(Boolean).join(' · ')),action('撤销',async()=>{
+        const last=c.lastSeenAt?new Date(Number(c.lastSeenAt)*(c.lastSeenAt<1e12?1000:1)):null;
+        clients.append(row(node('span',uiList([c.name,c.platform,last])),action('撤销',async()=>{
           if(!confirm('撤销设备「'+c.name+'」的远程访问权限？'))return;
           await call('revoke',{environmentId,key:c.key,confirmed:true});
           if(ticket===generation){feedback.textContent='已撤销访问';await list(false)}
@@ -76,7 +77,7 @@ export function nativeRemote(rpc,active){
     const environmentId=target.id;
     const {status:state,shell}=await call('inspect',{environmentId});
     const labels={pending:'连接中',ready:'就绪',disconnected:'已断开',unknown:'未连接'};
-    box.replaceChildren(node('span',[labels[state],shell].filter(Boolean).join(' · ')),action('检查状态',()=>inspect(target,box)));
+    box.replaceChildren(node('span',uiList([labels[state],shell])),action('检查状态',()=>inspect(target,box)));
     if(['unknown','disconnected'].includes(state))box.append(action('连接环境',async()=>{
       if(!confirm('连接执行环境 '+environmentId+'？'))return;
       await call('connect',{environmentId,confirmed:true});await inspect(target,box);
@@ -96,7 +97,7 @@ export function nativeRemote(rpc,active){
     if(!rows.length)targets.append(node('p',invalid?'执行环境配置或权限无效':'未配置执行环境。可在工作站配置 CAGE_EXEC_ENVIRONMENTS_FILE。'));
     for(const target of rows){
       const box=row(action('检查状态',()=>inspect(target,box)));
-      targets.append(node('strong',target.id+' · '+target.cwd),box);
+      targets.append(node('strong',ui`${target.id} ${target.cwd}`),box);
     }
   }).catch(e=>{targets.textContent=e.message});
   refresh().catch(error);

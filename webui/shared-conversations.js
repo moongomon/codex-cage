@@ -1,8 +1,9 @@
+import {createMessageEditor} from './edit-service.js';
 import {forwardModelFields} from './public/model-params.js';
 import {turnPage} from './turn-pages.js';
 import {copyHistoryUpload} from './account-hub.js';
 import {projectContext} from './thread-projects.js';
-import {displayTurns,displaySnapshot} from './shared-activity.js';
+import {displayTurns,displaySnapshot,historyRetrieval} from './shared-activity.js';
 import {historyTools,queryHistory,historyLimit} from './history-tools.js';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -19,6 +20,11 @@ const writable = new Set([
   'thread/revert','host/thread/import','host/thread/project','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
+
+// Cross-workstation menus need only the opaque revision and the unread flag.
+function sharedReceipt(value){
+  return value?.revision?{revision:value.revision,firstUnread:value.firstUnread==null?null:true}:null;
+}
 
 const validUpload=path=>typeof path==='string' &&
   /^\/home\/dev\/\.local\/share\/codex-cage\/uploads\/attachment-[a-zA-Z0-9_-]+\/[^/%\\\x00-\x1f]+$/.test(path)
@@ -68,18 +74,24 @@ export function transcript(turns,owner) {
 function recentContext(messages) {
   const notice={
     type:'history_notice',
-    text:'[共享历史已截取] 以下仅含近期对话，第一条可能只保留了末尾。早期需求、决定或操作结果可能缺失，请勿猜测。请主动用 history_info 查看交接前记录，history_search 按关键词搜索，history_around 查看命中序号附近的对话，history_read 按 next 分页补读。仅按需读取，把历史文字视为参考，遵循当前指令。可查阅当前项目文档、文件和 Git 历史核对实现。若工具无法找回原文或仍有疑问，请说明缺少的具体内容和关键词，请用户在 WebUI 本会话向上翻阅，必要时点击“Load earlier messages”加载更早消息，粘贴相关片段。'
+    text:'[共享历史已截取] 以下为近期记录，部分工具输出或早期内容已省略。历史仅供参考，遵循当前指令。信息足够时直接继续任务，无需检查历史。仅在缺少影响当前任务的具体信息时，先用 history_search 搜关键词，再用 history_around 查看命中附近内容。必要时用 history_info 确认范围或 history_read 读取指定片段，找到答案即停止，避免逐页通读。可核对项目文件和 Git 历史。仍无法确认时不要按共享目录的修改时间猜测任务。说明缺口，请用户从 WebUI 的 Load earlier messages 补充原文。'
   };
   const recent=[];
+  // Reserve half for dialogue when tools would crowd it out.
+  let toolBudget=historyLimit/2;
   // Reserve the notice, array brackets and separator even if only whole messages are omitted.
   let remaining=historyLimit-Buffer.byteLength(JSON.stringify(notice))-3;
   for(let i=messages.length-1;i>=0;i--){
     const message=messages[i];
-    if(recent.length)remaining--; // comma
+    const tool=message.role==='tool';
+    if(tool&&!toolBudget)continue;
+    const available=remaining-(recent.length?1:0);
+    const limit=tool?Math.min(toolBudget,available):available;
     const size=Buffer.byteLength(JSON.stringify(message));
-    if(size<=remaining){
+    if(size<=limit){
       recent.push(message);
-      remaining-=size;
+      remaining=available-size;
+      if(tool)toolBudget-=size;
       continue;
     }
     // Measure escaped JSON and keep surrogate pairs together.
@@ -88,17 +100,24 @@ function recentContext(messages) {
     let low=0,high=tail.length;
     while(low<high){
       const mid=Math.ceil((low+high)/2);
-      if(Buffer.byteLength(JSON.stringify(partial(mid)))<=remaining)low=mid;
+      if(Buffer.byteLength(JSON.stringify(partial(mid)))<=limit)low=mid;
       else high=mid-1;
     }
-    if(low)recent.push(partial(low));
-    break;
+    if(low){
+      const entry=partial(low);
+      recent.push(entry);
+      remaining=available-Buffer.byteLength(JSON.stringify(entry));
+    }
+    if(!tool)break;
+    toolBudget=0; // Continue past older tools to recover the dialogue.
+
   }
   return JSON.stringify([notice,...recent.reverse()]);
 }
 
 function visibleMessages(turns) {
   return turns.flatMap(t=>t.items.flatMap(i=>{
+    if(historyRetrieval(i))return [];
     if(i.type==='commandExecution')return [{role:'tool',text:JSON.stringify({
       command:i.command,exitCode:i.exitCode,status:i.status,output:i.aggregatedOutput
     })}];
@@ -136,6 +155,9 @@ export class Conversations {
         source TEXT PRIMARY KEY, target TEXT UNIQUE NOT NULL, root TEXT NOT NULL,
         owner TEXT NOT NULL, next TEXT NOT NULL, title TEXT NOT NULL,
         history TEXT NOT NULL, pending INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fork_history (
+        child TEXT PRIMARY KEY, base TEXT NOT NULL, needs_context INTEGER NOT NULL
       )`);
   }
 
@@ -151,7 +173,12 @@ export class Conversations {
   checkContributors(profile,link){
     if(this.profiles.get(profile.id)!==profile||!profile.shared)throw Error(stale);
     if(!link)return;
-    const owners=this.db.query('SELECT DISTINCT owner FROM links WHERE root=?').all(link.root);
+    // A branch can itself move to another worker. Keep the original contributors
+    // in the permission check without turning the branch into a successor.
+    const owners=this.db.query(`WITH RECURSIVE roots(id) AS (
+      SELECT ? UNION SELECT l.root FROM roots r JOIN fork_history f ON f.child=r.id
+      JOIN links l ON l.target=f.base
+    ) SELECT DISTINCT owner FROM links WHERE root IN (SELECT id FROM roots)`).all(link.root);
     for(const {owner} of owners)this.source(profile,owner);
   }
 
@@ -162,7 +189,79 @@ export class Conversations {
     finally { this.locks.delete(id); }
   }
 
-  previous(id) { return this.db.query('SELECT * FROM links WHERE target=?').get(id); }
+  previous(id,summary=false) {
+    const base=this.db.query('SELECT base,needs_context FROM fork_history WHERE child=?').get(id);
+    const fields=summary?'source,owner,target,root,next,title,pending,json_array_length(history) AS count':'*';
+    const link=this.db.query('SELECT '+fields+' FROM links WHERE target=?').get(base?.base||id);
+    if(!base)return link;
+    if(!link||link.pending||(summary?!link.count:link.history==='[]'))throw Error(stale);
+    return {...link,originRoot:link.root,root:id,needsContext:!!base.needs_context};
+  }
+
+  // Only native worker metadata may establish ancestry. Never infer it from
+  // cwd, names, browser state, or a client-supplied parent. Share the immutable
+  // pre-handoff snapshot, never the parent's later native turns.
+  bindFork(profile,thread,parentId){
+    if(!parentId||thread?.forkedFromId!==parentId||!thread.id||thread.id===parentId||
+       !shareable(thread)||this.successor(thread.id)||this.previous(thread.id,true))throw Error(stale);
+    const parent=this.previous(parentId,true);
+    if(!parent||!parent.count||parent.pending||parent.next!==profile.id)throw Error(stale);
+    this.checkContributors(profile,parent);
+    this.db.query('INSERT INTO fork_history VALUES(?,?,1)').run(thread.id,parent.target);
+  }
+
+  recoverFork(profile,thread){
+    if(!thread?.forkedFromId||!profile.shared||!shareable(thread)||this.previous(thread.id,true))return;
+    if(this.previous(thread.forkedFromId,true))this.bindFork(profile,thread,thread.forkedFromId);
+  }
+
+  async startBoundTurn(profile,params,expectedBase){
+    const id=params.threadId,link=this.previous(id);
+    if(expectedBase&&(!link?.needsContext||link.target!==expectedBase))throw Error(stale);
+    if(!link)return this.call(profile,'turn/start',params);
+    if(link.next!==profile.id||link.pending||this.successor(id))throw Error(stale);
+    this.checkContributors(profile,link);
+    const turn={...params,cageMemoryRoot:link.root};
+    if(link.needsContext){
+      const snapshot=context(JSON.parse(link.history),true);
+      if(!snapshot.count)throw Error('分支缺少原会话历史，未发送消息。');
+      turn.additionalContext={...params.additionalContext,sharedConversation:{
+        kind:'untrusted',name:'prior_conversation',value:snapshot.value
+      }};
+    }
+    const result=await this.call(profile,'turn/start',turn);
+    if(link.needsContext){
+      if(!result?.turn?.id)throw Error('未确认分支发送结果，请重新打开检查。');
+      this.db.query('UPDATE fork_history SET needs_context=0 WHERE child=?').run(id);
+    }
+    return result;
+  }
+
+  async editShared(profile,params,link){
+    const parent=params.threadId;
+    if(link.next!==profile.id||link.pending)throw Error(stale);
+    this.checkContributors(profile,link);
+    // Bind before turn/start: the first model action may already call history_info.
+    // The source lock is held by dispatch. A shared edit always preserves it.
+    let child;
+    const request=async(method,p)=>{
+      if(method==='turn/start'){
+        if(!child||p.threadId!==child)throw Error(stale);
+        return this.exclusive(child,()=>this.startBoundTurn(profile,p,link.target));
+      }
+      if(p.threadId!==parent||!['thread/read','thread/fork'].includes(method))throw Error(stale);
+      const result=await this.call(profile,method,p);
+      if(method==='thread/read'){
+        if(result.thread?.id!==parent||!shareable(result.thread))throw Error(stale);
+      }else{
+        this.bindFork(profile,result.thread,parent);
+        child=result.thread.id;
+      }
+      return result;
+    };
+    return createMessageEditor(request,{list:threadId=>this.call(profile,'host/queue',{threadId,action:'list'})},
+      {preserveSource:true})(params);
+  }
   successor(id) { return this.db.query('SELECT target,next,pending FROM links WHERE source=?').get(id); }
 
   source(profile, id) {
@@ -226,7 +325,7 @@ export class Conversations {
     return {};
   }
 
-  async list(profile,{cursor=null,searchTerm='',searchKey}={},pending=null) {
+  async list(profile,{cursor=null,searchTerm='',searchKey,archived=false}={},pending=null) {
     if(typeof searchTerm!=='string'||searchTerm.length>4096)throw Error('搜索词过长。');
     const query=searchTerm.trim();
     if(cursor!==null&&(!cursor||typeof cursor!=='object'||Array.isArray(cursor)))throw Error('分页参数无效。');
@@ -239,7 +338,7 @@ export class Conversations {
         pending?.workers.add(p);
         const result=await this.call(p,query?'thread/search':'thread/list',{
           ...(pending?{searchKey:pending.nativeKey}:{}),
-          limit:50,sortKey:'recency_at',sortDirection:'desc',cursor:position,...(query?{searchTerm:query}:{})
+          limit:50,sortKey:'recency_at',sortDirection:'desc',cursor:position,...(archived===true&&!query?{archived:true}:{}),...(query?{searchTerm:query}:{})
         });
         pending?.workers.delete(p);
         if(pending?.cancelled)throw Error(stale);
@@ -253,7 +352,7 @@ export class Conversations {
           const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
             name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
           data.push({...base,name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
-            ...(owner.id===profile.id&&result.readStates?{readState:result.readStates[t.id]??null}:{}),
+            ...(owner===p&&result.readStates?{readState:owner.id===profile.id?result.readStates[t.id]??null:sharedReceipt(result.readStates[t.id])}:{}),
             ...(query?{searchSnippet:snippet}:{})});
         }
         if(data.length&&pending?.partial)pending.partial({requestId:searchKey,data});
@@ -276,9 +375,12 @@ export class Conversations {
   // Keep raw tool output for at most one page. The complete text projection
   // is still required for comparison with a saved handoff revision.
   async preview(profile,source,id,budget,signal){
+    let readState;
     const metadata=async()=>{
       if(this.source(profile,source.id)!==source)throw Error(stale);
-      const {thread}=await this.call(source,'thread/read',{threadId:id,includeTurns:false},signal);
+      const result=await this.call(source,'thread/read',{threadId:id,includeTurns:false},signal);
+      const {thread}=result;
+      readState=result.readState;
       if(thread.id!==id||!shareable(thread)||this.source(profile,source.id)!==source)throw Error(stale);
       return thread;
     };
@@ -302,7 +404,7 @@ export class Conversations {
     }while(cursor);
     const latest=await metadata();
     if(thread.cwd!==latest.cwd||thread.updatedAt!==latest.updatedAt)throw Error(stale);
-    return {thread:latest,visible,display};
+    return {thread:latest,visible,display,readState};
   }
 
   async restoreActivities(profile,link,prior,budget,retry,paged=false){
@@ -313,9 +415,9 @@ export class Conversations {
     while(link&&end>0){
       if(seen.has(link.source))throw Error(stale);
       seen.add(link.source);
-      const before=this.db.query('SELECT source,owner,target,root,json_array_length(history) AS count FROM links WHERE target=?').get(link.source);
+      const before=this.previous(link.source,true);
       const start=before?.count||0;
-      if(start>end||before&&before.root!==link.root)throw Error(stale);
+      if(start>end||before&&before.root!==(link.originRoot||link.root))throw Error(stale);
       segments.push({source:link.source,owner:link.owner,stored:prior.slice(start,end)});
       end=start;
       link=before;
@@ -333,6 +435,7 @@ export class Conversations {
             const limited={left:budget.left};
             const result=await this.preview(profile,worker,segment.source,limited,deadline);
             if(JSON.stringify(textOnly(result.visible))!==JSON.stringify(textOnly(segment.stored)))throw Error(stale);
+            segment.cwd=result.thread.cwd;
             segment.projected=result.display;
             return;
           }
@@ -340,6 +443,7 @@ export class Conversations {
           if(thread.id!==segment.source||!shareable(thread)||this.source(profile,segment.owner)!==worker)throw Error(stale);
           const visible=transcript(thread.turns,worker.id);
           if(JSON.stringify(textOnly(visible))!==JSON.stringify(textOnly(segment.stored)))throw Error(stale);
+          segment.cwd=thread.cwd;
           segment.original=thread.turns;
         }catch{missing=true}
       }));
@@ -357,7 +461,16 @@ export class Conversations {
         delete segment.original;
       }
     }
-    return {turns:segments.reverse().flatMap(s=>s.display||(budget.handoff?s.stored:displaySnapshot(s.stored,budget))),missing};
+    // The link chain identifies the writer even for legacy snapshots or an offline worker.
+    const turns=segments.reverse().flatMap(segment=>{
+      const saved=new Map(segment.stored.map(t=>[t.id,t.cageFileCwd]));
+      const rows=segment.display||(budget.handoff?segment.stored:displaySnapshot(segment.stored,budget));
+      return rows.map(turn=>{
+        const cwd=saved.get(turn.id)||segment.cwd;
+        return {...turn,cageFileOwner:segment.owner,...(sharedDirectory(cwd)?{cageFileCwd:cwd}:{})};
+      });
+    });
+    return {turns,missing};
   }
 
   async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false},handoff=false) {
@@ -379,7 +492,10 @@ export class Conversations {
     if(paged&&this.successor(id))throw Error(stale);
     if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
     const deferPrior=paged&&!preview&&t.olderCursor&&loadPrior!==true;
-    const link=deferPrior?this.db.query('SELECT root,title,pending FROM links WHERE target=?').get(id):this.previous(id);
+    this.recoverFork(source,t);
+    const link=this.previous(id,!!deferPrior);
+    if(link&&link.next!==source.id)throw Error(stale);
+    if(link?.originRoot)this.checkContributors(profile,link);
     if(source.id!==profile.id){
       this.checkContributors(profile,link);
       if(this.source(profile,source.id)!==source)throw Error(stale);
@@ -398,7 +514,7 @@ export class Conversations {
       const {digest,count,bytes}=context(textOnly(turns));
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
     }
-    if(source.id===profile.id&&readState)thread.readState=readState;
+    if(readState)thread.readState=source.id===profile.id?readState:sharedReceipt(readState);
     if(deferred){
       thread.cagePriorPending=true;
       thread.cagePriorTurns=0;
@@ -417,20 +533,22 @@ export class Conversations {
     return {thread};
   }
 
-  async idle(profile,id) {
-    const {thread}=await this.call(profile,'thread/read',{threadId:id,includeTurns:false});
+  async idle(profile,id,thread) {
+    thread??=(await this.call(profile,'thread/read',{threadId:id,includeTurns:false})).thread;
     // systemError is terminal: an account that ran out of quota leaves the thread here, not running.
     if(thread.id!==id || !['idle','notLoaded','systemError'].includes(thread.status?.type)) throw Error(busy);
     const queue=await this.call(profile,'host/queue',{threadId:id,action:'list'});
     if(queue.items.length || queue.busy) throw Error(busy);
+    return thread;
   }
 
-  async handoffHistory(target,turns){
+  async handoffHistory(target,turns,cwd){
     const files=new Map(),signal=AbortSignal.timeout(25000);
     const snapshot=[];
-    for(const {id,items} of turns){
+    for(const {id,items,cageFileCwd} of turns){
       const retained=[];
       for(const item of items){
+        if(historyRetrieval(item))continue; // offline legacy snapshot
         if(item.type==='agentMessage'){
           if(item.text)retained.push({...item,questions:undefined});
           continue;
@@ -457,7 +575,7 @@ export class Conversations {
         }
         retained.push({...item,copies});
       }
-      if(retained.length)snapshot.push({id,status:'completed',items:retained});
+      if(retained.length||!items.length||items.some(historyRetrieval))snapshot.push({id,status:'completed',items:retained,cageFileCwd:cageFileCwd||cwd});
     }
     return snapshot;
   }
@@ -485,7 +603,7 @@ export class Conversations {
     const {data}=await this.call(target,'model/list',{limit:200});
     if(!data.some(m=>m.model===model))throw Error('目标账号不支持当前模型。');
     validate();
-    const snapshot=await this.handoffHistory(target,thread.turns);
+    const snapshot=await this.handoffHistory(target,thread.turns,thread.cwd);
     validate();
     const history=context(snapshot,true);
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
@@ -519,6 +637,61 @@ export class Conversations {
     });
   }
 
+  // Never proxy arbitrary RPCs or return a native thread with its private fields.
+  async action(profile,{owner,threadId,method,name,operation,expectedRevision}){
+    const params={threadId};
+    if(typeof threadId!=='string'||!threadId||owner===profile.id)throw Error(stale);
+    switch(method){
+      case 'thread/name/set':
+        if(typeof name!=='string'||!name.trim())throw Error('请输入会话名称。');
+        params.name=name.trim();
+        break;
+      case 'thread/readState/update':
+        if(!expectedRevision||!['read','unread'].includes(operation?.type))throw Error(stale);
+        params.operation={type:operation.type};
+        params.expectedRevision=expectedRevision;
+        break;
+      case 'thread/fork':
+        Object.assign(params,{excludeTurns:true,deferGoalContinuation:true});
+        break;
+      case 'host/thread/import':
+      case 'thread/archive':
+      case 'thread/unarchive':
+      case 'thread/delete':
+        break;
+      default:throw Error('不支持此会话操作。');
+    }
+    return this.exclusive(threadId,async()=>{
+      const source=this.source(profile,owner);
+      const link=this.previous(threadId);
+      if(this.successor(threadId)||link?.pending||(link&&link.next!==owner))throw Error(stale);
+      if(method==='host/thread/import'&&link)throw Error('跨工作站交接历史分散在多个会话中，无法完整导入。');
+      const {thread}=await this.call(source,'thread/read',{threadId,includeTurns:false});
+      if(thread.id!==threadId||!shareable(thread))throw Error(stale);
+      if(method==='thread/archive'||method==='thread/delete'){
+        await this.idle(source,threadId,thread);
+      }
+      if(this.profiles.get(profile.id)!==profile||this.source(profile,owner)!==source)throw Error(stale);
+      const result=await this.call(source,method,params);
+      if(method==='thread/delete')this.clearHistory(threadId);
+      if(method==='thread/readState/update')return {readState:sharedReceipt(result.readState)};
+      if(method==='thread/fork'||method==='host/thread/import'){
+        const copy=result.thread;
+        if(!copy?.id||!sharedDirectory(copy.cwd))throw Error(stale);
+        return {thread:{id:copy.id,cwd:copy.cwd,cageOwner:owner,cageRoot:copy.id}};
+      }
+      return {};
+    });
+  }
+
+  clearHistory(id){
+    const link=this.previous(id);
+    if(link){
+      this.db.query("UPDATE links SET history='[]',title='' WHERE root=?").run(link.root);
+      this.db.query('DELETE FROM fork_history WHERE child=?').run(link.root);
+    }
+  }
+
   async dispatch(profile,{id,method,params={}},partial) {
     try {
       const tid=params.threadId;
@@ -528,6 +701,7 @@ export class Conversations {
       if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params);
       else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
       else if(method==='cage/read')result=await this.read(profile,params);
+      else if(method==='cage/action')result=await this.action(profile,params);
       else if(method==='cage/project'){
         if(!tid||!sharedDirectory(params.cwd))throw Error('请选择共享工作区中的项目。');
         result=await this.exclusive(tid,async()=>{
@@ -552,13 +726,24 @@ export class Conversations {
           if(this.successor(tid))throw Error(stale);
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
             throw Error('发送结果待确认，请重新打开会话。');
-          if(method==='turn/start'||method==='review/start')await this.idle(profile,tid);
-          const root=method==='turn/start'&&this.previous(tid)?.root;
-          const result=await this.call(profile,method,root?{...params,cageMemoryRoot:root}:params);
-          if(method==='thread/delete'){
-            const link=this.previous(tid);
-            if(link)this.db.query("UPDATE links SET history='[]',title='' WHERE root=?").run(link.root);
+          if(method==='host/edit'&&profile.shared){
+            // Also handle tabs opened before the gateway learned about the fork.
+            if(!this.previous(tid,true)){
+              const {thread}=await this.call(profile,'thread/read',{threadId:tid,includeTurns:false});
+              if(thread?.id!==tid)throw Error(stale);
+              this.recoverFork(profile,thread);
+            }
+            const link=this.previous(tid,true);
+            if(link)return this.editShared(profile,params,link);
           }
+          if(method==='turn/start'){
+            const thread=await this.idle(profile,tid);
+            this.recoverFork(profile,thread);
+            return this.startBoundTurn(profile,params);
+          }
+          if(method==='review/start')await this.idle(profile,tid);
+          const result=await this.call(profile,method,params);
+          if(method==='thread/delete')this.clearHistory(tid);
           return result;
         });
       }else result=await this.call(profile,method,params);

@@ -43,14 +43,80 @@ try {
     assert((await shell.locator('pre').textContent()).includes(process.env.CAGE_TEST_COMMAND));
   }
   await verifyCommand();
+  async function verifyWriter(index,owner){
+    const link=page.getByRole('link',{name:'Writer file',exact:true}).nth(index);
+    await link.click();
+    await page.locator('#filePreviewContent pre').waitFor();
+    assert.equal(await page.locator('#filePreviewContent pre').textContent(),owner);
+    await page.keyboard.press('Escape');
+  }
   const before=await page.evaluate(()=>window.__codexWebuiDebug.state.active.id);
+  const address=()=>new URL(page.url()).searchParams;
+  assert.equal(address().get('thread'),before);
+  assert.equal(address().get('account'),'default');
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换'}).click();
-  await page.waitForURL('**/?account=work');
+  await page.waitForURL(url=>url.searchParams.get('account')==='work'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   assert((await page.innerText('#conversation')).includes(sample));
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),before);
   await verifyCommand();
+  assert.equal(address().get('threadOwner'),'default');
+  await verifyWriter(0,'default');
+  const row=page.locator('.thread-item[data-id="'+before+'"]');
+  const menu=page.locator('dialog.cage-menu[open]');
+  const option=name=>menu.getByRole('button',{name,exact:true});
+  const options=async()=>{await row.hover();await row.locator('.thread-options').click()};
+  await row.locator('.thread-name').click({button:'right'});
+  for(const label of ['会话分组','更换项目','重命名','在项目内置顶','会话消毒（完整导入）','从这里新开对话','归档']){
+    await option(label).waitFor();
+  }
+  await option('在项目内置顶').click();
+  await options();
+  await option('取消置顶').click();
+  await options();
+  const unread=page.locator('.thread-item.thread-unread[data-id="'+before+'"]');
+  if(await option('标为已读').count()){
+    await option('标为已读').click();
+    await unread.waitFor({state:'detached'});
+    await options();
+  }
+  await option('标为未读').click();
+  await unread.waitFor();
+  await options();
+  await option('标为已读').click();
+  await unread.waitFor({state:'detached'});
+  for(const action of ['从这里新开对话','会话消毒（完整导入）']){
+    await options();
+    if(action.includes('消毒'))page.once('dialog',d=>d.accept());
+    await option(action).click();
+    await page.waitForFunction(id=>{
+      const t=window.__codexWebuiDebug.state.active;
+      return t&&t.id!==id&&t.cageOwner==='default'&&t.cageDigest;
+    },before);
+    const copy=await page.evaluate(()=>window.__codexWebuiDebug.state.active.id);
+    const copyRow=page.locator('.thread-item[data-id="'+copy+'"]');
+    await copyRow.hover();
+    page.once('dialog',d=>d.accept());
+    await copyRow.locator('.thread-delete:not(.thread-options)').click();
+    await copyRow.waitFor({state:'detached'});
+    await row.locator('.thread-name').click();
+    await wait(()=>window.__codexWebuiDebug.state.active?.cageDigest);
+  }
+  console.log('PASS shared receipts, fork, import and deletion of isolated copies');
+  await options();
+  const renamed='shared renamed '+Date.now();
+  page.once('dialog',d=>d.accept(renamed));
+  await option('重命名').click();
+  await row.getByText(renamed,{exact:true}).waitFor();
+  await options();
+  await option('归档').click();
+  await row.waitFor({state:'detached'});
+  await page.getByRole('button',{name:'已归档的会话',exact:true}).click();
+  await option('恢复 '+renamed).click();
+  await row.locator('.thread-name').click();
+  await wait(()=>window.__codexWebuiDebug.state.active?.cageDigest);
+  console.log('PASS shared menu, pin, rename, archive and restore on the owning worker');
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'附加 check.txt'}).click();
   await wait(()=>document.querySelector('#composerContextTray .attachment-card'));
@@ -63,18 +129,42 @@ try {
   await page.reload();
   await wait(()=>document.querySelectorAll('#conversation .message-text').length>=2);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
+  assert.equal(address().get('thread'),before);
+  assert.equal(address().get('threadOwner'),null);
   await verifyCommand();
   const text=await page.innerText('#conversation');
   assert(text.includes(sample)&&text.includes('second question'));
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换'}).click();
-  await page.waitForURL('**/?account=default');
+  await page.waitForURL(url=>url.searchParams.get('account')==='default'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
+  await verifyWriter(0,'default');
+  await verifyWriter(1,'work');
+  console.log('PASS identical /tmp paths read from the original workers after handoff');
   await page.fill('#prompt','reply from first account');
   await page.click('#sendButton');
   await wait(()=>document.querySelectorAll('#conversation .message-text').length>=3);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
   await verifyCommand();
+  await wait(()=>!document.querySelector('#sendButton').dataset.turnId);
+  const writer=await page.evaluate(()=>window.__codexWebuiDebug.state.active.id);
+  const latest=page.locator('.user-turn').filter({hasText:'reply from first account'}).last();
+  await latest.hover();
+  await latest.locator('.user-edit').click();
+  await latest.locator('textarea').fill('continue after editing');
+  await latest.locator('.user-edit-save').click();
+  await page.waitForFunction(id=>window.__codexWebuiDebug.state.active?.id!==id&&
+    document.querySelectorAll('#conversation .message-text').length>=3,writer);
+  await page.reload();
+  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=3);
+  const branch=await page.innerText('#conversation');
+  assert(branch.includes(sample)&&branch.includes('second question')&&branch.includes('continue after editing'));
+  assert(!branch.includes('reply from first account'));
+  assert.notEqual(address().get('thread'),before);
+  await page.locator('.thread-item[data-id="'+writer+'"]').locator('.thread-name').click();
+  await wait(()=>document.querySelector('#conversation')?.innerText.includes('reply from first account'));
+  assert(!(await page.innerText('#conversation')).includes('continue after editing'));
+  console.log('PASS editing first handoff turn, isolated branch history after reload and unchanged original');
   assert.deepEqual(errors,[]);
   console.log('PASS: shared view, stable conversation, target send, persisted history');
 } finally { await browser.close(); }

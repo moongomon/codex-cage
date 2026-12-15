@@ -29,7 +29,7 @@ rules('diagnostics deduplicate across warning classes',()=>{
 });
 fault('malformed warning details do not prevent following notices',()=>{
   check.equal(notice('configWarning',{details:{token:'secret'}}),'配置警告');
-  check.equal(notice('configWarning',{summary:'next'}),'配置警告 · next');
+  check.equal(notice('configWarning',{summary:'next'}),'配置警告 next');
 });
 
 import {temporary} from './support.js';
@@ -37,7 +37,7 @@ import {writeFileSync} from 'node:fs';
 import {Migration} from '../../migration.js';
 import {localSummary,issueText} from '../../public/local-report.js';
 generated('diagnostics never serialize arbitrary warning details or model names',fc.string(),text=>{
-  const summary=localSummary({config:{desktopUrl:text},models:[text],active:text},['配置警告 · '+text]);
+  const summary=localSummary({config:{desktopUrl:text},models:[text],active:text},['配置警告 '+text]);
   delete summary.generatedAt;
   check.deepEqual(summary,{format:1,connected:false,protocol:'unknown',models:1,desktop:!!text,warnings:{config:1,model:0}});
   check.equal(issueText('password='+text.replace(/[\r\n]/g,' ')),'[已隐藏敏感行]');
@@ -274,4 +274,27 @@ fault('late unsubscribe after restart cannot retire a replacement ephemeral thre
   await api.change({action:'open'});
   gate.resolve();await close;
   check.equal(api.has('same'),true);check.equal(api.retired.has('same'),false);
+});
+
+import {diagnosticsOnly} from '../../public/protocol-ui.js';
+const questionFeature='default_mode_request_user_input';
+const featureNotice=names=>'Under-development features enabled: '+names+'. Under-development features are incomplete and may behave unpredictably.';
+rules('only the built-in question experiment alone is silent',()=>{
+  for(const [method,features] of matrix(['warning','configWarning','model/rerouted'],
+    [questionFeature,'other',questionFeature+', other','other, '+questionFeature,''])){
+    check.equal(diagnosticsOnly(method,{message:featureNotice(features)}),method==='warning'&&features===questionFeature);
+  }
+});
+generated('unrelated feature names and extra warnings stay visible',fc.string(),text=>{
+  check.equal(diagnosticsOnly('warning',{message:featureNotice(questionFeature+', '+text)}),false);
+  check.equal(diagnosticsOnly('warning',{message:featureNotice(questionFeature)+' Error: '+text}),false);
+});
+fault('replayed question notices cannot replace or hide a subsequent operational warning',()=>{
+  const rows=[],toasts=[];
+  for(const message of [null,{},featureNotice(questionFeature),featureNotice(questionFeature),'connection lost']){
+    const p={message},line=notice('warning',p);
+    if(line&&rememberWarning(rows,line)&&!diagnosticsOnly('warning',p))toasts.push(line);
+  }
+  check.equal(rows.length,2);
+  check.deepEqual(toasts,['工作站提示 connection lost']);
 });

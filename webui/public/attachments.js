@@ -25,7 +25,7 @@ export function attachedText(text,paths){
 
 export function attachmentSummary(text){
   const parsed=splitAttachments(text);
-  return [parsed.text,...parsed.paths.map(filename)].filter(Boolean).join(' · ');
+  return [parsed.text,...parsed.paths.map(filename)].filter(Boolean).join(' ');
 }
 
 export function attachmentCard(path,{owner,remove}={}){

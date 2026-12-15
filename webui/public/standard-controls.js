@@ -104,7 +104,15 @@ export function showState(el,{phase,error},empty='暂无数据',shape='inline'){
   el.setAttribute('role','status');
   el.setAttribute('aria-busy',String(phase==='loading'||phase==='refreshing'));
   if(phase==='loading'){el.replaceChildren(skeleton(text,shape));return}
-  el.textContent=error?.message?text+' · '+error.message:text;
+  el.replaceChildren(text);
+  // Login loads this module before the authenticated UI bundle.
+  if(error?.message){
+    const detail=el.ownerDocument.createElement('bdi');
+    detail.className='ui-value';
+    detail.dataset.i18nIgnore='';
+    detail.textContent=error.message;
+    el.append(' ',detail);
+  }
 }
 
 // Refresh visible views only. A detached dynamic panel releases its timer and listeners.

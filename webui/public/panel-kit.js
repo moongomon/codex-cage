@@ -3,7 +3,8 @@ import {controlModel,createControl,setIconLabel} from './standard-controls.js';
 export {skeleton,createControl,autoRefresh,bindControl,controlModel,model,resource,showState,valueState} from './standard-controls.js';
 export function node(tag,text,cls){
   const el=['button','input','select','textarea'].includes(tag)?createControl(tag):document.createElement(tag);
-  if(text!=null)el.textContent=text;
+  if(text?.nodeType===11)el.append(text);
+  else if(text!=null)el.textContent=text;
   if(cls)el.className=cls;
   return el;
 }

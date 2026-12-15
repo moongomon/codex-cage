@@ -21,6 +21,8 @@ webui/**/*.log
 
 !scripts/
 !scripts/start.sh
+!scripts/storage_guidance.py
+!scripts/storage-guidance.md
 !scripts/network-retry.sh
 !proxy/
 proxy/**

@@ -1,3 +1,4 @@
+import {uiList} from './ui-values.js';
 import {createControl} from './standard-controls.js';
 import {accounts,accountPath,preferenceKey} from './account-routing.js';
 
@@ -51,7 +52,8 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
       const label=kind==='approval'?'等待审批':kind==='question'?'等待回答':status==='completed'?'已完成':'已停止';
       const button=createControl('button');
       button.type='button';button.className='sidebar-row';
-      button.textContent=button.title=[label,profile.name,thread?.name||thread?.preview?.slice(0,48)||threadId.slice(0,8)].filter(Boolean).join(' · ');
+      button.append(label,' ',uiList([profile.name,thread?.name||thread?.preview?.slice(0,48)||threadId.slice(0,8)]));
+      button.title=button.textContent;
       button.onclick=()=>{
         if(current.id===profile.id)void openThread(threadId);
         else window.open('/?'+new URLSearchParams({account:profile.id,thread:threadId}),'_blank','noopener');

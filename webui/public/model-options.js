@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {button,choice,dialogHeader,field,group,labeled,node,row} from './panel-kit.js';
 import {parseOutputSchema,serviceTiers} from './model-params.js';
 
@@ -54,7 +55,7 @@ export function openModelOptions({state,prefs,rpc,model,effort,currentTurn,forei
   const savedFields=node('div',null,'preference-grid');
   savedFields.append(...[tier,summary,tone,agents].map(labeled));
   const title=model.displayName||model.model;
-  list.append(node('strong',title+' · 此工作站的模型偏好'),savedFields,
+  list.append(node('strong',ui`${title} 此工作站的模型偏好`),savedFields,
     node('small','服务等级可能影响额度。语气与协作偏好通过本轮上下文传达。'+(ultra?'该模型支持在推理菜单选择 Ultra。':'')));
   if(turnId&&source&&!foreign(state.active)){
     list.append(group('更新当前运行中的回合',node('p','仅影响此回合后续步骤。不会重启正在执行的步骤，也不会修改已经启动的子任务。'),

@@ -19,8 +19,8 @@ export function executionEvent(method,p,items){
   }
   if(['hook/started','hook/completed'].includes(method)&&p.run?.id){
     const run=p.run;
-    return notice('hook:'+run.id,'Hook · '+run.eventName,run.status,
-      [run.statusMessage,...(run.entries||[]).slice(0,50).map(e=>e.kind+' · '+e.text)],
+    return notice('hook:'+run.id,'Hook '+run.eventName,run.status,
+      [run.statusMessage,...(run.entries||[]).slice(0,50).map(e=>e.kind+' '+e.text)],
       ['failed','blocked','stopped'].includes(run.status));
   }
   if(['item/autoApprovalReview/started','item/autoApprovalReview/completed'].includes(method)&&p.reviewId){

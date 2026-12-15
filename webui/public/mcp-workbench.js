@@ -1,3 +1,4 @@
+import {ui,uiList} from './ui-values.js';
 import {node,field,labeled,button,row,group,link} from './panel-kit.js';
 import {diagnosticText} from './protocol-ui.js';
 
@@ -121,7 +122,7 @@ export function connectionStatus(context,item,controls,auth){
     if(method==='closed'){closed=true;clearTimeout(timer);auth.replaceChildren();return}
     if(p.name!==name)return;
     if(method==='mcpServer/startupStatus/updated'&&(environmentId??null)===(p.environmentId??null)){
-      line.textContent=[labels[p.status],Number.isFinite(p.durationMs)?p.durationMs+' ms':'',diagnosticText(p.error)].filter(Boolean).join(' · ');
+      line.replaceChildren(uiList([labels[p.status],Number.isFinite(p.durationMs)?ui`${p.durationMs} ms`:null,diagnosticText(p.error)]));
     }
     if(method==='mcpServer/oauthLogin/completed'){
       if(waiting&&early.length<8)early.push(p);
@@ -154,7 +155,7 @@ function output(container,result){
 }
 export function resources(item,scope,rpc){
   const all=[...(item.resources||[]),...(item.resourceTemplates||[])];
-  const body=node('div',null,'tool-stack'),box=group('资源和模板 · '+all.length,body);
+  const body=node('div',null,'tool-stack'),box=group(ui`资源和模板 ${all.length}`,body);
   if(!all.length)return box;
   let start=0;
   const render=()=>{

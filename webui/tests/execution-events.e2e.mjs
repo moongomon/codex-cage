@@ -18,7 +18,7 @@ await workbench({thread,handle(method,p){
   event('item/plan/delta',{itemId:'p',delta:'late'});
   await page.locator('.prepare-plan').waitFor({state:'attached'});
   assert.equal(await out('m').textContent(),'50%');
-  assert.equal(await out('hook:h').textContent(),'feedback · <b>safe</b>');
+  assert.equal(await out('hook:h').textContent(),'feedback <b>safe</b>');
   assert.equal(await out('hook:x').count(),0);
   await page.fill('#prompt','original');
   page.on('dialog',d=>d.accept());

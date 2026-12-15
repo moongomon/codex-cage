@@ -74,7 +74,7 @@ export async function importThread(threadId,root,request,queue){
     if(thread.id!==id||thread.forkedFromId||thread.sessionId!==id||
        restored.id!==id||restored.sessionId!==id||restored.forkedFromId||
        !isDeepStrictEqual(restored.turns,source.turns))throw Error('导入后的历史校验失败。');
-    const name=(source.name||source.preview?.slice(0,60)||'会话')+' · 导入';
+    const name=(source.name||source.preview?.slice(0,60)||'会话')+' 导入';
     await request('thread/name/set',{threadId:id,name});
     return {thread:{...restored,name}};
   }catch(error){

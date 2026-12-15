@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {node,button,row,field,skeleton} from './panel-kit.js';
 import {livePanel} from './live-panel.js';
 
@@ -11,7 +12,7 @@ export function migration(rpc,cwd,refresh){
   include.append(home,'包含用户目录和会话历史');
   const project=field('检测当前项目',!!cwd,'checkbox'),here=node('label');
   project.disabled=!cwd;
-  here.append(project,'当前项目 · '+(cwd||'未选择'));
+  here.append(project,ui`当前项目 ${cwd||'未选择'}`);
   const call=(action,params={})=>rpc('host/migration',{action,...params});
   const error=e=>{status.textContent=e.message};
   function lock(value){
@@ -28,7 +29,7 @@ export function migration(rpc,cwd,refresh){
       if(!Object.hasOwn(labels,r.type))continue;
       let line=result.querySelector('[data-result="'+r.type+'"]');
       if(!line){line=node('p');line.dataset.result=r.type;result.append(line)}
-      line.textContent=labels[r.type]+' · 成功 '+r.ok+' · 失败 '+r.failed;
+      line.replaceChildren(ui`${labels[r.type]} 成功 ${r.ok} 失败 ${r.failed}`);
     }
     if(p.done){
       clearTimeout(timer);
@@ -43,11 +44,11 @@ export function migration(rpc,cwd,refresh){
       status.replaceChildren(skeleton('正在检测…','compact'));
       const data=await call('preview',{includeHome:home.checked,cwd:project.checked?cwd:null});
       if(!dialog.open)return;
-      status.textContent='可选 '+data.rows.length+' 项，跳过 '+data.skipped+' 项。已有目标、超出工作区或不支持的项目会跳过。';
+      status.replaceChildren(ui`可选 ${data.rows.length} 项，跳过 ${data.skipped} 项。已有目标、超出工作区或不支持的项目会跳过。`);
       for(const r of data.rows){
         const option=node('label'),check=field('选择 '+r.name,false,'checkbox');
         check.value=r.key;
-        option.append(check,labels[r.type]+' · '+r.name,node('small',' · '+(r.project||'用户目录')));
+        option.append(check,ui`${labels[r.type]} ${r.name}`,node('small',ui` ${r.project||'用户目录'}`));
         list.append(row(option));
       }
       apply.hidden=!data.rows.length;

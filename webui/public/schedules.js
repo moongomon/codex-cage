@@ -1,3 +1,4 @@
+import {ui,uiValue,uiList} from './ui-values.js';
 import {accounts,accountPath} from './account-routing.js';
 import {node,row,choice,button,field,group,labeled,autoRefresh,controlModel,resource,showState} from './panel-kit.js';
 
@@ -73,20 +74,20 @@ export async function renderSchedules(rows,rpc,cwd,open,context={}){
   function draw(result,owner){
     const expanded=new Set(Array.from(jobs.querySelectorAll('details[open]'),el=>el.dataset.job));
     const unread=result.jobs.flatMap(j=>j.runs).filter(r=>r.unread).length;
-    zone.textContent='工作站时区 '+result.zone+' · 只读执行 · '+cwd;
-    jobs.replaceChildren(node('strong','任务 · '+result.jobs.length));
-    inbox.replaceChildren(node('strong','收件箱 · '+unread+' 条未读'));
+    zone.replaceChildren(ui`工作站时区 ${result.zone} 只读执行 ${cwd}`);
+    jobs.replaceChildren(node('strong',ui`任务 ${result.jobs.length}`));
+    inbox.replaceChildren(node('strong',ui`收件箱 ${unread} 条未读`));
     const events=[];
     for(const job of result.jobs){
       const mutation=(action,runId)=>refresh({action,id:job.id,runId});
       const header=[job.frequency==='once'?job.date:job.frequency==='weekly'?'每周'+'日一二三四五六'[job.weekday]:'每天',
-        job.time,job.enabled?'已启用':'已暂停',job.model,job.effort].filter(Boolean).join(' · ');
+        job.time,job.enabled?'已启用':'已暂停',job.model,job.effort].filter(Boolean);
       const controls=row(button('立即执行',()=>confirm('使用所选账号执行一次？会消耗额度。')&&mutation('run')),
         button('删除',()=>confirm('删除任务及其执行记录？保留会话和工作目录。')&&mutation('remove')));
       if(job.frequency!=='once'||!job.runs.some(r=>!r.manual))controls.append(button(job.enabled?'暂停':'启用',()=>{
         if(!job.needsOwner||confirm('确认由当前账号执行？'))return mutation('toggle');
       }));
-      jobs.append(group(header+' · '+job.text.slice(0,50),node('p',job.text),node('small',job.target||job.cwd),controls));
+      jobs.append(group(ui`${uiList(header)} ${job.text.slice(0,50)}`,node('p',job.text),node('small',job.target||job.cwd),controls));
       jobs.lastElementChild.dataset.job=job.id;
       jobs.lastElementChild.open=expanded.has(job.id);
       for(const run of job.runs)events.push({job,run,mutation});
@@ -94,7 +95,7 @@ export async function renderSchedules(rows,rpc,cwd,open,context={}){
     for(const {job,run,mutation} of events.sort((a,b)=>(b.run.startedAt||0)-(a.run.startedAt||0))){
       const when=run.startedAt?new Date(run.startedAt).toLocaleString():run.day;
       const status={completed:'已完成',failed:'失败',interrupted:'已中断'}[run.status]||run.status;
-      const bar=row(node('small',when+' · '+status,run.unread?'status-dot':''));
+      const bar=row(node('small',ui`${run.startedAt?uiValue(new Date(run.startedAt),when):when} ${status}`,run.unread?'status-dot':''));
       if(run.threadId)bar.append(button('查看结果',async()=>{
         if(owner!==current.id)window.open('/?'+new URLSearchParams({account:owner,thread:run.threadId}),'_blank','noopener');
         else await open(run.threadId);

@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 // Return an older page without touching the live thread until its owner
 // has checked that the user is still looking at the same conversation.
 export async function olderPage(rpc,thread){
@@ -44,7 +45,7 @@ export function itemReader(threadId,rpc){
 
 function node(parent,tag,text){
   const el=document.createElement(tag);
-  if(text!=null)el.textContent=text;
+  if(text!=null)el.append(text);
   parent.append(el);
   return el;
 }
@@ -55,7 +56,7 @@ export function showItems(thread,rpc){
   dialog.className='item-reader';
   dialog.onclose=()=>dialog.remove();
   node(dialog,'button','关闭').onclick=()=>dialog.close();
-  node(dialog,'h3','会话消息 · 从新到旧');
+  node(dialog,'h3','会话消息 从新到旧');
   const select=node(dialog,'select');
   select.setAttribute('aria-label','选择回合');
   for(const turn of thread.turns.slice().reverse()){
@@ -82,7 +83,7 @@ export function showItems(thread,rpc){
         const row=node(list,'details');
         const item=entry.item;
         const label=item.command||item.text||item.tool||item.content?.[0]?.text||item.id;
-        node(row,'summary',item.type+' · '+String(label).slice(0,90)+(entry.outputDeferred?' · 展开读取输出':''));
+        node(row,'summary',ui`${item.type} ${String(label).slice(0,90)}${entry.outputDeferred?' 展开读取输出':null}`);
         const output=node(row,'pre');
         let busy=false,done=false;
         async function read(){
@@ -96,14 +97,14 @@ export function showItems(thread,rpc){
             done=true;
           }catch(e){
             if(version!==generation||!dialog.open)return;
-            output.textContent=e.message+' ';
+            output.replaceChildren(ui`${e.message} `);
             node(output,'button','重试').onclick=read;
           }finally{busy=false}
         }
         row.ontoggle=read;
       }
       if(stack.length)node(controls,'button','较新消息').onclick=()=>load(stack.slice(0,-1));
-      node(controls,'span','第 '+(stack.length+1)+' 页');
+      node(controls,'span',ui`第 ${stack.length+1} 页`);
       if(page.nextCursor){
         if(stack.includes(page.nextCursor))node(controls,'span','分页游标重复');
         else node(controls,'button','较早消息').onclick=()=>load([...stack,page.nextCursor]);

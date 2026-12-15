@@ -4,6 +4,11 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Worked for": "处理耗时",
+  "changed file": "个文件已更改",
+  "changed files": "个文件已更改",
+  "side task": "个子任务",
+  "side tasks": "个子任务",
   "Ask for follow-up changes": "补充要求或继续提问",
   "Untitled task": "未命名会话",
   "No branch": "尚无分支",
@@ -55,7 +60,8 @@ Object.assign(ZH_CN, {
   "Access denied. This path or link is protected.": "访问被拒绝。该路径或链接受保护，无法通过网页读取。",
   "Permission denied. The workstation cannot read this file.": "权限不足。工作站没有读取此文件的权限。",
   "Please sign in again to open this file.": "请重新登录后再打开文件。",
-  "File not found on this workstation.": "当前工作站找不到该文件，请检查路径或切换回生成文件的账号。",
+  "Temporary file missing. It may have been removed when the workstation was rebuilt.": "找不到临时文件。工作站重建时可能已清除该文件，请检查持久目录中是否有副本。",
+  "File not found on this workstation.": "文件所在的工作站找不到该文件。请检查路径，文件可能已移动或删除。",
   "Image exceeds the 25 MiB preview limit.": "图片超过 25 MiB，无法预览。",
   "File exceeds the 512 MiB download limit.": "文件超过 512 MiB，无法下载。",
   "File preview could not be loaded": "无法加载文件预览",
@@ -467,6 +473,7 @@ function translateTextValue(value, i18n) {
 
 function isExcluded(node) {
   const element = node?.nodeType === 1 ? node : node?.parentElement;
+  if (element?.closest?.(".ui-value[data-i18n-ignore]")) return true;
   if (element?.closest?.("[data-i18n-ui]")) return false;
   return Boolean(element?.closest?.(DOM_I18N_EXCLUDE));
 }

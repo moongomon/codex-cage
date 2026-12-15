@@ -42,7 +42,7 @@ export function validateTool(schema,value){
     check=new Validator({strict:false,ownProperties:true,validateFormats:false,logger:false}).compile(schema);
   }catch{throw Error('无法验证该参数定义，未调用工具')}
   if(check.$async)throw Error('不支持异步参数验证');
-  if(!check(value))throw Error('参数不符合工具定义 · '+check.errors[0].instancePath+' '+check.errors[0].message);
+  if(!check(value))throw Error('参数不符合工具定义 '+check.errors[0].instancePath+' '+check.errors[0].message);
 }
 export function preview(result){
   const lines=[];

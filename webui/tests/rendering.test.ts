@@ -136,3 +136,38 @@ describe("assistant Markdown and LaTeX rendering", () => {
     expect(renderItemImages({ type: "imageGeneration", src: "https://example.com/generated" })).toContain('data-image-src="https://example.com/generated"');
   });
 });
+
+import fc from 'fast-check';
+
+test('workstation routing covers file links, images, citations and external links',()=>{
+  for(const owner of [undefined,'default','second']){
+    const options={owner,cwd:'/workspace/old'};
+    const prefix=owner?'/_profiles/'+owner:'';
+    for(const [source,endpoint] of [
+      ['[Report](sandbox:/mnt/data/report.pdf)','files/download'],
+      ['[Note](./result.md)','files/download'],
+      [':codex-file-citation{path="./report.txt"}','files/download'],
+      ['[Chart](sandbox:/tmp/test.png)','images/local'],
+      ['![Chart](./chart.png)','images/local'],
+    ]){
+      const html=renderAssistantMarkdown(source,options);
+      expect(html).toContain(prefix+'/api/'+endpoint+'?');
+      expect(html).toContain('cwd=%2Fworkspace%2Fold');
+    }
+    const external=renderAssistantMarkdown('[Site](https://example.org/doc.pdf)',options);
+    expect(external).not.toContain('/_profiles/');
+    expect(external).toContain('https://example.org/doc.pdf');
+  }
+});
+
+test('generated paths preserve owner and path even with embedded URL delimiters',()=>{
+  fc.assert(fc.property(fc.string({maxLength:512}),fc.constantFrom('a','work-2'),(suffix,owner)=>{
+    for(const [url,endpoint] of [[localDownloadUrl,'files/download'],[localImageUrl,'images/local']] as const){
+      const path='/tmp/图 %?#&'+suffix;
+      const result=new URL(url(path,'/workspace/a b',owner),'https://fixture.invalid');
+      expect(result.pathname).toBe('/_profiles/'+owner+'/api/'+endpoint);
+      expect(result.searchParams.get('path')).toBe(path);
+      expect(result.searchParams.get('cwd')).toBe('/workspace/a b');
+    }
+  }),{seed:7283,numRuns:120});
+});

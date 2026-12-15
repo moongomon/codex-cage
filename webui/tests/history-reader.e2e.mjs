@@ -1,12 +1,17 @@
 import {chromium} from 'playwright';
 import {launchOptions} from './browser-runtime.mjs';
-import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const browser=await chromium.launch(launchOptions());
 try{
   const page=await browser.newPage();
-  await page.addScriptTag({type:'module',content:readFileSync('public/history-reader.js','utf8')+'\nwindow.showItems=showItems'});
-  await page.waitForFunction(()=>window.showItems);
+  const build=await Bun.build({entrypoints:['public/history-reader.js'],target:'browser',format:'esm'});
+  await page.evaluate(async code=>{
+    const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    try{
+      const mod=await import(url);
+      window.showItems=mod.showItems;
+    }finally{URL.revokeObjectURL(url)}
+  },await build.outputs[0].text());
   await page.evaluate(()=>{
     window.reads=0;
     showItems({id:'local',turns:[{id:'turn1',items:[]}]},async(method,p)=>{

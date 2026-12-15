@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {watchEditor} from './file-streams.js';
 import {skeleton,node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
 import {accounts,preferenceKey} from './account-routing.js';
@@ -82,7 +83,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       if(state.active?.id!==id)return notify('会话已切换，语音未加入草稿。');
       draft(Array.from(e.results).map(r=>r[0].transcript).join(' '));
     };
-    speech.onerror=e=>notify('语音识别失败 · '+e.error);
+    speech.onerror=e=>notify('语音识别失败 '+e.error);
     speech.onend=()=>{if(recording===speech){recording=null;recordingState(false)}};
     recording=speech;recordingState(true);
     try{speech.start()}catch(error){recording=null;recordingState(false);throw error}
@@ -124,7 +125,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
           }),button(enabled?'停用':'启用',()=>update({action:'edit',id,version,text,enabled:!enabled})),
           button('删除',()=>{if(confirm('删除这条共享记忆？'))return update({action:'delete',id,version})}));
           actions.append(button(item.pinned?'改为按需召回':'优先召回',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
-          card.append(node('small',(item.automatic?'自动 · ':'手动 · ')+labels[scope]+' '+target+(enabled?'':' · 已停用')),body,actions);
+          card.append(node('small',ui`${item.automatic?'自动':'手动'} ${labels[scope]} ${target}${enabled?null:' 已停用'}`),body,actions);
           list.append(card);
         }
         if(!list.childElementCount)list.append(node('small','暂无匹配的记忆'));
@@ -157,7 +158,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
           })),content,row(scope,button('添加记忆',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value}))),search,list);
     }
     try{render(await call({action:'list'}))}
-    catch(e){container.append(node('small','无法读取本地记忆 · '+e.message))}
+    catch(e){container.append(node('small',ui`无法读取本地记忆 ${e.message}`))}
   }
   function settingsControls(container,section){
     if(section==='general'){
@@ -181,7 +182,7 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       container.replaceChildren(row('主题',theme,'字号',size));
       return;
     }
-    const shortcuts=group('快捷键 · Ctrl / ⌘ + Shift + 字母');
+    const shortcuts=group('快捷键 Ctrl / ⌘ + Shift + 字母');
     const inputs={};
     for(const [id,label] of Object.entries({find:'对话工具',voice:'语音输入',prefs:'设置',tasks:'任务中心'})){
       const input=field(label,bindings[id]);input.maxLength=1;inputs[id]=input;
@@ -247,7 +248,8 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       const matches=messages(thread).filter(item=>item.text.toLocaleLowerCase().includes(term));
       info.setAttribute('aria-busy',String(syncing));
       info.dataset.state=failed?'stale':syncing?'refreshing':matches.length?'ready':'empty';
-      info.textContent=(failed?'更新失败，显示上次结果 · '+failed+' · ':syncing?'同步中 · ':'')+matches.length+' 条消息 · '+(thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8));
+      info.replaceChildren(failed?ui`更新失败，显示上次结果 ${failed} `:syncing?'同步中 ':'',
+        ui`${matches.length} 条消息 ${thread.name||thread.preview?.slice(0,50)||thread.id.slice(0,8)}`);
       results.replaceChildren();
       if(!matches.length)results.append(node('small',term?'没有找到匹配的消息，请换一个关键词。':'这段会话还没有文字消息。'));
       if(matches.length>limit)results.append(button('显示更早的消息',()=>{limit+=60;display()}));
@@ -337,7 +339,7 @@ export function textEditor(rpc){
   const unsaved=()=>!input.disabled&&original!==input.value;
   const leave=()=>!unsaved()||confirm('放弃尚未保存的修改？');
   input.oninput=()=>{
-    notice.textContent=unsaved()?'尚未保存 · Ctrl / ⌘ + S 保存':'没有未保存的修改';
+    notice.textContent=unsaved()?'尚未保存 Ctrl / ⌘ + S 保存':'没有未保存的修改';
     save.disabled=input.readOnly||!unsaved();
   };
   dialog.addEventListener('close',()=>{release();requestId++;dialog.querySelector('.skeleton')?.remove();input.hidden=false});

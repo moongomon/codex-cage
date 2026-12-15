@@ -15,8 +15,10 @@ await withPanel((method,p)=>{
   await page.click('#accountButton');await page.click('[data-settings-page="schedules"]');
   const root=page.locator('.extension-list');
   await root.getByText('模拟错误').waitFor();
+  const unread=root.locator('small.status-dot');
+  assert.ok(await unread.evaluate(el=>el.clientWidth>50&&el.scrollHeight<=el.clientHeight+1));
   await root.getByText('标记已读').click();
-  await root.getByText(/收件箱 · 0/).waitFor();
+  await root.getByText(/收件箱 0/).waitFor();
   await root.locator('summary').first().click();
   await root.getByText('从当前对话填入').click();
   assert.equal(await root.locator('textarea').inputValue(),'从草稿生成');
@@ -27,7 +29,7 @@ await withPanel((method,p)=>{
   offline=true;
   await root.getByText('刷新',{exact:true}).click();
   await root.locator('[data-state=stale]').waitFor();
-  assert.ok(await root.getByText(/收件箱 · 0/).isVisible());
+  assert.ok(await root.getByText(/收件箱 0/).isVisible());
   offline=false;
   await page.evaluate(()=>window.dispatchEvent(new Event('online')));
   await root.locator('[data-state=ready]').waitFor({state:'attached'});

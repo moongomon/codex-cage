@@ -1,12 +1,17 @@
 import {chromium} from 'playwright';
 import {launchOptions} from './browser-runtime.mjs';
-import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const browser=await chromium.launch(launchOptions());
 try{
   const page=await browser.newPage();
-  await page.addScriptTag({type:'module',content:readFileSync('public/protocol-ui.js','utf8')+'\nwindow.ui={terminals,requestForm}'});
-  await page.waitForFunction(()=>window.ui);
+  const build=await Bun.build({entrypoints:['public/protocol-ui.js'],target:'browser',format:'esm'});
+  await page.evaluate(async code=>{
+    const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    try{
+      const mod=await import(url);
+      window.ui=mod;
+    }finally{URL.revokeObjectURL(url)}
+  },await build.outputs[0].text());
   await page.evaluate(()=>{
     window.calls=[];
     window.confirm=()=>true;

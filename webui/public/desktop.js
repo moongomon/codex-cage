@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {prefixControl,prefixFor} from './git-defaults.js';
 import {button as actionButton,controlModel,dialogHeader} from './panel-kit.js';
 import {skeleton,createControl,model} from './standard-controls.js';
@@ -75,7 +76,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,state,mark,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,threadAction,state,mark,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -104,11 +105,11 @@ export function threadActions({rpc,state,mark,group,changeProject,removeThread,r
     if(cursor)pending.parentElement.scrollTop=scroll;
     const ticket=viewVersion;
     let result;
-    try{result=await rpc('thread/list',{archived:true,limit:50,cursor})}
+    try{result=await rpc(accounts?.current.shared?'cage/list':'thread/list',{archived:true,limit:50,cursor})}
     catch(error){pending.textContent=error.message;pending.className='tool-error';return}
     if(ticket!==viewVersion||!dialog.open)return;
-    const items=[...previous,...result.data.map(thread=>button('恢复 · '+titleOf(thread),async()=>{
-      await rpc('thread/unarchive',{threadId:thread.id});close();await refreshThreadList();
+    const items=[...previous,...result.data.map(thread=>button(ui`恢复 ${titleOf(thread)}`,async()=>{
+      await threadAction(thread,'thread/unarchive');close();await refreshThreadList();
     }))];
     const top=pending.parentElement.scrollTop;
     show(items.length?'已归档':'没有已归档的会话',result.nextCursor?[...items,button('更多',()=>archived(result.nextCursor,items))]:items,true);
@@ -118,29 +119,29 @@ export function threadActions({rpc,state,mark,group,changeProject,removeThread,r
   async function rename(thread){
     const name=prompt('新的会话名称',titleOf(thread))?.trim();
     if(!name)return;
-    await rpc('thread/name/set',{threadId:thread.id,name});
+    await threadAction(thread,'thread/name/set',{name});
     for(const row of [thread,...state.threads])if(row.id===thread.id)row.name=name;
     if(state.active?.id===thread.id){state.active.name=name;renderHeader()}
     renderThreads();close();
   }
   async function fork(thread){
     const before=state.active?.id;
-    const result=await rpc('thread/fork',{threadId:thread.id,excludeTurns:true,deferGoalContinuation:true});
+    const result=await threadAction(thread,'thread/fork',{excludeTurns:true,deferGoalContinuation:true});
     close();
     if(before===state.active?.id)await openThread(result.thread.id,result.thread);
     await refreshThreadList();
   }
   async function archive(thread){
-    await rpc('thread/archive',{threadId:thread.id});
+    await threadAction(thread,'thread/archive');
     close();removeThread(thread);
-    if(state.active?.id===thread.id)startNewTask();
+    if(state.active?.id===thread.id)startNewTask(true);
     await refreshThreadList();
   }
   function menu(thread){
     const threadId=thread.id, pinId=thread.cageRoot||threadId;
     const receipt=thread.readState;
     show(titleOf(thread),[
-      ...(mark&&receipt?.revision&&(!thread.cageOwner||thread.cageOwner===accounts?.current?.id)
+      ...(mark&&receipt?.revision
         ?[button(receipt.firstUnread==null?'标为未读':'标为已读',async()=>{
           close();await mark({...thread,readState:receipt});
         })]:[]),
@@ -152,8 +153,8 @@ export function threadActions({rpc,state,mark,group,changeProject,removeThread,r
         localStorage.setItem(pinKey,JSON.stringify([...pins]));renderThreads();close();
       }),
       button('会话消毒（完整导入）',async()=>{
-        if(!confirm('将本地完整历史（含工具记录）导入新的独立会话？开头将加入恢复说明，提醒模型核对工作区和未完成事项。原会话保留，外部文件不会复制。'))return;
-        const result=await rpc('host/thread/import',{threadId});
+        if(!confirm('将所属工作站的完整历史（含工具记录）导入新的独立会话？开头将加入恢复说明，提醒模型核对工作区和未完成事项。原会话保留，外部文件不会复制。'))return;
+        const result=await threadAction(thread,'host/thread/import');
         close();await refreshThreadList();await openThread(result.thread.id,result.thread);
       }),
       button('从这里新开对话',()=>fork(thread)),
@@ -188,7 +189,7 @@ export async function renderProject(page,rows,rpc,cwd,open){
     if(result.target){open(result.target);return;}
     if(action==='commit')draft='';
     list.replaceChildren();
-    const line=document.createElement('strong');line.textContent=cwd+' · '+(result.branch||'HEAD');list.append(line,button('切换仓库',()=>{
+    const line=document.createElement('strong');line.append(ui`${cwd} ${result.branch||'HEAD'}`);list.append(line,button('切换仓库',()=>{
       if(draft&&!confirm('放弃未提交的说明并切换仓库？'))return;
       list.replaceChildren(repositoryPicker(rpc,choose));
     }));
@@ -203,7 +204,7 @@ export async function renderProject(page,rows,rpc,cwd,open){
     for(const [title,op] of [['切换分支','switch'],['新建分支','branch'],['拉取（仅快进）','pull'],['推送','push']]){
       list.append(button(title,()=>{
         if(['switch','branch'].includes(op)){const branch=prompt('分支名称',op==='branch'?prefixFor(result.root||cwd):'');if(branch)return act(op,{branch});}
-        else if(confirm(title+' · '+cwd+' · '+result.branch+'？'))return act(op);
+        else if(confirm(title+' '+cwd+' '+result.branch+'？'))return act(op);
       }));
     }
     for(const file of result.files){

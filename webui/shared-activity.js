@@ -1,8 +1,18 @@
+import {historyTools} from './history-tools.js';
+
+const retrievalNames=new Set(historyTools.map(t=>t.name));
+export function historyRetrieval(item){
+  if(item.namespace||item.server)return false;
+  if(item.type==='functionCallOutput')return retrievalNames.has(item.name);
+  return item.type==='dynamicToolCall'&&retrievalNames.has(item.tool);
+}
+
 // Shared display and handoff projection. Only retain explicitly selected fields.
 const clip=(value,n=4096)=>typeof value==='string'?
   value.length>n?value.slice(0,n)+'\n…（已截取）':value:'';
 
 function activity(item,id,budget){
+  if(historyRetrieval(item))return null;
   const status=['completed','failed','interrupted','declined','inProgress'].includes(item.status)?item.status:'completed';
   const base={id,type:item.type,status,sharedHistory:true};
   const detail=value=>{
@@ -43,6 +53,7 @@ function activity(item,id,budget){
       const output=Array.isArray(content)?content.filter(c=>c?.type==='text'||c?.type==='inputText')
         .map(c=>c.text).join('\n'):'';
       return {...base,server:clip(item.server),tool:clip(item.tool),
+        ...(item.namespace?{namespace:clip(item.namespace)}:{}),
         arguments:detail(JSON.stringify(item.arguments)),output:detail(output||clip(item.error?.message))};
     }
     case 'webSearch':return {...base,query:clip(item.query)};
@@ -82,7 +93,8 @@ export function displayTurns(original,visible,budget){
         if(projected)items.push(projected);
       }
     }
-    if(!items.length)return [];
+    // Preserve predecessor offsets for legacy turns containing only lookups.
+    if(!items.length&&!(budget.handoff&&turn.items?.some(historyRetrieval)))return [];
     return [{id:'shared-'+turn.id,status:turn.status,items,
       ...(Number.isFinite(turn.durationMs)?{durationMs:turn.durationMs}:{})}];
   });

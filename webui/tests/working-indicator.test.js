@@ -31,6 +31,7 @@ test('working indicator spans turn startup and clears on completion or failure',
     const limits = window.document.querySelector('.catalog-limits').textContent;
     expect(limits).toContain('872,000');
     expect(limits).toContain('828,400');
+    expect([...window.document.querySelectorAll(".catalog-limits data")].map(el=>el.value)).toEqual(["872000","95","828400","272000"]);
     api.notify('thread/tokenUsage/updated',{threadId:'test',tokenUsage:{modelContextWindow:258400,last:{totalTokens:64600}}});
     const tooltip = window.document.querySelector('#contextUsage').dataset.tooltip;
     expect(tooltip).toContain('25%');

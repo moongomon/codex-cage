@@ -1,3 +1,4 @@
+import {ui} from './ui-values.js';
 import {node,field,button,row,labeled,skeleton} from './panel-kit.js';
 import {messages,serialize} from './session-tools.js';
 import {saveLocal} from './local-report.js';
@@ -85,7 +86,7 @@ export function exportConversation(thread,rpc,owner){
       const data=await readConversation(thread,rpc,owner,()=>dialog.open);
       if(!dialog.open)return;
       const total=messages(data).length;
-      box.replaceChildren(node('p',(thread.name||thread.id)+' · '+total+' 条消息'));
+      box.replaceChildren(node('p',ui`${thread.name||thread.id} ${total} 条消息`));
       if(total)box.append(row(...['md','json'].map(format=>button(format==='md'?'下载 Markdown':'下载 JSON',()=>{
         saveLocal('conversation-'+thread.id+'.'+format,serialize(data,format),format==='md'?'text/markdown':'application/json');
       }))));

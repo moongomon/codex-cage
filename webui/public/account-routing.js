@@ -26,3 +26,16 @@ export function sharedDirectory(cwd) {
   return typeof cwd==='string' && !cwd.split('/').some(part=>part==='.' || part==='..') &&
     ['/workspace','/home/dev'].some(root=>cwd===root || cwd.startsWith(root+'/'));
 }
+
+// Keep the viewing account separate from the worker that owns a shared thread.
+// The latter may not appear on the first page of a fresh browser's sidebar.
+export function threadAddress(href,thread,account=accounts?.current){
+  const url=new URL(href);
+  const id=thread?.cageRoot||thread?.id;
+  if(id)url.searchParams.set('thread',id);
+  else url.searchParams.delete('thread');
+  if(id&&account?.shared&&thread.cageOwner&&thread.cageOwner!==account.id)
+    url.searchParams.set('threadOwner',thread.cageOwner);
+  else url.searchParams.delete('threadOwner');
+  return url;
+}

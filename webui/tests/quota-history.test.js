@@ -24,7 +24,7 @@ test('distinct weeks accumulate beyond a month with no calendar reset or 100% ca
   for(let i=0;i<6;i++)observeQuota(h,limits(weekly(100,now+day-i*7*day)),now-i*7*day);
   const e=estimateQuota(h);
   expect(e.percent).toBeCloseTo(138.0,1);
-  expect(cumulativeUsage(e).label).toContain('138.0% · 折合 27.60 美元');
+  expect(cumulativeUsage(e).label).toContain('138.0% 折合 27.60 美元');
 });
 test('five-hour fallback is replaced by weekly coverage without double counting',()=>{
   const h=empty();
@@ -32,24 +32,24 @@ test('five-hour fallback is replaced by weekly coverage without double counting'
   const e=estimateQuota(h);
   expect(e.extra).toBeCloseTo(15.65);
   expect(cumulativeUsage(e).detail).toContain('累计周额度 无记录');
-  expect(cumulativeUsage(e).label).toContain('3.6% · 折合 0.72 美元');
+  expect(cumulativeUsage(e).label).toContain('3.6% 折合 0.72 美元');
   observeQuota(h,limits(short(10),weekly(20)),now-100);
   observeQuota(h,limits(weekly(30),short(60)),now);
   expect(estimateQuota(h).extra).toBeCloseTo(15.65);
   expect(estimateQuota(h).weekly).toBe(30);
   observeQuota(h,limits(weekly(70,now-8*day)),now-9*day);
   expect(estimateQuota(h)).toMatchObject({weekly:100,extra:0});
-  expect(cumulativeUsage(estimateQuota(h)).label).toContain('23.0% · 折合 4.60 美元');
+  expect(cumulativeUsage(estimateQuota(h)).label).toContain('23.0% 折合 4.60 美元');
 });
 test('one Plus equivalent uses the unrounded percentage for dollars',()=>{
   const h=empty();
   for(let i=0;i<5;i++)observeQuota(h,limits(weekly(i===4?34.8:100,now+day-i*7*day)),now-i*7*day);
-  expect(cumulativeUsage(estimateQuota(h)).label).toContain('100.0% · 折合 20.00 美元');
+  expect(cumulativeUsage(estimateQuota(h)).label).toContain('100.0% 折合 20.00 美元');
   const partial=empty();
   observeQuota(partial,limits(weekly(4)),now);
-  expect(cumulativeUsage(estimateQuota(partial)).label).toContain('0.9% · 折合 0.18 美元');
+  expect(cumulativeUsage(estimateQuota(partial)).label).toContain('0.9% 折合 0.18 美元');
   observeQuota(partial,limits(weekly(55)),now);
-  expect(cumulativeUsage(estimateQuota(partial)).label).toContain('12.6% · 折合 2.53 美元');
+  expect(cumulativeUsage(estimateQuota(partial)).label).toContain('12.6% 折合 2.53 美元');
 });
 test('invalid and expired windows cannot create a misleading zero',()=>{
   const h=empty();

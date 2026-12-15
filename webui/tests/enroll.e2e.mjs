@@ -11,6 +11,7 @@ try{
   page.on('pageerror',err=>errors.push(err.message));
   const profiles=[{id:'default',name:'默认账号',shared:true}];
   let job=null,create,signedIn=true,canceled=false;
+  let delayedQuota;
   let health={reason:'backoff',count:3,last:Date.now(),good:0,stale:false};
   const base='http://localhost:8899';
   await page.route('**/*',async route=>{
@@ -30,7 +31,7 @@ try{
       }
       return json({limits:[3002,3020],nextPort:3002,standbyReady:profiles.length>1,job});
     }
-    if(path.endsWith('/api/profile/notices'))return json({items:path.startsWith('/_profiles/default/')?[{text:'<b>维护</b>',expiresAt:Date.now()+60000}]:[]});
+    if(path.endsWith('/api/profile/notices'))return json({items:path.startsWith('/_profiles/default/')?[{text:'<b>维护·公告</b>',expiresAt:Date.now()+60000}]:[]});
     if(path.endsWith('/api/profile/login')){
       if(req.postDataJSON().action==='cancel'){
         assert.deepEqual(req.postDataJSON(),{action:'cancel',token:'local'});
@@ -46,8 +47,15 @@ try{
     if(path.endsWith('/api/rpc')&&req.postDataJSON().method==='account/rateLimits/read'){
       assert.equal(req.postDataJSON().params.includeUsageHistory,true);
       const weekly=path.startsWith('/_profiles/default/')?450:75;
+      if(delayedQuota){
+        if(weekly===450)return route.abort();
+        if(path.startsWith('/_profiles/both/'))return json({type:'rpc/result',result:{rateLimits:{
+          primary:{windowDurationMins:300,usedPercent:12},secondary:{windowDurationMins:10080,usedPercent:25}
+        }}});
+        await delayedQuota.promise;
+      }
       return json({type:'rpc/result',result:{
-        rateLimitResetCredits:{availableCount:0},rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
+        rateLimitResetCredits:{availableCount:weekly===75?1:0},rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
         cageUsageEstimate:{weekly,short:90,since:1797174000,percent:weekly/4.348,usd:weekly/4.348*0.2}
       }});
     }
@@ -102,23 +110,53 @@ try{
   await page.locator('.account-switcher section').nth(1).filter({hasText:'工作'}).waitFor();
   assert.equal(await page.locator('.account-switcher section').count(),2);
   assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
-  const total=modal.locator('.current summary').filter({hasText:'103.5% · 折合 20.70 美元'});
+  const total=modal.locator('.current summary').filter({hasText:'103.5% 折合 20.70 美元'});
   await total.click();
   await modal.locator('.current').getByText(/累计周额度 450.0%/).waitFor();
-  await modal.locator('section:not(.current) summary').filter({hasText:'17.2% · 折合 3.45 美元'}).waitFor();
+  await modal.locator('section:not(.current) summary').filter({hasText:'17.2% 折合 3.45 美元'}).waitFor();
   await total.click();
   await modal.locator('.current').getByText(/可用重置次数 0/).waitFor();
-  await modal.getByText('工作站公告 · <b>维护</b>').waitFor();
+  await modal.getByText('工作站公告 <b>维护·公告</b>').waitFor();
   assert.equal(await modal.locator('.station-notices b,section:not(.current) .station-notices p').count(),0);
+  const sort=modal.getByLabel('账号排序');
+  const first=modal.locator('section').first();
+  const hint=modal.locator('.sort-hint');
+  assert.equal(await sort.inputValue(),'default');
+  assert.equal(await hint.isVisible(),false);
+  await sort.selectOption('available');
+  assert.equal(await hint.isVisible(),true);
+  await first.getByText(/可用重置次数 1/).waitFor();
+  await modal.locator('header button').click();
+  profiles.push({id:'both',name:'双额度',shared:true});
+  delayedQuota=Promise.withResolvers();
+  await page.click('#switchAccount');
+  await modal.locator('.current').getByText('暂无额度数据').waitFor();
+  await first.getByText(/每周剩余 75%/).waitFor();
+  delayedQuota.resolve();
+  await first.getByText(/可用重置次数 1/).waitFor();
+  await modal.locator('section').nth(1).getByText(/双额度 共享工作区/).waitFor();
+  profiles.pop();
+  delayedQuota=null;
+  assert.equal(await sort.inputValue(),'available');
+  await sort.selectOption('default');
+  await first.getByText(/默认账号 当前/).waitFor();
+  await modal.locator('summary').filter({hasText:'17.2%'}).click();
+  await modal.locator('section:not(.current)').getByText(/累计周额度 75.0%/).waitFor();
+  await modal.getByText('政策提醒').click();
+  await modal.getByText(/每天核对官方政策/).waitFor();
   await modal.getByText('WebUI 访问状态').click();
   await modal.getByText(/已配置 WebUI 密码或访问令牌/).waitFor();
   const marker=modal.locator('.current .account-health');
   await marker.getByText('疑似软封禁').waitFor();
+  assert.deepEqual(await marker.locator('data').allTextContents(),['3','0']);
+  assert.equal(await marker.locator('time').getAttribute('datetime'),new Date(health.last).toISOString());
+  assert.equal(await marker.locator('time[data-i18n-ignore]').count(),1);
+  assert.equal((await marker.innerText()).includes('·'),false);
   assert.equal(await modal.locator('section:not(.current) .account-health:visible').count(),0);
   const refresh=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   health={...health,good:1,stale:true};
   await refresh();
-  await marker.getByText('疑似软封禁 · 恢复待确认').waitFor();
+  await marker.getByText('疑似软封禁 恢复待确认').waitFor();
   assert.match(await marker.innerText(),/1\/2/);
   health=null;
   await refresh();

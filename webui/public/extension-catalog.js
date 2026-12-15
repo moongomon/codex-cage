@@ -1,3 +1,4 @@
+import {ui,uiValue,uiList} from './ui-values.js';
 import {node,button,row,field,labeled,group,skeleton} from './panel-kit.js';
 import {diagnosticText} from './protocol-ui.js';
 
@@ -41,9 +42,9 @@ function marketEditor(call,refresh){
     try{
       const result=await call(action,{...params,confirmed:true});
       if(action==='add'){
-        feedback.textContent=(result.alreadyAdded?'已存在 · ':'已添加 · ')+result.name;
+        feedback.replaceChildren(ui`${result.alreadyAdded?'已存在':'已添加'} ${result.name}`);
         if(source.value.trim()===params.source){source.value='';source.dispatchEvent(new Event('input'))}
-      }else feedback.textContent=action==='remove'?'已移除市场':'升级完成 · 更新 '+result.updated+' 个目录 · 失败 '+result.failed+' 项';
+      }else feedback.replaceChildren(action==='remove'?'已移除市场':ui`升级完成 更新 ${result.updated} 个目录 失败 ${result.failed} 项`);
       await load();await refresh();
     }finally{busy=false}
   };
@@ -112,31 +113,31 @@ export function renderCatalog(page,list,rpc,cwd){
       const d=p.installed?null:await preview();
       if(!live()||!detail.isConnected)return;
       const text=[(p.installed?'卸载':'安装')+' '+market+' / '+p.name+'？',p.version,
-        d?'技能 '+(d.skills?.length||0)+' · 应用 '+(d.apps?.length||0)+' · MCP '+(d.mcpServers?.length||0)+' · Hooks '+(d.hooks?.length||0)+' · 定时任务 '+(d.scheduledTasks||0):''].filter(Boolean);
+        d?'技能 '+(d.skills?.length||0)+' 应用 '+(d.apps?.length||0)+' MCP '+(d.mcpServers?.length||0)+' Hooks '+(d.hooks?.length||0)+' 定时任务 '+(d.scheduledTasks||0):''].filter(Boolean);
       if(d){
-        text.push('来源 · '+(p.source||'未知')+' · 授权 · '+(p.authPolicy||'未知'));
+        text.push('来源 '+(p.source||'未知')+' 授权 '+(p.authPolicy||'未知'));
         if(d.description)text.push(diagnosticText(d.description));
-        if(d.apps?.length)text.push('应用 · '+d.apps.map(a=>a.name).join('、'));
-        if(d.mcpServers?.length)text.push('MCP · '+d.mcpServers.join('、'));
-        if(d.hooks?.length)text.push('Hooks · '+d.hooks.join('、'));
+        if(d.apps?.length)text.push('应用 '+d.apps.map(a=>a.name).join('、'));
+        if(d.mcpServers?.length)text.push('MCP '+d.mcpServers.join('、'));
+        if(d.hooks?.length)text.push('Hooks '+d.hooks.join('、'));
       }
       if(!confirm(text.join('\n')))return;
       const result=p.installed?await rpc('plugin/uninstall',{pluginId:p.id,confirmed:true,cwd}):await rpc('plugin/install',{...args,id:p.id,version:p.version,confirmed:true});
-      feedback.textContent=(p.installed?'已卸载 ':'已安装 ')+p.name+(result.appsNeedingAuth?.length?' · 有应用需要授权':'');
+      feedback.replaceChildren(p.installed?'已卸载 ':'已安装 ',uiValue(p.name),result.appsNeedingAuth?.length?' 有应用需要授权':'');
       await load('installed');
     }),report);
     toggle.disabled=pluginBlocked(p);
-    items.append(row(node('strong',p.name),node('small',[market,p.installed?p.enabled?'已启用':'已停用':'',toggle.disabled?'策略限制':''].filter(Boolean).join(' · ')),
+    items.append(row(node('strong',p.name),node('small',uiList([market,p.installed?p.enabled?'已启用':'已停用':'',toggle.disabled?'策略限制':''])),
       button('详情',preview,report),button('导出清单',()=>saveReference(market,p.name),report),toggle),detail);
   }
   function appRow(a){
     const detail=node('div',null,'tool-stack');
     const states=[a.enabled==null?'':a.enabled?'已启用':'已停用',a.callable==null?'':a.callable?'可调用':'不可调用',
       a.accessible==null?'':a.accessible?'可访问':'不可访问',typeof a.override==='boolean'?'用户设置已'+(a.override?'开启':'关闭'):''];
-    const line=row(node('strong',a.name),node('small',states.filter(Boolean).join(' · ')),button('详情',async()=>{
+    const line=row(node('strong',a.name),node('small',uiList(states)),button('详情',async()=>{
       const data=await call('details',{id:a.id});
-      detail.replaceChildren(node('p',data.description||'暂无说明'),node('small','关联插件 · '+(data.plugins.join('、')||'无')));
-      for(const tool of data.tools)detail.append(group(tool.name,node('small',[tool.enabled?'已启用':'已停用',tool.readOnly?'声明只读':'可能修改数据'].join(' · ')),node('p',tool.description)));
+      detail.replaceChildren(node('p',data.description||'暂无说明'),node('small',ui`关联插件 ${data.plugins.length?uiList(data.plugins):'无'}`));
+      for(const tool of data.tools)detail.append(group(tool.name,node('small',uiList([tool.enabled?'已启用':'已停用',tool.readOnly?'声明只读':'可能修改数据'])),node('p',tool.description)));
     },report));
     if(mode==='installed'&&!a.locked&&version){
       const value=!(a.override??a.enabled),receipt=version;
@@ -152,7 +153,7 @@ export function renderCatalog(page,list,rpc,cwd){
   function render(){
     items.replaceChildren();
     const filtered=mode==='search'||mode==='import'?rows:rows.filter(a=>apps?matches(search.value,a.name,a.description,a.id):matches(search.value,a.market,a.plugin.name));
-    status.textContent=filtered.length?'显示 '+filtered.length+' 项'+(cursor?' · 还有更多':''):'暂无匹配项';
+    status.replaceChildren(filtered.length?ui`显示 ${filtered.length} 项${cursor?' 还有更多':null}`:'暂无匹配项');
     filtered.forEach(apps?appRow:pluginRow);
     if(cursor)items.append(button('加载更多',()=>load(mode,true),report));
   }
@@ -220,7 +221,7 @@ export function renderCatalog(page,list,rpc,cwd){
     },report),button('同步状态',()=>mutate(async()=>{
       if(!confirm('同步已安装插件？工作站可能更新插件文件。'))return;
       const data=await call('sync',{confirmed:true});
-      feedback.textContent='变更 '+data.changed+' 个 · 失败 '+data.failed+' 个';
+      feedback.replaceChildren(ui`变更 ${data.changed} 个 失败 ${data.failed} 个`);
       await load('installed');
     }),report),button('导入清单',()=>file.click()),file);
     list.append(marketEditor(call,()=>load('all')));

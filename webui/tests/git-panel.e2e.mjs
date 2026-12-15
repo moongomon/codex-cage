@@ -64,7 +64,7 @@ await withPanel((method,p,thread)=>{
   await page.click('[data-settings-page=git-settings]');
   const settings=page.locator('#settingsPlaceholderRows');
   await settings.getByRole('button',{name:'/workspace/demo'}).click();
-  await settings.getByText('/workspace/demo · main').waitFor();
+  await settings.getByText('/workspace/demo main').waitFor();
   await settings.getByLabel('新分支前缀',{exact:true}).fill('feature/');
   await settings.getByText('保存前缀').click();
   await page.click('[data-settings-page=worktrees]');

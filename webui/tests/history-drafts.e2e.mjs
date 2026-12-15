@@ -15,7 +15,8 @@ try{
     name:'任务 '+id,updatedAt:1700000000,gitInfo:{branch:'feat/'+id},status:{type:'notLoaded'}});
   const first=summary('first'),older=summary('older'),matched=summary('match','two');
   let offline=true,partial=false;
-  const retries=[];
+  const retries=[],fileRequests=[];
+  let delayRead;
   async function startRetry(){
     const ready=Promise.withResolvers();
     retries.push(ready);
@@ -36,6 +37,13 @@ try{
       if(method==='cage/read'){
         const thread=[first,older,matched].find(t=>t.id===params.threadId);
         assert.equal(params.includeActivity,true);
+        if(thread===matched)assert.equal(params.owner,'two');
+        if(thread===older&&delayRead){
+          const gate=delayRead;
+          delayRead=null;
+          gate.started.resolve(id);
+          await gate.release.promise;
+        }
         if(params.retryActivity)await new Promise(resolve=>retries.shift().resolve(async()=>{
           resolve();
           await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),id);
@@ -43,11 +51,12 @@ try{
         result={thread:{...thread,cagePriorTurns:thread===matched?(partial?2:1):0,cageActivityMissing:thread===matched&&offline,cageHistoryLimit:180000,cageHistoryBytes:188876,
           turns:[...(thread===matched&&partial?[{status:'completed',id:'extra',items:[
             {type:'commandExecution',id:'early',command:'pwd',aggregatedOutput:'/workspace',status:'completed',sharedHistory:true}
-          ]}]:[]),{status:'completed',id:'turn1',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]},
+          ]}]:[]),{status:'completed',id:'turn1',cageFileOwner:'default',cageFileCwd:'/workspace/original',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]},
+            ...(thread===matched?[{id:'past-result',type:'agentMessage',sharedHistory:true,text:'[旧报告](./report.txt)'}]:[]),
             ...(thread===matched&&!offline?[{id:'original',type:'commandExecution',command:'cat README.md',aggregatedOutput:'old content',status:'completed',sharedHistory:true}]:[])
           ]},...(thread===matched?[{status:'completed',id:'writer',items:[
             {type:'userMessage',id:'item2',content:[{type:'text',text:'当前问题'}]},
-            {type:'agentMessage',id:'question',text:'选择颜色',questions:[{title:'选择颜色',options:['红色','蓝色']}]}
+            {type:'agentMessage',id:'question',text:'[新报告](./report.txt) [归档](sandbox:/tmp/output.zip) [图表](sandbox:/mnt/data/chart.png) [失效](sandbox:/tmp/old.txt)',questions:[{title:'选择颜色',options:['红色','蓝色']}]}
           ]}]:[])]}};
       }
       if(method==='host/queue')result={items:[]};
@@ -78,6 +87,12 @@ try{
   await page.route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname;
     const json=data=>route.fulfill({json:data});
+    if(path.endsWith('/api/files/download')){
+      const url=new URL(route.request().url());
+      fileRequests.push([route.request().method(),path,url.searchParams.get('path')]);
+      if(url.searchParams.get('path')==='/tmp/old.txt')return route.fulfill({status:404});
+      return route.fulfill({body:path+' '+url.searchParams.get('cwd'),contentType:'text/plain'});
+    }
     if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
     if(path==='/api/profiles')return json(profiles);
     if(path.endsWith('/api/attention')){
@@ -98,19 +113,24 @@ try{
   });
   const row=id=>page.locator('.thread-item[data-id="'+id+'"]');
   const prompt=page.locator('#prompt');
-  await page.goto(base);
+  const address=()=>new URL(page.url()).searchParams;
+  await page.goto(base+'/?keep=1');
   await row('first').waitFor();
   await prompt.fill('项目草稿');
   await page.locator('.history-more').click();
   await row('older').waitFor();
   assert.equal(await row('first').count(),1);
-  await page.locator('.attention-list button').filter({hasText:'等待审批 · 第二账号'}).waitFor();
+  await page.locator('.attention-list button').filter({hasText:'等待审批 第二账号'}).waitFor();
   await page.locator('.attention-list button').filter({hasText:'已完成'}).waitFor();
   await page.locator('.attention-list button').filter({hasText:'等待回答'}).click();
   await page.locator('.cage-questions').waitFor();
   await page.locator('.user-message').waitFor();
   assert.equal(await prompt.inputValue(),'');
+  assert.equal(address().get('thread'),'older');
+  assert.equal(address().get('account'),'default');
+  assert.equal(address().get('keep'),'1');
   await prompt.fill('会话草稿');
+  await page.evaluate(()=>localStorage.setItem('cage:default:codex-webui-active-thread','first'));
   await page.reload();
   await page.locator('.user-message').waitFor();
   assert.equal(await prompt.inputValue(),'会话草稿');
@@ -118,12 +138,49 @@ try{
   assert.equal(await page.locator('.cage-questions').count(),1);
   await page.locator('#newTask').click();
   assert.equal(await prompt.inputValue(),'项目草稿');
+  assert.equal(address().has('thread'),false);
+  await page.goBack();
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='older');
+  assert.equal(await prompt.inputValue(),'会话草稿');
+  await page.goForward();
+  await page.waitForFunction(()=>!window.__codexWebuiDebug.state.active);
+  assert.equal(await prompt.inputValue(),'项目草稿');
+  assert.equal(address().get('account'),'default');
+  const gate=delayRead={started:Promise.withResolvers(),release:Promise.withResolvers()};
+  await page.goBack();
+  const pendingRead=await gate.started.promise;
+  await page.goForward();
+  gate.release.resolve();
+  await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),pendingRead);
+  assert.equal(address().has('thread'),false);
+  assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
+  assert.equal(await prompt.inputValue(),'项目草稿');
+  console.log('PASS stale thread read cannot replace a newer navigation');
+  console.log('PASS direct thread URL overrides last thread, back and forward restore drafts');
   await page.click('#sidebarSearchButton');
   await page.fill('#threadSearch','feat/first');
   await row('first').waitFor();
   await page.fill('#threadSearch','needle');
   await row('match').click();
   await page.locator('.history-match').waitFor();
+  for(const [name,owner,project] of [['旧报告','default','original'],['新报告','two','demo']]){
+    await page.getByRole('link',{name,exact:true}).click();
+    await page.locator('#filePreviewContent pre').waitFor();
+    assert.equal(await page.locator('#filePreviewContent pre').innerText(), '/_profiles/'+owner+'/api/files/download /workspace/'+project);
+    await page.keyboard.press('Escape');
+  }
+  assert.match(await page.getByRole('link',{name:'图表',exact:true}).getAttribute('data-image-src'),/^\/_profiles\/two\/api\/images\/local/);
+  const download=page.waitForEvent('download');
+  await page.getByRole('link',{name:'归档',exact:true}).click();
+  const artifact=await download;
+  assert.equal(artifact.suggestedFilename(),'output.zip');
+  assert.equal(new URL(artifact.url()).pathname,'/_profiles/two/api/files/download');
+  assert.deepEqual(fileRequests.find(r=>r[2]==='/tmp/output.zip'),['HEAD','/_profiles/two/api/files/download','/tmp/output.zip']);
+  await page.getByRole('link',{name:'失效',exact:true}).click();
+  await page.locator('#filePreviewStatus').filter({hasText:/重建|rebuilt/}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(fileRequests.filter(r=>r[2]==='/tmp/old.txt').length,1);
+  console.log('PASS same-name file previews, owner download, image and missing temporary file');
   const retry=page.locator('#sharedHistoryNotice button');
   const chosen=page.getByRole('radio',{name:'蓝色'});
   await chosen.check();
@@ -153,9 +210,13 @@ try{
   assert.equal(await page.locator('.user-message').count(),2);
   assert.equal(await page.locator('.conversation-loading').count(),0);
   offline=true;partial=false;
+  assert.equal(address().get('thread'),'match');
+  assert.equal(address().get('threadOwner'),'two');
+  await page.evaluate(()=>localStorage.removeItem('cage:default:owner:match'));
   await page.reload();
   const releaseRetry=await startRetry();
   await page.click('#newTask');
+  assert(!address().has('thread')&&!address().has('threadOwner'));
   await prompt.fill('新任务草稿');
   offline=false;await releaseRetry();
   assert.equal(await command.count(),0);
@@ -170,15 +231,18 @@ try{
   await page.getByText('新建分组并移入',{exact:true}).click();
   await page.locator('.sidebar-project-row').filter({hasText:'分组测试'}).waitFor();
   await page.keyboard.press('Escape');
-  for(const [id,expected] of [['timeline','3 · 回合开始'],['queue','fixture queue entry'],['metadata','missing-id'],['attachments','note · example']]){
+  for(const [id,expected] of [['timeline','3 回合开始'],['queue','fixture queue entry'],['metadata','missing-id'],['attachments','note example']]){
     await prompt.fill('/'+id);
     await page.locator('[data-autocomplete-id="'+id+'"]').click();
     const panel=page.locator('dialog.item-reader');
     await panel.getByText(expected,{exact:id!=='metadata'}).waitFor();
+    for(const summary of await panel.locator('summary').all()){
+      await summary.click();
+      assert(await summary.evaluate(el=>el.parentElement.open));
+    }
     if(id==='attachments'){
-      await panel.locator('summary').last().click();
       await panel.getByText('查看关联会话').click();
-      await panel.getByText('已归档 · owner-id').waitFor();
+      await panel.getByText('已归档 owner-id').waitFor();
       assert.equal(await panel.locator('img').count(),0);
     }
     await page.keyboard.press('Escape');
