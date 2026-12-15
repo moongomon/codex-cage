@@ -129,6 +129,10 @@ export function installPanelResize() {
       finish(true);
     }
   }, true);
-  new MutationObserver(update).observe(body, {attributes: true, attributeFilter: ['class']});
+  // A media query can toggle mobile-device after the resize event.
+  const observer = new MutationObserver(update);
+  for (const element of [body, document.documentElement]) {
+    observer.observe(element, {attributes: true, attributeFilter: ['class']});
+  }
   update();
 }

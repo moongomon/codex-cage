@@ -20,7 +20,7 @@ UNITS = {
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
-    "accounts": "account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
+    "accounts": "account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
     "history": "thread-import shared-conversations shared-activity history-mcp turn-working",
     "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
@@ -116,6 +116,7 @@ EXTRA = {
     "remote-hosts": "accounts",
     "account-routing": "accounts history tasks",
     "account-switcher": "accounts",
+    "account-enrollment": "accounts",
     "auth-bootstrap": "accounts auth",
     "profile-service": "accounts",
     "provision": "accounts",
@@ -178,7 +179,7 @@ HINTS = {
         "activeturnid",
         "turn-clock",
     ),
-    "accounts": ("nativeremote", "host/remote", "profile", "accountswitcher", "account-hub", "localaccount", "showusage", "station-account"),
+    "accounts": ("nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "showusage", "station-account"),
     "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
     "history": ("historypages", "threadsearch", "cage/", "openthread", "thread/list"),
     "queue": ("queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
@@ -293,7 +294,7 @@ def plan(paths, scopes, level="related"):
             python.add(PYTHON["storage_guidance"])
         if path in ("scripts/accounts.py", "scripts/account_broker.py"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
-        if path in ("scripts/account_broker.py", "webui/public/account-switcher.js"):
+        if path in ("scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):
             python.add(PYTHON["account_broker"])
             scopes.add("accounts")
         if path == "scripts/account_update.py":
