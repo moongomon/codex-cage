@@ -1,3 +1,5 @@
+import {forwardModelFields} from './public/model-params.js';
+import {turnPage} from './turn-pages.js';
 import {copyHistoryUpload} from './account-hub.js';
 import {projectContext} from './thread-projects.js';
 import {displayTurns,displaySnapshot} from './shared-activity.js';
@@ -10,7 +12,10 @@ import { rpcErrorPayload } from './public/bridge-errors.js';
 
 const stale = '此会话已更新，请重新打开后再发送。';
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
-const writable = new Set(['review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
+const writable = new Set([
+  'turn/settings/update','host/nativeQueue','thread/queue/update','thread/queue/delete','thread/queue/reorder',
+  'thread/attachment/add','thread/attachment/remove','thread/metadata/update',
+  'review/start','turn/start','turn/steer','turn/interrupt','thread/compact/start','thread/goal/set','thread/goal/clear',
   'thread/revert','host/thread/import','host/thread/project','host/edit','thread/archive','thread/unarchive','thread/delete','thread/name/set','host/queue']);
 const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.parentThreadId &&
   !t.attachedToThreadId && sharedDirectory(t.cwd) && posix.normalize(t.cwd) === t.cwd;
@@ -124,6 +129,7 @@ export class Conversations {
     this.profiles = profiles;
     this.call = call;
     this.locks = new Set();
+    this.searches = new Map();
     this.db = new Database(filename, {create:true});
     this.db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS links (
@@ -194,7 +200,33 @@ export class Conversations {
     return hits;
   }
 
-  async list(profile,{cursor=null,searchTerm=''}={}) {
+  async sharedSearch(profile,params,partial){
+    const {searchKey}=params;
+    if(typeof searchKey!=='string'||!/^[a-f0-9-]{36}$/.test(searchKey)||!params.searchTerm?.trim())throw Error('无效搜索');
+    const key=JSON.stringify([profile.id,searchKey]);
+    if(this.searches.has(key))throw Error('搜索已启动');
+    const pending={workers:new Set(),nativeKey:crypto.randomUUID(),partial,cancelled:false};
+    this.searches.set(key,pending);
+    try{
+      const result=await this.list(profile,params,pending);
+      if(pending.cancelled||!profile.shared||this.profiles.get(profile.id)!==profile)throw Error(stale);
+      return result;
+    }finally{
+      this.searches.delete(key);
+      if(pending.workers.size)void this.cancelSearch(pending);
+    }
+  }
+
+  async cancelSearch(pending){
+    if(!pending||pending.cancelled)return {};
+    pending.cancelled=true;
+    await Promise.allSettled([...pending.workers].map(async worker=>{
+      await this.call(worker,'thread/search/cancel',{requestId:pending.nativeKey});
+    }));
+    return {};
+  }
+
+  async list(profile,{cursor=null,searchTerm='',searchKey}={},pending=null) {
     if(typeof searchTerm!=='string'||searchTerm.length>4096)throw Error('搜索词过长。');
     const query=searchTerm.trim();
     if(cursor!==null&&(!cursor||typeof cursor!=='object'||Array.isArray(cursor)))throw Error('分页参数无效。');
@@ -204,26 +236,36 @@ export class Conversations {
       const position=cursor?.[p.id]??null;
       if(position!==null&&(typeof position!=='string'||position.length>65536))throw Error('分页参数无效。');
       try {
+        pending?.workers.add(p);
         const result=await this.call(p,query?'thread/search':'thread/list',{
+          ...(pending?{searchKey:pending.nativeKey}:{}),
           limit:50,sortKey:'recency_at',sortDirection:'desc',cursor:position,...(query?{searchTerm:query}:{})
         });
+        pending?.workers.delete(p);
+        if(pending?.cancelled)throw Error(stale);
         const data=[];
         const entries=query?await this.searchHeads(p,result.data):result.data.map(thread=>({thread,owner:p}));
+        if(!profile.shared||this.profiles.get(profile.id)!==profile||this.source(profile,p.id)!==p||pending?.cancelled)throw Error(stale);
         for(const {thread:t,owner,snippet} of entries){
+          if(!owner.shared||this.profiles.get(owner.id)!==owner)continue;
           if((owner.id!==profile.id&&!shareable(t))||this.successor(t.id))continue;
           const link=this.db.query('SELECT title,root FROM links WHERE target=?').get(t.id);
           const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
             name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
           data.push({...base,name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
+            ...(owner.id===profile.id&&result.readStates?{readState:result.readStates[t.id]??null}:{}),
             ...(query?{searchSnippet:snippet}:{})});
         }
+        if(data.length&&pending?.partial)pending.partial({requestId:searchKey,data});
         const next=result.nextCursor;
         return {id:p.id,data,next:next&&next!==position?next:null};
       }catch(error){
+        pending?.workers.delete(p);
         if(p.id===profile.id)throw error;
         return {id:p.id,data:[],failed:true,next:position};
       }
     }));
+    if(pending&&(pending.cancelled||workers.some(w=>!w.shared||this.profiles.get(w.id)!==w)))throw Error(stale);
     const next=pages.filter(page=>page.next||page.failed);
     return {
       data:[...new Map(pages.flatMap(page=>page.data).map(t=>[t.cageRoot,t])).values()].sort((a,b)=>(b.recencyAt||b.updatedAt)-(a.recencyAt||a.updatedAt)),
@@ -231,7 +273,39 @@ export class Conversations {
       unavailable:pages.filter(page=>page.failed).map(page=>page.id)
     };
   }
-  async restoreActivities(profile,link,prior,budget,retry){
+  // Keep raw tool output for at most one page. The complete text projection
+  // is still required for comparison with a saved handoff revision.
+  async preview(profile,source,id,budget,signal){
+    const metadata=async()=>{
+      if(this.source(profile,source.id)!==source)throw Error(stale);
+      const {thread}=await this.call(source,'thread/read',{threadId:id,includeTurns:false},signal);
+      if(thread.id!==id||!shareable(thread)||this.source(profile,source.id)!==source)throw Error(stale);
+      return thread;
+    };
+    const thread=await metadata(),visible=[],display=[],seen=new Set(),ids=new Set();
+    let cursor;
+    do{
+      if(signal?.aborted||this.source(profile,source.id)!==source)throw Error(stale);
+      const page=await turnPage((method,p)=>this.call(source,method,p,signal),{
+        threadId:id,cursor,limit:20,sortDirection:'asc',itemsView:'full'
+      });
+      for(const turn of page.data){
+        if(ids.has(turn.id))throw Error(stale);
+        ids.add(turn.id);
+      }
+      const text=transcript(page.data,source.id);
+      visible.push(...text);
+      if(budget)display.push(...displayTurns(page.data,text,budget));
+      cursor=page.nextCursor;
+      if(cursor&&seen.has(cursor))throw Error(stale);
+      seen.add(cursor);
+    }while(cursor);
+    const latest=await metadata();
+    if(thread.cwd!==latest.cwd||thread.updatedAt!==latest.updatedAt)throw Error(stale);
+    return {thread:latest,visible,display};
+  }
+
+  async restoreActivities(profile,link,prior,budget,retry,paged=false){
     // Walk only the recorded predecessor chain. Older installations already
     // have these links and text snapshots, so no database migration is needed.
     const segments=[],seen=new Set();
@@ -255,6 +329,13 @@ export class Conversations {
       await Promise.all(segments.slice(i,i+3).map(async segment=>{
         try{
           const worker=this.source(profile,segment.owner);
+          if(paged){
+            const limited={left:budget.left};
+            const result=await this.preview(profile,worker,segment.source,limited,deadline);
+            if(JSON.stringify(textOnly(result.visible))!==JSON.stringify(textOnly(segment.stored)))throw Error(stale);
+            segment.projected=result.display;
+            return;
+          }
           const {thread}=await this.call(worker,'thread/read',{threadId:segment.source,includeTurns:true},deadline);
           if(thread.id!==segment.source||!shareable(thread)||this.source(profile,segment.owner)!==worker)throw Error(stale);
           const visible=transcript(thread.turns,worker.id);
@@ -264,18 +345,22 @@ export class Conversations {
       }));
       // Apply the display budget in a stable order, independent of response latency.
       for(const segment of segments.slice(i,i+3)){
-        if(segment.original)segment.display=displayTurns(segment.original,textOnly(segment.stored),budget).map(turn=>{
-          const saved=segment.stored.find(t=>t.id===turn.id);
-          for(const item of turn.items)if(item.attachments?.length)item.copies=saved?.items.find(i=>i.id===item.id)?.copies;
-          return turn;
-        });
+        if(segment.original||segment.projected){
+          const turns=segment.projected?displaySnapshot(segment.projected,budget):displayTurns(segment.original,textOnly(segment.stored),budget);
+          segment.display=turns.map(turn=>{
+            const saved=segment.stored.find(t=>t.id===turn.id);
+            for(const item of turn.items)if(item.attachments?.length)item.copies=saved?.items.find(i=>i.id===item.id)?.copies;
+            return turn;
+          });
+        }
+        delete segment.projected;
         delete segment.original;
       }
     }
     return {turns:segments.reverse().flatMap(s=>s.display||(budget.handoff?s.stored:displaySnapshot(s.stored,budget))),missing};
   }
 
-  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false},handoff=false) {
+  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false},handoff=false) {
     let id=threadId, sourceId=owner||profile.id;
     const visited=new Set();
     for (let next; (next=this.successor(id));) {
@@ -285,30 +370,45 @@ export class Conversations {
       id=next.target;
     }
     const source=this.source(profile,sourceId);
-    const {thread:t}=await this.call(source,'thread/read',{threadId:id,includeTurns:true});
+    const paged=cageRecent===true&&!handoff;
+    const budget={left:2_000_000,handoff};
+    const preview=paged&&source.id!==profile.id
+      ?await this.preview(profile,source,id,includeActivity===true?budget:null):null;
+    const {thread:t,readState}=preview||await this.call(source,'thread/read',paged
+      ?{threadId:id,cageRecent:true}:{threadId:id,includeTurns:true});
+    if(paged&&this.successor(id))throw Error(stale);
     if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
-    const link=this.previous(id);
+    const deferPrior=paged&&!preview&&t.olderCursor&&loadPrior!==true;
+    const link=deferPrior?this.db.query('SELECT root,title,pending FROM links WHERE target=?').get(id):this.previous(id);
     if(source.id!==profile.id){
       this.checkContributors(profile,link);
       if(this.source(profile,source.id)!==source)throw Error(stale);
     }
     if(handoff&&t.turns.some(turn=>turn.status==='inProgress'))throw Error(busy);
-    const prior=link ? JSON.parse(link.history) : [];
+    const deferred=!!(link&&deferPrior);
+    const prior=link&&!deferred?JSON.parse(link.history):[];
     if(link?.pending && t.turns.some(turn=>turn.items?.some(item=>item.type==='userMessage'))) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
     const base=source.id===profile.id?t:{id,cwd:t.cwd,cagePreviousCwd:sharedDirectory(t.cagePreviousCwd)?t.cagePreviousCwd:undefined,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
     const visiblePrior=includeActivity===true?prior:displaySnapshot(prior,{left:2_000_000});
-    const turns=visiblePrior.concat(source.id===profile.id?t.turns:transcript(t.turns,source.id));
+    const turns=visiblePrior.concat(source.id===profile.id?t.turns:preview?.visible??transcript(t.turns,source.id));
     const thread={...base,turns,name:t.name||link?.title||null,cageOwner:source.id,
       cageRoot:link?.root||id,cageShared:shareable(t)};
     if(source.id!==profile.id) {
       const {digest,count,bytes}=context(textOnly(turns));
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
     }
-    if(includeActivity===true&&(link||source.id!==profile.id)){
-      const budget={left:2_000_000,handoff};
-      const latest=source.id===profile.id?t.turns:displayTurns(t.turns,turns.slice(prior.length),budget);
-      const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true);
+    if(source.id===profile.id&&readState)thread.readState=readState;
+    if(deferred){
+      thread.cagePriorPending=true;
+      thread.cagePriorTurns=0;
+    }else if(includeActivity===true&&(link||source.id!==profile.id)){
+      const latest=source.id===profile.id?t.turns:preview?.display??displayTurns(t.turns,turns.slice(prior.length),budget);
+      const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true,paged);
+      if(paged){
+        if(this.successor(id)||this.source(profile,source.id)!==source)throw Error(stale);
+        if(source.id!==profile.id)this.checkContributors(profile,link);
+      }
       thread.turns=restored.turns.concat(latest);
       thread.cageActivityMissing=restored.missing;
       thread.cagePriorTurns=restored.turns.length;
@@ -402,9 +502,10 @@ export class Conversations {
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,1)').run(id,created.id,
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',JSON.stringify(snapshot));
       try {
-        const result=await this.call(target,'turn/start',{threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
+        const {additionalContext:preferences,...fields}=forwardModelFields(p.turn);
+        const result=await this.call(target,'turn/start',{...fields,threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
-          additionalContext:{...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
+          additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
         return {threadId:thread.cageRoot,turn:result.turn};
@@ -418,13 +519,14 @@ export class Conversations {
     });
   }
 
-  async dispatch(profile,{id,method,params={}}) {
+  async dispatch(profile,{id,method,params={}},partial) {
     try {
       const tid=params.threadId;
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
       if(method.startsWith('cage/') && !profile.shared)throw Error('该账号使用独立工作区。');
-      if(method==='cage/list')result=await this.list(profile,params);
+      if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params);
+      else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/project'){
         if(!tid||!sharedDirectory(params.cwd))throw Error('请选择共享工作区中的项目。');

@@ -80,6 +80,7 @@ class Broker:
         self.job=json.loads(self.state.read_text()) if self.state.exists() else None
         self.url=None
         self.error=None
+        self.operation_pending=False
         self.wake=threading.Event()
         self.standby_path=self.state.with_name('standby.json')
         self.standby=json.loads(self.standby_path.read_text()) if self.standby_path.exists() else None
@@ -195,6 +196,7 @@ class Broker:
                     raise ValueError('操作无效。')
             self.url=None
             self.error=None
+            self.operation_pending=False
             self.persist()
             if action=='start' and (match or retire):
                 self.clear_standby()
@@ -211,6 +213,7 @@ class Broker:
                     used.add(entry['port'])
                 status=dict(jobId=job['jobId'],phase=job['phase'],expires=job['expires'],
                             **{k:entry[k] for k in ('id','name','shared','port')})
+                if self.operation_pending:status['operationPending']=True
                 if job.get('reserved') and not job.get('preparing'):status['reserved']=True
                 if job['phase']=='waiting' and self.url:
                     status.update(url=self.url,browser=self.driver.browser(entry))
@@ -243,9 +246,15 @@ class Broker:
                 phase=job['phase']='cancelling'
             if phase=='failed':
                 return
+        acquired=False
         try:
             # Only one background thread calls step. The web handler stays responsive.
             with self.driver.operation():
+                acquired=True
+                with self.lock:
+                    self.operation_pending=False
+                    if self.job is not job or job['phase']!=phase:
+                        return
                 if job.get('retire'):
                     self.driver.cancel(job['retire'])
                     with self.lock:
@@ -296,9 +305,15 @@ class Broker:
                     self.check_at=0
                     self.wake.set()
         except BlockingIOError:
+            # The lock owner may be an update or another controller operation.
+            # Don't mislabel nonblocking I/O inside an acquired operation.
+            with self.lock:
+                if not acquired and self.job is job and job['phase']==phase:
+                    self.operation_pending=True
             return
         except Exception as error:
             with self.lock:
+                self.operation_pending=False
                 print('Account operation:',phase,type(error).__name__,flush=True)
                 if job['phase'] in ('cancelling','publishing'):
                     self.error='正在重试，请稍候。'

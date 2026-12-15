@@ -1,3 +1,4 @@
+import {prefixControl,prefixFor} from './git-defaults.js';
 import {button as actionButton,controlModel,dialogHeader} from './panel-kit.js';
 import {skeleton,createControl,model} from './standard-controls.js';
 import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
@@ -74,7 +75,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,state,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,state,mark,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -114,18 +115,38 @@ export function threadActions({rpc,state,changeProject,removeThread,renderThread
     dialog.querySelector('.menu-items').scrollTop=top;
   }
   document.querySelector('#threadList').after(button('已归档的会话',()=>archived()));
+  async function rename(thread){
+    const name=prompt('新的会话名称',titleOf(thread))?.trim();
+    if(!name)return;
+    await rpc('thread/name/set',{threadId:thread.id,name});
+    for(const row of [thread,...state.threads])if(row.id===thread.id)row.name=name;
+    if(state.active?.id===thread.id){state.active.name=name;renderHeader()}
+    renderThreads();close();
+  }
+  async function fork(thread){
+    const before=state.active?.id;
+    const result=await rpc('thread/fork',{threadId:thread.id,excludeTurns:true,deferGoalContinuation:true});
+    close();
+    if(before===state.active?.id)await openThread(result.thread.id,result.thread);
+    await refreshThreadList();
+  }
+  async function archive(thread){
+    await rpc('thread/archive',{threadId:thread.id});
+    close();removeThread(thread);
+    if(state.active?.id===thread.id)startNewTask();
+    await refreshThreadList();
+  }
   function menu(thread){
     const threadId=thread.id, pinId=thread.cageRoot||threadId;
+    const receipt=thread.readState;
     show(titleOf(thread),[
+      ...(mark&&receipt?.revision&&(!thread.cageOwner||thread.cageOwner===accounts?.current?.id)
+        ?[button(receipt.firstUnread==null?'标为未读':'标为已读',async()=>{
+          close();await mark({...thread,readState:receipt});
+        })]:[]),
+      ...(group?[button('会话分组',()=>{close();group(thread)})]:[]),
       button('更换项目',()=>{close();changeProject(thread)}),
-      button('重命名',async()=>{
-        const name=prompt('新的会话名称',titleOf(thread))?.trim();
-        if(!name)return;
-        await rpc('thread/name/set',{threadId,name});
-        thread.name=name;
-        if(state.active?.id===threadId){state.active.name=name;renderHeader();}
-        renderThreads();close();
-      }),
+      button('重命名',()=>rename(thread)),
       button(pins.has(pinId)?'取消置顶':'在项目内置顶',()=>{
         if(pins.has(pinId))pins.delete(pinId);else pins.add(pinId);
         localStorage.setItem(pinKey,JSON.stringify([...pins]));renderThreads();close();
@@ -135,18 +156,14 @@ export function threadActions({rpc,state,changeProject,removeThread,renderThread
         const result=await rpc('host/thread/import',{threadId});
         close();await refreshThreadList();await openThread(result.thread.id,result.thread);
       }),
-      button('从这里新开对话',async()=>{
-        const result=await rpc('thread/fork',{threadId});
-        close();await openThread(result.thread.id,result.thread);await refreshThreadList();
-      }),
-      button('归档',async()=>{
-        await rpc('thread/archive',{threadId});close();removeThread(thread);
-        if(state.active?.id===threadId)startNewTask();
-        await refreshThreadList();
-      }),
+      button('从这里新开对话',()=>fork(thread)),
+      button('归档',()=>archive(thread)),
     ]);
   }
-  return {pins, menu, archived};
+  function archiveChanged(){
+    if(dialog.open&&dialog.classList.contains('archive-list'))void archived();
+  }
+  return {pins,menu,archived,archiveChanged,rename,archive,fork};
 }
 
 export {renderIntegration} from './extensions.js';
@@ -175,16 +192,17 @@ export async function renderProject(page,rows,rpc,cwd,open){
       if(draft&&!confirm('放弃未提交的说明并切换仓库？'))return;
       list.replaceChildren(repositoryPicker(rpc,choose));
     }));
+    list.append(prefixControl(result.root||cwd,page==='worktrees'));
     if(page==='worktrees'){
       const info=document.createElement('pre');info.textContent=result.worktrees;
       list.append(info,button('从当前提交创建独立工作目录',()=>{
-        const branch=prompt('新分支名称');if(branch)return act('worktree',{branch});
+        const branch=prompt('新分支名称',prefixFor(result.root||cwd,true));if(branch)return act('worktree',{branch});
       }));
       return;
     }
     for(const [title,op] of [['切换分支','switch'],['新建分支','branch'],['拉取（仅快进）','pull'],['推送','push']]){
       list.append(button(title,()=>{
-        if(['switch','branch'].includes(op)){const branch=prompt('分支名称');if(branch)return act(op,{branch});}
+        if(['switch','branch'].includes(op)){const branch=prompt('分支名称',op==='branch'?prefixFor(result.root||cwd):'');if(branch)return act(op,{branch});}
         else if(confirm(title+' · '+cwd+' · '+result.branch+'？'))return act(op);
       }));
     }

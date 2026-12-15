@@ -111,8 +111,14 @@ export function forwardSocket(client, {profile,path}, conversations) {
     if(conversations && path.split('?')[0]==='/ws'){
       let message;
       try { message=JSON.parse(data.toString()); } catch { return close(); }
-      if(message?.type==='rpc'){
-        void conversations.dispatch(profile,message).then(reply=>{
+      // An event stream belongs to the worker WebSocket, never to an HTTP request.
+      const stream=['host/voice','host/files','host/migration','host/remote'].includes(message?.method)||message?.method==='host/mcp'&&['subscribe','unsubscribe'].includes(message.params?.action);
+      if(message?.type==='rpc'&&!stream){
+        void conversations.dispatch(profile,message,params=>{
+          if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({
+            type:'codex/notification',payload:{method:'cage/search/partial',params}
+          }));
+        }).then(reply=>{
           if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(reply));
         });
         return;

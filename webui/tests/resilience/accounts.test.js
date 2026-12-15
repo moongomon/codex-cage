@@ -77,3 +77,156 @@ fault('future log rows after clock rollback cannot pin a warning across restart'
     check.equal(new AccountHealth(home,clock).snapshot(),null);
   }finally{db.close()}
 }));
+
+import {StationAccount,projectUsage} from '../../station-account.js';
+import {resetSummary} from '../../public/credit-summary.js';
+generated('unknown station fields never reach the quota projection',fc.record({secret:fc.string(),used:fc.integer({min:-1000,max:1000})}),({secret,used})=>{
+  const data={accountId:secret,rateLimits:{primary:{windowDurationMins:300,usedPercent:used,secret}}};
+  const clean=projectUsage(data,42);
+  if(used<0||used>100)check.equal(clean,null);
+  else check.deepEqual(clean,{observedAt:42,windows:[{minutes:300,remainingPercent:100-used,resetsAt:null}],estimate:null,credits:null,resets:null});
+});
+rules('missing, zero and capped voucher counts take priority over details',()=>{
+  for(const [availableCount,status,expiresAt] of matrix([null,-1,0,1,8],['available','redeeming','redeemed','unknown'],[null,0,10])){
+    const value=resetSummary({availableCount,credits:[{status,expiresAt,resetType:'codexRateLimits'}]});
+    if(availableCount==null||availableCount<0)check.equal(value,null);
+    else check.deepEqual(value,{count:availableCount,earliestReportedExpiry:availableCount&&status==='available'&&expiresAt?expiresAt:null});
+  }
+});
+fault('slow snapshots cannot replace a refresh or survive logout',async()=>{
+  const station=new StationAccount();
+  const data=usedPercent=>({rateLimits:{primary:{windowDurationMins:300,usedPercent}}});
+  const old=Promise.withResolvers(),first=station.capture(()=>old.promise);
+  await station.capture(async()=>data(30));
+  old.resolve(data(80));await first;
+  check.equal(station.usage().windows[0].remainingPercent,70);
+  check.equal(station.usage(station.latest.observedAt+300000).status,'stale');
+  const race=station.capture(async()=>data(50));
+  station.reset();
+  await check.rejects(race,/身份/);
+  check.deepEqual(station.usage(),{status:'unknown'});
+});
+fault('cancel disconnect permits retry, overlapping starts are refused',async()=>{
+  const station=new StationAccount(),hold=Promise.withResolvers();
+  const first=station.start(m=>m==='account/read'?{}:hold.promise);
+  await check.rejects(station.start(()=>{}));
+  hold.resolve({type:'chatgpt',loginId:'one',authUrl:'https://example.org'});
+  const {token}=await first;
+  await check.rejects(station.cancel(async()=>{throw Error('disconnect')},token));
+  check.deepEqual(await station.cancel(async()=>({status:'notFound'}),token),{status:'notFound'});
+  check.equal(station.login,null);
+});
+fault('history scan finishes after background refresh and cannot replace current counters',async()=>{
+  const station=new StationAccount(),hold=Promise.withResolvers();
+  const read=usedPercent=>async()=>({accountId:'test',rateLimits:{planType:'plus',primary:{windowDurationMins:300,usedPercent}}});
+  const scan=station.capture(read(10),{summary:()=>hold.promise});
+  await station.capture(read(45));
+  hold.resolve({percent:9,usd:3,since:42});
+  await scan;
+  check.equal(station.usage().windows[0].remainingPercent,55);
+  check.equal(station.usage().estimate.percent,9);
+});
+
+import {NativeRemote} from '../../native-remote.js';
+generated('remote status projection excludes installation identifiers and arbitrary extra fields',fc.string(),secret=>{
+  const api=new NativeRemote(()=>{});
+  const msg={method:'remoteControl/status/changed',params:{status:'connected',environmentId:'fixture',installationId:secret,other:secret}};
+  api.observe(msg);
+  check.deepEqual(msg.params,{status:'connected',environmentId:'fixture'});
+});
+rules('remote control needs consent and policy; turning off remains possible under restrictions',async()=>{
+  for(const [action,allowed,confirmed,status] of matrix(['enable','disable','pair'],[true,false,null],[true,false],['connected','disabled','connecting','errored'])){
+    const api=new NativeRemote(async(m,p)=>{
+      if(m.endsWith('status/read'))return {status,environmentId:'a'};
+      if(m==='configRequirements/read')return {requirements:{allowRemoteControl:allowed}};
+      if(m.endsWith('pairing/start'))return {pairingCode:'x',environmentId:'a',expiresAt:Date.now()+10000};
+      check.deepEqual(p,{ephemeral:true});
+      return {status:'disabled'};
+    });
+    const op=api.change({readyState:1},{action,confirmed,environmentId:'a'});
+    if(confirmed&&(action==='disable'||allowed!==false&&(action==='enable'?['disabled','errored'].includes(status):status==='connected')))await op;
+    else await check.rejects(op);
+  }
+});
+fault('reset during pairing drops the late code; duplicate mutation is refused',async()=>{
+  const wait=Promise.withResolvers(),client={readyState:1};
+  const api=new NativeRemote(async m=>m.endsWith('status/read')?{status:'connected',environmentId:'a'}:m.endsWith('pairing/start')?wait.promise:{});
+  const pair=()=>api.change(client,{action:'pair',environmentId:'a',confirmed:true});
+  const request=pair();await check.rejects(pair());
+  api.reset();
+  wait.resolve({manualPairingCode:'late',environmentId:'a',expiresAt:Date.now()+10000});
+  await check.rejects(request);check.equal(api.pairing.get(client),undefined);
+});
+
+import {enrollmentStatus} from '../../public/account-switcher.js';
+generated('queued account status never includes account fields or a login link',fc.string(),text=>{
+  const current={phase:'creating',operationPending:true};
+  check.equal(enrollmentStatus({...current,name:text,url:text,id:text}),enrollmentStatus(current));
+});
+rules('queue indicator applies only to blocked operations and preserves usable links',()=>{
+  for(const [phase,pending,reserved,url] of matrix(['creating','waiting','publishing','cancelling','failed'],[true,false,undefined],[true,false],[null,'https://example.invalid'])){
+    const status=enrollmentStatus({phase,operationPending:pending,reserved,url});
+    check.equal(status.includes('排队'),pending===true&&phase!=='failed');
+    check.equal(status.includes('可继续使用'),phase==='waiting'&&pending===true&&!!url);
+    if(phase==='creating'&&!pending)check.equal(status.includes('正在获取授权链接'),reserved);
+  }
+});
+fault('reconnecting to an older controller clears a stale queue indicator',()=>{
+  const job={phase:'creating',reserved:true};
+  check.match(enrollmentStatus({...job,operationPending:true}),/排队/);
+  check.equal(enrollmentStatus(job),'正在获取授权链接…');
+  check.equal(enrollmentStatus({...job,phase:'failed',error:'failed'}),'failed');
+});
+
+import {traverse} from '../state-graph.js';
+rules('station authorization graph: repeated start, lost cancellation, stale handle and restart',()=>traverse(
+  false,[false,true],['start','cancel','loss','stale','reset'],async(trace,edge)=>{
+    let state=false,action,starts=0,token;
+    const api=new StationAccount('fixture');
+    const request=async m=>{
+      if(m==='account/read')return {};
+      if(m.endsWith('/start')){starts++;return {type:'chatgpt',loginId:'fixture',authUrl:'https://example.invalid'}}
+      if(action==='loss')throw Error('offline');
+      return {status:'canceled'};
+    };
+    for(action of trace){
+      const from=state,before=starts;
+      if(action==='reset'){api.reset();state=false}
+      else if(action==='start'){
+        const reply=await api.start(request);
+        if(state)check.equal(reply.token,token);
+        token=reply.token;state=true;
+      }else{
+        const op=api.cancel(request,action==='stale'?'old':token);
+        if(action==='loss'&&state)await check.rejects(op,/offline/);
+        else if(state&&action==='cancel'){check.equal((await op).status,'canceled');state=false}
+        else check.equal((await op).status,'notFound');
+      }
+      check.equal(!!api.login,state);check.equal(starts-before,Number(action==='start'&&!from));
+      edge({action,from,to:state});
+    }
+  }
+));
+rules('remote pairing graph: failure, claim, other window, revocation and restart',()=>traverse(
+  false,[false,true],['pair','claim','other','lost','close','reset'],async(trace,edge)=>{
+    let state=false,key,action;
+    const client={readyState:1},api=new NativeRemote(async m=>{
+      if(m.endsWith('status/read'))return {status:'connected',environmentId:'env'};
+      if(m.endsWith('pairing/start'))return {environmentId:'env',manualPairingCode:'fixture',expiresAt:Date.now()+60000};
+      if(action==='lost')throw Error('offline');
+      return {claimed:true};
+    });
+    for(action of trace){
+      const from=state;
+      if(action==='reset'||action==='close'){api[action](client);state=false}
+      else{
+        const op=api.change(action==='other'?{...client}:client,{action:action==='pair'?'pair':'check',environmentId:'env',confirmed:true,key});
+        if(action==='pair'){key=(await op).key;state=true}
+        else if(action==='claim'&&state){check.ok((await op).claimed);state=false}
+        else await check.rejects(op);
+      }
+      check.equal(api.pairing.has(client),state);
+      edge({from,action,to:state});
+    }
+  }
+));

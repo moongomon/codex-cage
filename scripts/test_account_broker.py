@@ -47,6 +47,115 @@ class TestEnrollment(unittest.TestCase):
             with self.assertRaises(ValueError):
                 allocate(dict(self.data,**row),self.driver.rows,(3002,3020))
 
+    def test_enrollment_state_graph(self):
+        # Shortest prefix per (phase, queued, has_link). Never sleep for TTL.
+        actions=('block','tick','cancel','expire','restart','authorize')
+        start=('creating',False,False)
+        paths={start:()}
+        frontier=[start]
+        edges=0
+        for source in frontier:
+            for action in actions:
+                trace=paths[source]+(action,)
+                with self.subTest(trace=trace):
+                    driver=Fixture()
+                    now=0
+                    path=self.path.with_name(f'walk-{edges}.json')
+                    def open_broker():
+                        return Broker(driver,path,(3002,3030),clock=lambda:now)
+                    broker=open_broker()
+                    broker.action('start',self.data)
+                    job=broker.status()['job']
+                    phase,pending,linked=start
+                    for event in trace:
+                        terminal=phase in ('done','cancelled')
+                        if event=='restart':
+                            broker=open_broker()
+                            pending=linked=False
+                        elif event=='cancel':
+                            if terminal:
+                                with self.assertRaises(ValueError):
+                                    broker.action('cancel',job)
+                            else:
+                                broker.action('cancel',job)
+                                phase,pending,linked='cancelling',False,False
+                        elif event=='block':
+                            with patch.object(driver,'operation',side_effect=BlockingIOError):
+                                broker.step()
+                            pending=not terminal
+                        else:
+                            if event=='expire':now=job['expires']
+                            driver.authorized=event=='authorize'
+                            broker.step()
+                            if not terminal:
+                                if phase=='cancelling' or event=='expire':phase='cancelled'
+                                elif event=='authorize':phase='done'
+                                else:phase='waiting'
+                                pending,linked=False,phase=='waiting'
+                        result=broker.status()['job']
+                        self.assertEqual((result['phase'],result.get('operationPending',False),'url' in result),
+                                         (phase,pending,linked))
+                        self.assertEqual(result['expires'],job['expires'])
+                        self.assertEqual(len(driver.rows),1+int(phase=='done'))
+                        self.assertLessEqual(len(driver.created),1)
+                    dest=(phase,pending,linked)
+                    if dest not in paths:
+                        paths[dest]=trace
+                        frontier.append(dest)
+                    edges+=1
+        self.assertEqual(len(paths),10)
+        self.assertEqual(edges,60)
+
+    def test_operation_contention_is_ephemeral_and_does_not_extend_ttl(self):
+        self.warm()
+        self.b.action('start',self.data)
+        initial=self.b.status()['job']
+        with patch.object(self.driver,'operation',side_effect=BlockingIOError):
+            for i in range(30):
+                self.clock+=5
+                self.b.step()
+                self.assertEqual(self.b.status()['job'],dict(initial,operationPending=True))
+        self.assertEqual(self.driver.claimed,[])
+        self.assertNotIn('operationPending',self.path.read_text())
+        self.assertNotIn('operationPending',Broker(self.driver,self.path,(3002,3030),clock=lambda:self.clock).status()['job'])
+        self.b.step()
+        current=self.b.status()['job']
+        self.assertEqual(current['phase'],'waiting')
+        self.assertEqual(current['jobId'],initial['jobId'])
+        self.assertNotIn('operationPending',current)
+        self.assertEqual(len(self.driver.claimed),1)
+        with patch.object(self.driver,'operation',side_effect=BlockingIOError):
+            self.b.step()
+            self.assertEqual(self.b.status()['job'],dict(current,operationPending=True))
+            self.clock=current['expires']
+            self.b.step()
+            expired=self.b.status()['job']
+            self.assertEqual(expired['phase'],'cancelling')
+            self.assertNotIn('url',expired)
+        self.b.step()
+        self.assertEqual(self.b.status()['job']['phase'],'cancelled')
+        self.assertNotIn('operationPending',self.b.status()['job'])
+
+    def test_cancel_during_lock_acquisition_never_starts_worker(self):
+        self.b.action('start',self.data)
+        @contextlib.contextmanager
+        def concurrent_cancel():
+            self.b.action('cancel',self.b.status()['job'])
+            yield
+        with patch.object(self.driver,'operation',concurrent_cancel):
+            self.b.step()
+        self.b.step()
+        self.assertEqual(self.driver.created,[])
+        self.assertEqual(self.driver.cancelled,['work'])
+
+    def test_nonblocking_io_after_lock_is_not_contention(self):
+        self.b.action('start',self.data)
+        with patch.object(self.driver,'create',side_effect=BlockingIOError):
+            self.b.step()
+        self.assertNotIn('operationPending',self.b.status()['job'])
+        self.b.step()
+        self.assertEqual(self.b.status()['job']['phase'],'waiting')
+
     def test_signup_is_pending_until_verified(self):
         self.b.action('start',self.data)
         self.b.step()

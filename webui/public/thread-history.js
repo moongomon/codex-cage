@@ -15,11 +15,13 @@ export function matchesThread(thread,query){
 export function threadHistory({rpc,shared,apply,render,toast}){
   let cursor=null,extended=false,loading=false,unavailable=[];
   let timer,search=null;
-  async function request(position,query=''){
+  async function request(position,query='',searchKey){
     const params={limit:50,sortKey:'recency_at',sortDirection:'desc',cursor:position};
     if(query)params.searchTerm=query;
-    const page=await rpc(shared?'cage/list':query?'thread/search':'thread/list',params);
+    if(searchKey)params.searchKey=searchKey;
+    const page=await rpc(shared?'cage/list':searchKey?'thread/search/stream':query?'thread/search':'thread/list',params);
     if(query&&!shared)return {...page,data:page.data.map(({thread,snippet})=>({...thread,searchSnippet:snippet}))};
+    if(!shared&&page.readStates)return {...page,data:page.data.map(thread=>({...thread,readState:page.readStates[thread.id]??null}))};
     return page;
   }
   function accept(page,current){
@@ -46,14 +48,21 @@ export function threadHistory({rpc,shared,apply,render,toast}){
   async function lookup(session){
     session.busy=true;session.error=false;render();
     try{
-      const page=await request(session.cursor,session.query);
+      session.key=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(18)),b=>b.toString(16).padStart(2,'0')).join('');
+      const page=await request(session.cursor,session.query,session.key);
       session.rows=mergeThreads(session.rows,page.data);
       session.cursor=page.nextCursor;
       session.unavailable=page.unavailable||[];
     }catch{session.error=true}
-    finally{session.busy=false;if(search===session)render()}
+    finally{session.key=null;session.busy=false;if(search===session)render()}
+  }
+  function partial({requestId,data}){
+    if(!search?.key||requestId!==search.key||!Array.isArray(data))return;
+    search.rows=mergeThreads(search.rows,shared?data:data.map(({thread,snippet})=>({...thread,searchSnippet:snippet})));
+    render();
   }
   function change(value){
+    if(search?.key)void rpc(shared?'cage/search/cancel':'thread/search/stream/cancel',{requestId:search.key}).catch(()=>{});
     clearTimeout(timer);
     const query=value.trim();
     search=query?{query,rows:[],cursor:null,busy:true,unavailable:[]}:null;
@@ -83,5 +92,5 @@ export function threadHistory({rpc,shared,apply,render,toast}){
   function remove(thread){
     if(search)search.rows=search.rows.filter(item=>identity(item)!==identity(thread));
   }
-  return {request,accept,change,rows,controls,remove};
+  return {request,accept,change,rows,controls,remove,partial};
 }

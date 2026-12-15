@@ -119,9 +119,11 @@ test('pending requests are scoped to the active thread and clear on resolution o
   request(2,'item/commandExecution/requestApproval','b');
   request(3,'unsupported','a');
   expect(JSON.stringify(state.snapshot(null))).not.toContain('private details');
-  expect(state.snapshot('a').requests.map(r=>r.id)).toEqual([1]);
+  expect(state.snapshot('a').requests.map(r=>r.id)).toEqual([1,3]);
   expect(state.snapshot('a').waiting).toEqual([{threadId:'b',kind:'approval'}]);
   state.observe({method:'serverRequest/resolved',params:{requestId:1}});
+  expect(state.snapshot('a').requests.map(r=>r.id)).toEqual([3]);
+  state.observe({method:'serverRequest/resolved',params:{requestId:3}});
   expect(state.snapshot('a').requests).toEqual([]);
   state.observe({method:'turn/completed',params:{threadId:'b',turn:{id:'t',status:'completed',items:['private']}}});
   expect(state.snapshot(null)).toEqual({requests:[],waiting:[],finished:[{threadId:'b',turnId:'t',status:'completed'}]});

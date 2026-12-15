@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {workbench} from './offline-workbench.mjs';
+const thread={id:'t',cwd:'/workspace',status:{type:'idle'},turns:[]};
+await workbench({thread,handle(method,p){
+  if(method==='thread/prepareApprovedPlan')return {prompt:'Prepared draft'};
+  if(method==='thread/read'&&p.threadId==='new')return {thread:{...thread,id:'new'}};
+}},async({page,notify,calls,command})=>{
+  const event=(method,p)=>notify(method,{threadId:'t',turnId:'turn',...p});
+  event('item/plan/delta',{itemId:'p',delta:'First'});
+  event('item/plan/delta',{itemId:'p',delta:' steps'});
+  const out=id=>page.locator('[data-item-id="'+id+'"] + .activity-output');
+  await out('p').filter({hasText:'First steps'}).waitFor({state:'attached'});
+  event('item/started',{item:{type:'mcpToolCall',id:'m',tool:'tool'}});
+  event('item/mcpToolCall/progress',{itemId:'m',message:'50%'});
+  event('hook/completed',{run:{id:'h',eventName:'stop',status:'completed',entries:[{kind:'feedback',text:'<b>safe</b>'}]}});
+  event('hook/started',{threadId:'other',run:{id:'x'}});
+  event('item/completed',{item:{id:'p',type:'plan',text:'Final plan'}});
+  event('item/plan/delta',{itemId:'p',delta:'late'});
+  await page.locator('.prepare-plan').waitFor({state:'attached'});
+  assert.equal(await out('m').textContent(),'50%');
+  assert.equal(await out('hook:h').textContent(),'feedback · <b>safe</b>');
+  assert.equal(await out('hook:x').count(),0);
+  await page.fill('#prompt','original');
+  page.on('dialog',d=>d.accept());
+  if(!await page.locator('.prepare-plan').isVisible())await page.locator('[data-item-id=p]').click();
+  await page.locator('.prepare-plan').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt').value==='Prepared draft');
+  assert.equal(calls.find(c=>c.method==='thread/prepareApprovedPlan').params.markdown,'Final plan');
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('draft:thread:t')).text),'original');
+  assert(!calls.some(c=>c.method==='turn/start'));
+  await page.setViewportSize({width:390,height:800});
+  await command('subagents');
+  await page.locator('#taskCenter[open]').waitFor();
+  assert.equal(await page.locator('#tasksTitle').textContent(),'子 Agent 任务');
+});

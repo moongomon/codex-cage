@@ -10,14 +10,14 @@ try{
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   const profiles=[{id:'default',name:'默认账号',shared:true}];
-  let job=null,create;
+  let job=null,create,signedIn=true,canceled=false;
   let health={reason:'backoff',count:3,last:Date.now(),good:0,stale:false};
   const base='http://localhost:8899';
   await page.route('**/*',async route=>{
     const req=route.request();
     const path=new URL(req.url()).pathname;
     const json=data=>route.fulfill({json:data});
-    if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
+    if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true,passwordRequired:true});
     if(path==='/api/profiles')return json(profiles);
     if(path==='/api/provision'){
       if(req.method()==='POST'){
@@ -30,15 +30,24 @@ try{
       }
       return json({limits:[3002,3020],nextPort:3002,standbyReady:profiles.length>1,job});
     }
+    if(path.endsWith('/api/profile/notices'))return json({items:path.startsWith('/_profiles/default/')?[{text:'<b>维护</b>',expiresAt:Date.now()+60000}]:[]});
+    if(path.endsWith('/api/profile/login')){
+      if(req.postDataJSON().action==='cancel'){
+        assert.deepEqual(req.postDataJSON(),{action:'cancel',token:'local'});
+        canceled=true;
+        return json({status:'canceled'});
+      }
+      return json({url:'https://example.org/login',token:'local'});
+    }
     if(path.endsWith('/api/profile/activity'))return json({connected:true,running:0,
       health:path.startsWith('/_profiles/default/')?health:null});
     if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
-    if(path.endsWith('/api/account'))return json({type:'chatgpt',displayName:'ChatGPT',planType:'plus'});
+    if(path.endsWith('/api/account'))return json(!signedIn?{type:'unknown'}:{type:'chatgpt',displayName:'ChatGPT',planType:'plus'});
     if(path.endsWith('/api/rpc')&&req.postDataJSON().method==='account/rateLimits/read'){
       assert.equal(req.postDataJSON().params.includeUsageHistory,true);
       const weekly=path.startsWith('/_profiles/default/')?450:75;
       return json({type:'rpc/result',result:{
-        rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
+        rateLimitResetCredits:{availableCount:0},rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
         cageUsageEstimate:{weekly,short:90,since:1797174000,percent:weekly/4.348,usd:weekly/4.348*0.2}
       }});
     }
@@ -71,6 +80,15 @@ try{
   await page.getByText('正在准备工作站和浏览器…').waitFor();
   assert.equal(create.port,null);
   assert.equal(create.shared,true);
+  job.operationPending=true;
+  job.reserved=true;
+  job.expires=Date.now()/1000+800;
+  await modal.getByText(/添加账号已排队/).waitFor();
+  await modal.getByText(/本次添加截止时间/).waitFor();
+  assert.equal(await modal.getByText('正在获取授权链接…').count(),0);
+  assert(await modal.getByText('取消添加').isEnabled());
+  job.operationPending=false;
+  await modal.getByText('正在获取授权链接…').waitFor();
   job.phase='waiting';job.url='https://example.org/authorize';job.browser='https://localhost:3002/';
   await page.locator('.account-switcher header button').click();
   await page.click('#switchAccount');
@@ -89,6 +107,11 @@ try{
   await modal.locator('.current').getByText(/累计周额度 450.0%/).waitFor();
   await modal.locator('section:not(.current) summary').filter({hasText:'17.2% · 折合 3.45 美元'}).waitFor();
   await total.click();
+  await modal.locator('.current').getByText(/可用重置次数 0/).waitFor();
+  await modal.getByText('工作站公告 · <b>维护</b>').waitFor();
+  assert.equal(await modal.locator('.station-notices b,section:not(.current) .station-notices p').count(),0);
+  await modal.getByText('WebUI 访问状态').click();
+  await modal.getByText(/已配置 WebUI 密码或访问令牌/).waitFor();
   const marker=modal.locator('.current .account-health');
   await marker.getByText('疑似软封禁').waitFor();
   assert.equal(await modal.locator('section:not(.current) .account-health:visible').count(),0);
@@ -115,10 +138,14 @@ try{
   assert.equal(create.shared,false);
   assert.equal(profiles.length,2);
   await page.locator('.account-switcher header button').click();
-  profiles.pop();
+  profiles.pop();signedIn=false;
   await page.click('#switchAccount');
   await page.locator('.enroll-add').waitFor();
   assert.equal(await page.locator('.account-switcher section').count(),1);
+  await modal.getByText('登录 Codex').click();
+  await modal.getByText('取消本次登录').click();
+  await modal.getByText('登录 Codex').waitFor();
+  assert(canceled);
   assert.deepEqual(errors,[]);
   console.log('PASS auto and manual ports, pending flow, auth completion, cancel');
 }finally{await browser.close();}

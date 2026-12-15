@@ -51,6 +51,26 @@ try{
           ]}]:[])]}};
       }
       if(method==='host/queue')result={items:[]};
+      if(method==='thread/attachment/list'){
+        assert.equal(params.threadId,'older');
+        result={data:[{attachmentType:'note',identityKey:'example',payload:{text:'<img>'}}]};
+      }
+      if(method==='thread/attachmentOwner/list'){
+        assert.equal(params.identityKey,'example');
+        assert.equal(params.threadId,undefined);
+        result={data:[{threadId:'owner-id',archived:true}]};
+      }
+      if(method==='host/aside'){
+        if(params.action==='open')result={key:'temp-key'};
+        if(params.action==='send'){
+          assert.equal(params.key,'temp-key');
+          result={busy:true,text:'partial'};
+        }
+        if(params.action==='read')result={busy:false,text:'temporary answer'};
+      }
+      if(method==='thread/timeline/list')result={data:[{type:'turnStarted',position:3,turnId:'t'}]};
+      if(method==='thread/queue/list')result={data:[{id:'q1',input:[{type:'text',text:'fixture queue entry'}]}]};
+      if(method==='thread/metadata/list')result={data:[],unavailableTurnIds:['missing-id']};
       ws.send(JSON.stringify({id,type:'rpc/result',result}));
     });
     ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
@@ -144,6 +164,50 @@ try{
   page.once('dialog',dialog=>dialog.accept());
   await page.getByText('会话消毒（完整导入）',{exact:true}).click();
   await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='older');
+  await row('first').click({button:'right'});
+  await page.getByText('会话分组',{exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept('分组测试'));
+  await page.getByText('新建分组并移入',{exact:true}).click();
+  await page.locator('.sidebar-project-row').filter({hasText:'分组测试'}).waitFor();
+  await page.keyboard.press('Escape');
+  for(const [id,expected] of [['timeline','3 · 回合开始'],['queue','fixture queue entry'],['metadata','missing-id'],['attachments','note · example']]){
+    await prompt.fill('/'+id);
+    await page.locator('[data-autocomplete-id="'+id+'"]').click();
+    const panel=page.locator('dialog.item-reader');
+    await panel.getByText(expected,{exact:id!=='metadata'}).waitFor();
+    if(id==='attachments'){
+      await panel.locator('summary').last().click();
+      await panel.getByText('查看关联会话').click();
+      await panel.getByText('已归档 · owner-id').waitFor();
+      assert.equal(await panel.locator('img').count(),0);
+    }
+    await page.keyboard.press('Escape');
+    await panel.waitFor({state:'detached'});
+  }
+  for(const id of ['temporary','btw','recap']){
+    await prompt.fill('/'+id);
+    await page.locator('[data-autocomplete-id="'+id+'"]').click();
+    const panel=page.locator('dialog.aside-dialog');
+    if(id==='recap')await panel.getByText('本地摘录',{exact:false}).waitFor();
+    else{
+      await panel.locator('textarea').fill('offline fixture');
+      await panel.getByText('发送问题').click();
+      await panel.getByText('temporary answer').waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await panel.waitFor({state:'detached'});
+    assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),'older');
+  }
+  await prompt.fill('归档前的草稿');
+  const notify=(method,params)=>page.evaluate(([method,p])=>window.__codexWebuiDebug.notify(method,p),[method,params]);
+  await notify('thread/readState/changed',{threadId:'first',readState:{revision:'v2',firstUnread:{}}});
+  await page.locator('.thread-item.thread-unread[data-id="first"]').waitFor();
+  await notify('thread/archived',{threadId:'older'});
+  await row('older').waitFor({state:'detached'});
+  await notify('thread/unarchived',{threadId:'older'});
+  await page.evaluate(()=>window.__codexWebuiDebug.notify('thread/deleted',{threadId:'first'}));
+  await row('first').waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}

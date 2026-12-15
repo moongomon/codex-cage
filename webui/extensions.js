@@ -56,9 +56,13 @@ export function mcpValue(url){
   return {url:parsed.href};
 }
 export async function mcpAction({action,name,url,version},request){
-  const current=(await request('config/read',{})).config.mcp_servers||{};
+  if(action!=='list'&&['cage_memory','cage_station'].includes(name))throw Error('默认本地服务由工作站管理');
+  const snapshot=await request('config/read',{includeLayers:true});
+  const current=snapshot.config.mcp_servers||{};
+  const user=snapshot.layers?.find(l=>l.name.type==='user'&&!l.name.profile&&!l.disabledReason);
   if(action==='list')return Object.entries(current).map(([name,value])=>{
     const entry={name,version:checksum(value),editable:false};
+    if(['cage_memory','cage_station'].includes(name))return entry;
     try{
       if(Object.keys(value).every(k=>k==='url'))Object.assign(entry,mcpValue(value.url),{editable:true});
     }catch{}
@@ -70,7 +74,7 @@ export async function mcpAction({action,name,url,version},request){
   if(!['add','edit','remove'].includes(action))throw Error('操作无效。');
   if(action==='edit'&&Object.keys(current[name]).some(key=>key!=='url'))throw Error('请在配置文件中编辑高级选项。');
   const value=action==='remove'?null:mcpValue(url);
-  const result=await request('config/value/write',{keyPath:'mcp_servers.'+name,value,mergeStrategy:'replace'});
+  const result=await request('config/value/write',{keyPath:'mcp_servers.'+name,value,mergeStrategy:'replace',...(user?.version?{expectedVersion:user.version}:{})});
   if(result.overriddenMetadata)throw Error('配置已保存，但被其他配置覆盖。');
   await request('config/mcpServer/reload',{});
   return {ok:true};

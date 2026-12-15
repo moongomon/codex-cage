@@ -122,7 +122,7 @@ console.log(JSON.stringify({terminal,independentTerminals,sideTask,sideTaskNavig
 await browser.close();
 if(errors.length||!terminal.panelVisible||!terminal.hostVisible||terminal.connected!=='true'||terminal.title!=='Terminal'||!terminal.hasOutputLine)process.exit(1);
 if(!independentTerminals.sideHasSide||independentTerminals.sideHasBottom||!independentTerminals.bottomHasBottom||independentTerminals.bottomHasSide)process.exit(1);
-if(!sideTask.panelVisible||sideTask.title!=='Side tasks'||sideTask.taskTitle!=='gpt-5.6-terra'||sideTask.taskBody!=='Checking redirects'||sideTask.taskStatus!=='running')process.exit(1);
+if(!sideTask.panelVisible||sideTask.title!=='Side tasks'||sideTask.taskTitle!=='gpt-5.6-terra'||sideTask.taskBody!=='gpt-5.6-terra · medium · Checking redirects'||sideTask.taskStatus!=='running')process.exit(1);
 if(sideTaskNavigation.activeId!=='child-thread'||sideTaskNavigation.storedId!=='child-thread'||sideTaskNavigation.heading!=='gpt-5.6-terra'||sideTaskNavigation.response!=='Child task result')process.exit(1);
 if(failedSideTaskNavigation.activeId!=='child-thread'||failedSideTaskNavigation.storedId!=='child-thread'||failedSideTaskNavigation.heading!=='gpt-5.6-terra'||!failedSideTaskNavigation.toast.includes('Unexpected RPC thread/read')||failedSideTaskNavigation.disabled||failedSideTaskNavigation.busy!==null)process.exit(1);
 if(!restoredTerminal.panelVisible||!restoredTerminal.hasOutputLine)process.exit(1);

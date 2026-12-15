@@ -13,48 +13,80 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
-    "session": "session-tools local-memory server-security rendering",
+    "models": "model-options model-limits ui-core goals server-security",
+    "session": "command-tools realtime session-tools local-memory server-security rendering",
     "memory": "local-memory memory-model memory-chaos",
-    "extensions": "extensions ui-core server-security model-limits",
-    "tasks": "task-center account-hub",
+    "extensions": "extensions ui-core server-security model-limits settings-catalog mcp-workbench extension-catalog",
+    "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
-    "accounts": "account-hub account-health quota-history profile-security profile-service",
+    "accounts": "native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
     "history": "thread-import shared-conversations history-mcp turn-working",
-    "queue": "turn-queue turn-working",
+    "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
-    "files": "file-search file-service folders image-service",
+    "files": "file-streams file-search file-service folders image-service",
     "git": "project-service git-tools review-service review-state workspace-context",
-    "schedules": "schedules",
+    "schedules": "schedules station-mcp",
     "ui": "ui-core codex-surfaces codex-icons standard-controls",
     "auth": "server-security password-store",
-    "bridge": "server-security bridge-errors",
+    "bridge": "migration server-security bridge-errors protocol-ui history-reader",
     "browser": "browser-panel",
     "terminal": "terminal-service",
     "tools": "",
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "models": "model-options",
+    "bridge": "migration protocol-ui history-reader",
     "ui": "usability panel-resize controls dialog-loading",
     "auth": "usability",
     "browser": "browser-tools",
-    "session": "session-tools",
+    "session": "command-tools realtime session-tools",
     "schedules": "schedules",
-    "extensions": "extensions",
+    "extensions": "extensions settings-catalog mcp-workbench extension-catalog",
     "git": "git-panel",
-    "tasks": "task-center",
+    "tasks": "task-center execution-events",
     "goals": "goals",
     "working": "working-indicator",
-    "accounts": "enroll",
+    "accounts": "native-remote enroll",
     "history": "history-drafts questions",
     "drafts": "history-drafts file-download",
-    "queue": "history-drafts questions",
-    "files": "file-download image-gestures",
+    "queue": "native-records history-drafts questions",
+    "files": "file-streams file-download image-gestures",
 }
 EXTRA = {
+    "live-service": "session files",
+    "file-streams": "files session",
+    "live-panel": "session",
+    "pcm-capture": "session",
+    "command-tools": "session",
+    "realtime": "session",
+    "model-params": "models queue history drafts",
+    "model-options": "models",
+    "configuration": "models",
+    "config-fields": "models",
+    "workspace-config": "models extensions",
+    "settings-catalog": "extensions models bridge",
+    "git-defaults": "git",
     "browser-tools": "browser",
     "image-viewer": "files ui",
     "session-tools": "session",
+    "runtime-policy": "bridge memory",
+    "migration": "bridge",
+    "local-report": "bridge extensions",
+    "protocol-ui": "bridge extensions",
+    "turn-pages": "bridge",
+    "history-reader": "bridge history",
+    "thread-events": "bridge history",
+    "thread-groups": "bridge history ui",
+    "native-records": "queue bridge",
+    "thread-records": "bridge history queue tasks",
+    "aside": "bridge history",
+    "temporary-threads": "bridge history",
+    "station-mcp": "schedules accounts",
+    "station-account": "accounts",
+    "credit-summary": "accounts",
+    "station-stdio": "schedules",
     "rendering": "session",
     "model-limits": "extensions",
     "local-memory": "session memory",
@@ -64,6 +96,8 @@ EXTRA = {
     "service-worker": "session",
     "manifest": "session",
     "extensions": "extensions",
+    "mcp-workbench": "extensions",
+    "extension-catalog": "extensions",
     "text-files": "extensions files session",
     "git-tools": "git",
     "git-panel": "git",
@@ -71,10 +105,12 @@ EXTRA = {
     "panel-kit": "git session extensions schedules browser",
     "standard-controls": "ui auth git session extensions schedules browser goals tasks history",
     "task-center": "tasks",
+    "execution-events": "tasks",
     "goals": "goals",
     "turn-clock": "working",
     "live-session-service": "working",
-    "account-hub": "accounts",
+    "native-remote": "accounts",
+    "account-hub": "accounts extensions",
     "account-health": "accounts",
     "remote-hosts": "accounts",
     "account-routing": "accounts history",
@@ -124,7 +160,10 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
-    "extensions": ("skillsuggestions", "host/skill", "host/mcp", "persistent"),
+    "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
+    "session": ("command-tools", "shortcuts", "copyreply", "exportconversation", "voicesessions", "host/voice", "realtime", "liveevent"),
+    "models": ("modeloptions", "modelpreferences", "host/preferences", "configuredrpc", "turn/settings/update", "configurationpanel"),
+    "extensions": ("extensioncatalog", "updatecatalog", "app/list/updated", "host/catalog", "mcpstreams", "mcpsubscribe", "mcpnotification", "mcp-workbench", "skillroots", "settingscatalog", "pluginview", "featureset", "skillsuggestions", "host/skill", "host/mcp", "persistent"),
     "tasks": ("taskcenter", "task-center", "/api/tasks"),
     "goals": ("goals.", "thread/goal/", "goalbutton"),
     "working": (
@@ -135,12 +174,12 @@ HINTS = {
         "activeturnid",
         "turn-clock",
     ),
-    "accounts": ("profile", "accountswitcher", "account-hub"),
+    "accounts": ("nativeremote", "host/remote", "profile", "accountswitcher", "account-hub", "localaccount", "showusage", "station-account"),
     "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
     "history": ("historypages", "threadsearch", "cage/", "openthread", "thread/list"),
-    "queue": ("queue", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
+    "queue": ("queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),
-    "files": ("/api/files", "uploadroot", "filetree"),
+    "files": ("host/files", "filestreams", "/api/files", "uploadroot", "filetree"),
     "schedules": ("schedules",),
     "terminal": ("terminal",),
     "browser": ("browserpanel", "browserurl"),
@@ -248,6 +287,9 @@ def plan(paths, scopes, level="related"):
                 )
         if path in ("scripts/accounts.py", "scripts/account_broker.py"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
+        if path in ("scripts/account_broker.py", "webui/public/account-switcher.js"):
+            python.add(PYTHON["account_broker"])
+            scopes.add("accounts")
         if path == "scripts/account_update.py":
             python.add(PYTHON["continuation"])
         if path.startswith("webui/tests/resilience/"):
@@ -261,6 +303,21 @@ def plan(paths, scopes, level="related"):
             continue
         if path.startswith("webui/tests/"):
             file = Path(path).name
+            if file == "state-graph.js":
+                for suite in (WEB / "tests/resilience").glob("*.test.js"):
+                    if "../state-graph.js" in suite.read_text():
+                        resilience.add("./tests/resilience/" + suite.name)
+                continue
+            if file == "offline-workbench.mjs":
+                browser.update(("command-tools", "execution-events", "extension-catalog",
+                                "file-streams", "migration", "model-options", "native-records",
+                                "native-remote", "realtime", "settings-catalog", "mcp-workbench"))
+                continue
+            if file in ("native-workbench.mjs", "fixture-elicitation.mjs"):
+                scopes.update(("bridge", "queue", "session", "files", "accounts", "models",
+                               "extensions", "history", "memory"))
+                print("Separate local Codex fixtures: bun run test:native and bun run test:profiles")
+                continue
             if file in unit_files.values():
                 units.add(file.split(".")[0])
                 include_resilience(file.split(".")[0])

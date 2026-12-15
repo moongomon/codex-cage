@@ -1,8 +1,9 @@
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 const turns=[{id:'t',status:'completed',items:[{id:'m',type:'userMessage',content:[{type:'text',text:'问题'}]},{id:'a',type:'agentMessage',text:'测试答案'}]}];
-let saved=false,hold,listing,filename="file.md";
+let external=false,saved=false,hold,listing,filename="file.md";
 await withPanel(async(method,p,thread,send)=>{
+  if(method==='account/rateLimits/read')return {rateLimits:{primary:{windowDurationMins:300,usedPercent:100}},rateLimitResetCredits:{availableCount:2}};
   if(method==='thread/list')return {data:[thread,{...thread,id:'second',name:'Second'}]};
   if(method==='thread/read'&&hold&&p.includeTurns)await hold.promise;
   if(method==='thread/read')return {thread:{...thread,id:p.threadId,turns:p.threadId==='second'?[]:turns}};
@@ -10,13 +11,21 @@ await withPanel(async(method,p,thread,send)=>{
   if(method==='host/memory')return {provider:p.provider??'builtin',capture:p.capture??true,enabled:p.enabled??true,items:[{id:1,scope:'global',target:'',text:'记忆内容',enabled:true}]};
   if(method==='thread/prediction/request')send('thread/prediction/updated',{...p,result:{type:'completed',text:'下一条建议'}});
   if(method==='host/text'){
-    if(p.action==='read')return {content:'old',version:'v1'};
+    if(p.action==='read')return {content:'old',version:external?'outside':'v1'};
     saved=p.content==='new'&&p.version==='v1';return {version:'v2'};
   }
 },async(page,calls,send)=>{
   await page.evaluate(()=>{
     window.SpeechRecognition=class{start(){this.onresult({results:[[{transcript:'测试录音'}]]});this.onend()}};
   });
+  await page.fill('#prompt','/usage');
+  await page.locator('[data-autocomplete-id=usage]').click();
+  await page.getByText('可用重置次数 2').waitFor();
+  await page.getByText('5 小时剩余 0%').waitFor();
+  await page.keyboard.press('Escape');
+  await page.fill('#prompt','/voice');
+  await page.locator('[data-autocomplete-id=voice]').click();
+  assert.equal(await page.inputValue('#prompt'),'测试录音');
   await page.fill("#prompt","项目记住：运行测试");
   await page.click("#sendButton");
   await page.waitForFunction(()=>!document.querySelector("#prompt").value);
@@ -76,6 +85,12 @@ await withPanel(async(method,p,thread,send)=>{
   await page.locator('.file-actions').getByText('预览').click();
   await page.locator('#filePreviewContent strong').waitFor();await page.keyboard.press('Escape');
   await page.locator('.file-actions').getByText('编辑').click();await page.fill('#textEditor textarea','new');
+  const watch=calls.find(c=>c.method==='host/files'&&c.params.action==='watch');
+  external=true;
+  send('host/files',{key:watch.params.key,event:'changed',paths:['file.md']});
+  await page.getByText(/文件已在外部更改/).waitFor();
+  assert.equal(await page.inputValue('#textEditor textarea'),'new');
+  external=false;
   await page.keyboard.press('Control+s');await page.getByText('已保存',{exact:true}).waitFor();
   assert(saved);
   await page.keyboard.press('Escape');

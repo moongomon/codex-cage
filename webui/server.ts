@@ -1,3 +1,18 @@
+import {localOnlyFlags,checkThreadConfig} from './runtime-policy.js';
+import {QueueGuard,metadataPatch,nativeProjects} from './native-records.js';
+import {Migration} from './migration.js';
+import {NativeRemote} from './native-remote.js';
+import {FileStreams} from './file-streams.js';
+import {VoiceSessions} from './live-service.js';
+import {appInfo,changePlugin,extensionCatalog} from './extension-catalog.js';
+import {SkillRoots,McpStreams,mcpInspect,inventory} from './mcp-workbench.js';
+import {safeNotification,StartupWarnings} from './public/protocol-ui.js';
+import {pluginView} from './settings-catalog.js';
+import {StationAccount} from './station-account.js';
+import {workspaceConfig} from "./workspace-config.js";
+import {TemporaryThreads} from './temporary-threads.js';
+import {stationService} from "./station-mcp.js";
+import {recentThread,alreadySent} from './turn-pages.js';
 import {RemoteHosts} from './remote-hosts.js';
 import {importThread} from "./thread-import.js";
 import {ThreadProjects} from './thread-projects.js';
@@ -117,6 +132,7 @@ const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
 const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+const localAccount=new StationAccount(codexHome);
 const quotaHistory=worker?new QuotaHistory(codexHome):null;
 const accountHealth=worker?new AccountHealth(codexHome):null;
 if(accountHealth)setInterval(()=>{
@@ -126,6 +142,7 @@ let codexSessionsRoot = resolve(codexHome, "sessions");
 let seq = 1;
 let codex: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = "";
+const startupWarnings=new StartupWarnings();
 let connected = false;
 let shuttingDown = false;
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,7 +157,8 @@ function startCodex() {
   if (codex && codex.exitCode === null) return;
   serverStartedAt = Date.now();
   const memoryConfig='mcp_servers.cage_memory={command='+JSON.stringify(process.execPath)+',args=['+JSON.stringify(join(appRoot,'memory-stdio.js'))+']}';
-  const child = spawn("codex", ["-c",memoryConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
+  const stationConfig="mcp_servers.cage_station={command="+JSON.stringify(process.execPath)+",args="+JSON.stringify([join(appRoot,"station-stdio.js"),station?.socket])+"}";
+  const child = spawn("codex", [...localOnlyFlags,"-c",memoryConfig,"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -166,6 +184,11 @@ function startCodex() {
   child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
     connected = false;
+    startupWarnings.clear();
+    temporary.reset();
+    voiceSessions.reset();fileStreams.reset();nativeRemote.reset();migration.reset();
+    skillRoots.reset();mcpStreams.entries.clear();
+    localAccount.reset();
     accountHealth?.turns.clear();
     if (!hub) turnQueue.disconnected();
     accountLoader.invalidate();
@@ -211,8 +234,9 @@ const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cag
 async function request(method: string, params: any = {}): Promise<any> {
   return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
 }
+const searches=new Map<number,{key:string,method:string}>();
 async function nativeRequest(method: string, params: any = {}) {
-  if (worker && ["thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
+  if (worker && ["thread/queue/add","thread/queue/start","thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
     const info = await request("account/read");
     if (!info.account && info.requiresOpenaiAuth !== false) {
       broadcast({type:"codex/notification",payload:{method:"host/loginRequired",params:{}}});
@@ -225,7 +249,7 @@ async function nativeRequest(method: string, params: any = {}) {
   }
   const capture=params.cageCapture===true;
   if(capture){params={...params};delete params.cageCapture}
-  if(method==='turn/start' && params.threadId){
+  if(method==='turn/start' && params.threadId&&!temporary.has(params.threadId)){
     try{
       if(!params.cwd)params={...params,cwd:(await request('thread/read',{threadId:params.threadId,includeTurns:false})).thread.cwd};
       params=await localMemory().attach(params);
@@ -235,7 +259,18 @@ async function nativeRequest(method: string, params: any = {}) {
     }
   }
   const id = seq++;
-  sendRaw({ id, method, params });
+  if(method==='thread/search/stream/cancel'||method==='thread/search/cancel'){
+    const entry=[...searches].find(([,row])=>row.key===params.requestId&&row.method+'/cancel'===method);
+    if(!entry)return {};
+    params={requestId:entry[0]};
+  }
+  if(method==='thread/search/stream'||(method==='thread/search'&&params.searchKey)){
+    const {searchKey,...options}=params;
+    if(typeof searchKey!=='string'||!/^[a-f0-9-]{36}$/.test(searchKey))throw Error('Invalid search key');
+    params=options;
+    searches.set(id,{key:searchKey,method});
+  }
+  try{sendRaw({ id, method, params })}catch(error){searches.delete(id);throw error}
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -249,7 +284,7 @@ async function nativeRequest(method: string, params: any = {}) {
       },
       reject: (error) => { clearTimeout(timer); reject(error); },
     });
-  });
+  }).finally(()=>searches.delete(id));
 }
 
 async function initialize() {
@@ -266,14 +301,34 @@ async function initialize() {
 const storage = hub ? null : accountState(homeDir,codexHome,worker);
 const taskCenter=new TaskCenter(hub?null:join(codexHome,"codex-cage","tasks.json"));
 const schedules = new Schedules(storage?.daily,reviewRoots,request);
+const skillRoots=new SkillRoots(browseRoots,request);
+const migration=new Migration(request,{home:homeDir,codexHome,roots:reviewRoots});
+const nativeRemote=new NativeRemote(request,process.env.CAGE_EXEC_ENVIRONMENTS_FILE);
+const fileStreams=new FileStreams(request,reviewRoots);
+const voiceSessions=new VoiceSessions(request);
+const mcpStreams=new McpStreams(request);
+const station=hub?null:stationService(schedules,accountHealth,localAccount);
 setInterval(()=>{if(storage && connected) void schedules.tick().catch(console.error);},15000).unref();
 const turnQueue = new TurnQueue(
   (params:any) => request("turn/start",{...params,cageCapture:true}),
   (params:any) => broadcast({ type:"codex/notification", payload:{method:"host/queue",params} }),
   storage?.queue
 );
+const queueGuard=new QueueGuard(request,turnQueue);
 const editMessage = createMessageEditor(request,turnQueue);
+const temporary=new TemporaryThreads(request);
+setInterval(()=>temporary.sweep(),60000).unref();
 function handleCodex(message: any) {
+  nativeRemote.observe(message);
+  if(migration.observe(message)||fileStreams.observe(message)||voiceSessions.observe(message))return;
+  if(message.method==='app/list/updated'){
+    broadcast({type:'codex/notification',payload:{method:message.method,params:{data:(message.params?.data||[]).map(appInfo)}}});
+    return;
+  }
+  if(message.method==='mcpServer/event/stream/notification')return mcpStreams.forward(message.params);
+  if(message.method&&temporary.observe(message,message.id===undefined?null:()=>{
+    sendRaw({id:message.id,error:{code:-32601,message:'Interactive requests unavailable in temporary mode'}});
+  }))return;
   if(worker && accessToken && message.id!==undefined && message.method==='item/tool/call'
       && historyTools.some(t=>t.name===message.params?.tool) && !message.params.namespace){
     const child=codex;
@@ -281,6 +336,11 @@ function handleCodex(message: any) {
       if(child && codex===child && !shuttingDown)sendRaw({id:message.id,result});
     }).catch(()=>console.warn('History tool reply unavailable'));
     return;
+  }
+  if(message.method==='thread/search/partial'){
+    const key=searches.get(message.params.requestId)?.key;
+    if(!key)return;
+    message.params.requestId=key;
   }
   accountHealth?.observe(message);
   attention.observe(message);
@@ -295,11 +355,15 @@ function handleCodex(message: any) {
     }
   }
   if (message.id !== undefined && message.method) {
-    broadcast({ type: "codex/request", payload: message });
+    broadcast({ type: "codex/request", payload: attention.pending.get(message.id) });
     return;
   }
   if (message.method) {
-    if (["account/updated","account/login/completed"].includes(message.method)) accountLoader.invalidate();
+    if (["account/updated","account/login/completed"].includes(message.method)){
+      accountLoader.invalidate();
+      if(message.method==="account/updated"||message.params?.success)localAccount.reset();
+      else if(localAccount.login?.id===message.params?.loginId)localAccount.login=null;
+    }
     if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
     if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
@@ -315,7 +379,8 @@ function handleCodex(message: any) {
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
     if (message.method === "turn/completed") notifyNtfyTurnCompleted(message.params || {});
-    broadcast({ type: "codex/notification", payload: message });
+    if(!clients.size&&!sseClients.size)startupWarnings.observe(message);
+    broadcast({ type: "codex/notification", payload: safeNotification(message) });
   }
 }
 
@@ -381,12 +446,18 @@ function broadcast(data: any) {
   for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
 }
 
-async function dispatchBrowserMessage(message: any) {
+async function dispatchBrowserMessage(message: any, client?: WebSocket) {
   const id = message?.id;
   if (message?.type === "rpc") {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
-      const params = message.params || {};
+      const params = message.method==='thread/metadata/update'?metadataPatch(message.params||{}):message.params || {};
+      if(['thread/start','thread/resume'].includes(message.method))checkThreadConfig(params.config);
+      if(message.method==='turn/settings/update'){
+        const allowed=['threadId','turnId','model','effort','serviceTier','summary'];
+        if(!params.threadId||!params.turnId||Object.keys(params).some(k=>!allowed.includes(k)))
+          throw Error('请选择正在运行的回合和支持的参数');
+      }
       if (worker && message.method === "account/logout" && turnQueue.hasWork()) {
         throw Error("请先完成当前账号的任务并处理待发队列。");
       }
@@ -394,7 +465,7 @@ async function dispatchBrowserMessage(message: any) {
         params.cwds = (params.cwds || []).map((cwd:string) => resolveBrowsePath(cwd,browseRoots));
       }
       if (message.method === "thread/fork") {
-        for (const key of Object.keys(params)) if (!["threadId","lastTurnId","beforeTurnId","cwd"].includes(key)) throw Error("Invalid fork option");
+        for (const key of Object.keys(params)) if (!["threadId","lastTurnId","beforeTurnId","cwd","excludeTurns","deferGoalContinuation"].includes(key)) throw Error("Invalid fork option");
         if(params.cwd)params.cwd=resolveBrowsePath(params.cwd,reviewRoots);
         if(params.lastTurnId&&params.beforeTurnId)throw Error("请指定一个分叉位置。");
       }
@@ -403,24 +474,49 @@ async function dispatchBrowserMessage(message: any) {
         if(!auth.account&&auth.requiresOpenaiAuth!==false)throw Error("请先登录当前账号。");
       }
       if(message.method==='host/queue' && params.action==='retry'){
-        const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:true});
-        if(thread.turns.some((turn:any)=>turn.items.some((item:any)=>item.type==='userMessage'&&item.clientId===params.id))){
+        const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:false});
+        if(await alreadySent(request,params.threadId,params.id)){
           throw Error('这条消息已发送，请删除重复的待发记录。');
         }
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       if(message.method==='host/memory'&&params.topic)throw Error('自动记忆仅由回合钩子写入。');
-      if(message.method==='account/rateLimits/read'&&params.includeUsageHistory===true){
-        const usage=await request(message.method,{});
-        const estimate=await quotaHistory?.summary(usage).catch(()=>null);
-        return {type:'rpc/result',id,result:{...usage,cageUsageEstimate:estimate}};
+      if(message.method==='account/logout')localAccount.reset();
+      if(message.method==='account/rateLimits/read'){
+        const result=await localAccount.capture(request,params.includeUsageHistory===true?quotaHistory:null,params.includeUsageHistory===true);
+        return {type:'rpc/result',id,result};
       }
-      const result = message.method === 'host/memory' ? await localMemory().change(params)
+      if(['host/catalog','plugin/install','plugin/uninstall'].includes(message.method)){
+        try{
+          const result=message.method==='host/catalog'?await extensionCatalog(request,params,browseRoots)
+            :await changePlugin(request,message.method,params,browseRoots);
+          return {type:'rpc/result',id,result};
+        }catch(error){
+          throw Error('目录操作未完成，请刷新并检查来源、权限或配置版本。');
+        }
+      }
+      const result = message.method==='host/nativeQueue'||(message.method==='host/queue'&&['add','retry'].includes(params.action))?await queueGuard.change(message.method,params)
+        : message.method==='host/nativeProjects'?await nativeProjects(request,params.cursor)
+        : message.method==='host/migration'?await migration.change(client,params)
+        : message.method==='host/remote'?await nativeRemote.change(client,params)
+        : message.method==='host/files'?await fileStreams.change(client,params)
+        : message.method==='host/voice'?await voiceSessions.change(client,params)
+        : message.method==='host/preferences'?await workspaceConfig(request,params,['read','hooks','features','featureSet'].includes(params.action)&&params.cwd?resolveBrowsePath(params.cwd,browseRoots):undefined)
+        : ['plugin/installed','plugin/list','plugin/read'].includes(message.method)?pluginView(await request(message.method,params))
+        : message.method==='thread/prepareApprovedPlan'?await request(message.method,{threadId:params.threadId,markdown:params.markdown})
+        : message.method==='host/aside'?await temporary.change(params)
+        : message.method==='thread/read'&&params.cageRecent===true ? await recentThread(request,params.threadId)
+        : message.method === 'host/memory' ? await localMemory().change(params)
         : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
         : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
         : message.method === "host/edit" ? await editMessage(params)
-         : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
+        : message.method==='host/skill'&&['roots','setRoots'].includes(params.action)?await skillRoots.update(params)
+        : message.method==='mcpServerStatus/list'?inventory(await request(message.method,params))
+        : message.method==='host/mcp'&&['resource','invoke'].includes(params.action)?await mcpInspect(params,request)
+        : message.method==='host/mcp'&&params.action==='subscribe'?await mcpStreams.start(client,params)
+        : message.method==='host/mcp'&&params.action==='unsubscribe'?await mcpStreams.stop(client,params.subscriptionId)
+        : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
         : message.method === "host/mcp" ? await mcpAction(params,request)
         : message.method === "host/text" ? textFile(params,reviewRoots)
         : message.method === "host/schedules" ? await schedules.change(params)
@@ -448,13 +544,13 @@ async function dispatchBrowserMessage(message: any) {
     }
   }
   if (message?.type === "codex/response") {
-    if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+    if (!attention.accepts(message.requestId)) throw new Error("Invalid or expired Codex request id");
     sendRaw({ id: message.requestId, result: message.result });
     attention.pending.delete(message.requestId);
     return { type: "ack" };
   }
   if (message?.type === "codex/error") {
-    if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
+    if (!attention.accepts(message.requestId)) throw new Error("Invalid or expired Codex request id");
     sendRaw({ id: message.requestId, error: message.error });
     attention.pending.delete(message.requestId);
     return { type: "ack" };
@@ -464,7 +560,7 @@ async function dispatchBrowserMessage(message: any) {
 }
 
 async function handleClient(client: WebSocket, message: any) {
-  try { client.send(JSON.stringify(await dispatchBrowserMessage(message))); }
+  try { client.send(JSON.stringify(await dispatchBrowserMessage(message,client))); }
   catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
 }
 
@@ -734,12 +830,16 @@ const server = createServer(async (req, res) => {
   if (worker && url.pathname === "/api/profile/login" && req.method === "POST") {
     res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
     try {
-      const identity = await request("account/read");
-      if (identity.account) throw Error("Account is in use");
-      const result = await request("account/login/start",{type:"chatgpt"});
-      if (result.type !== "chatgpt" || new URL(result.authUrl).protocol !== "https:") throw Error("Unexpected login response");
-      res.end(JSON.stringify({url:result.authUrl}));
-    } catch { res.end(JSON.stringify({error:"无法启动登录，请检查当前账号或在终端运行 codex login。"})); }
+      const body=await readJsonBody(req,1024);
+      if(body.action!==undefined&&body.action!=='cancel')throw Error();
+      const result=body.action==='cancel'?await localAccount.cancel(request,body.token):await localAccount.start(request);
+      res.end(JSON.stringify(result));
+    } catch {res.end(JSON.stringify({error:"登录操作失败，请检查工作站状态后重试。"}))}
+    return;
+  }
+  if(worker && url.pathname==="/api/profile/notices" && req.method==="GET"){
+    res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
+    res.end(JSON.stringify(localAccount.notices()));
     return;
   }
   if (url.pathname === "/api/events") {
@@ -759,6 +859,7 @@ const server = createServer(async (req, res) => {
     res.write("retry: 1000\n\n");
     sseClients.add(res);
     res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting" })}\n\n`);
+    startupWarnings.connect((text:string)=>res.write(`data: ${text}\n\n`));
     req.on("close", () => sseClients.delete(res));
     return;
   }
@@ -1088,11 +1189,12 @@ server.on("upgrade", (req, socket, head) => {
 wss.on("connection", (client) => {
   clients.add(client);
   client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting" }));
+  startupWarnings.connect((text:string)=>client.send(text));
   client.on("message", (raw) => {
     try { handleClient(client, JSON.parse(String(raw))); }
     catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
   });
-  client.on("close", () => clients.delete(client));
+  client.on("close", () => {clients.delete(client);mcpStreams.close(client);voiceSessions.close(client);fileStreams.close(client);nativeRemote.close(client);migration.close(client)});
 });
 terminalWss.on("connection", (client, req) => {
   let terminal: ReturnType<typeof createTerminalSession> | null = null;
@@ -1165,6 +1267,7 @@ server.listen(port, host, () => {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  station?.close();
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = null;

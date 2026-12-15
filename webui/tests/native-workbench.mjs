@@ -1,0 +1,396 @@
+// Manual offline integration. Real WebUI and Codex subprocesses, only a local
+// synthetic model. Do not inherit API keys, workstation endpoints or user HOME.
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {randomUUID,randomBytes} from 'node:crypto';
+import {chmodSync,cpSync,mkdtempSync,mkdirSync,rmSync,writeFileSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+
+const root=mkdtempSync(join(tmpdir(),'native-workbench-')),cwd=join(root,'fixture'),codexHome=join(root,'.codex');
+const key=randomUUID(),authorization='Basic '+Buffer.from('codex:'+key).toString('base64');
+const profilesMode=process.argv.includes('--profiles');
+const calls=[],events=[],requests=[],pending=new Map();
+let seq=0,ws,app,hold,launchTerminal=false;
+const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+  if(new URL(req.url).pathname!=='/v1/responses'||req.method!=='POST')return new Response('unknown',{status:404});
+  const body=await req.json();
+  calls.push(body);
+  const id='resp_'+calls.length;
+  const text=body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified':'Synthetic response '+calls.length;
+  const executing=launchTerminal;
+  launchTerminal=false;
+  const item=executing?{type:'function_call',id:'fc_'+calls.length,call_id:'call_'+calls.length,
+    name:'exec_command',arguments:JSON.stringify({cmd:'sleep 25',yield_time_ms:100,login:false}),status:'completed'}:{id:'msg_'+calls.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]};
+  const stream=[
+    {type:'response.created',response:{id,status:'in_progress'}},
+    {type:'response.output_item.added',output_index:0,item:{...item,status:'in_progress',content:[]}},
+    ...(executing?[]:[{type:'response.output_text.delta',item_id:item.id,output_index:0,content_index:0,delta:text}]),
+    {type:'response.output_item.done',output_index:0,item},
+    {type:'response.completed',response:{id,status:'completed',output:[item],usage:{input_tokens:10,output_tokens:2,total_tokens:12}}}
+  ].map(obj=>'event: '+obj.type+'\ndata: '+JSON.stringify(obj)+'\n\n').join('');
+  if(hold)await hold.promise;
+  return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
+}});
+async function until(check,description,timeout=30000){
+  const end=Date.now()+timeout;
+  while(Date.now()<end){
+    if(app?.exitCode!=null)throw Error('WebUI exited');
+    const result=await check();
+    if(result)return result;
+    await Bun.sleep(60);
+  }
+  throw Error('Timed out · '+description);
+}
+function rpc(method,params={}){
+  if(process.env.CAGE_FIXTURE_DEBUG)console.log(Date.now(),'RPC',method,params.action||'');
+  const id=++seq,p=Promise.withResolvers();
+  pending.set(id,p);
+  ws.send(JSON.stringify({type:'rpc',id,method,params}));
+  const timer=setTimeout(()=>p.reject(Error('No reply · '+method)),35000);
+  return p.promise.finally(()=>{clearTimeout(timer);pending.delete(id)});
+}
+const event=(method,match)=>until(()=>events.find(m=>m.method===method&&match(m.params))?.params,method);
+function file(path,content){
+  mkdirSync(path.slice(0,path.lastIndexOf('/')),{recursive:true});
+  writeFileSync(path,content);
+}
+async function start(){
+  mkdirSync(join(root,'tmp'));
+  file(cwd+'/CLAUDE.md','Synthetic project instructions');
+  file(cwd+'/folder/example.md','before');
+  file(codexHome+'/config.toml',[
+    'model_provider="fixture"','model="gpt-5.5"','approval_policy="on-request"','sandbox_mode="read-only"',
+    '[analytics]','enabled=false','[feedback]','enabled=false','[features]','memories=false','step_model_switching=true',
+    '[model_providers.fixture]','name="Local fixture"','wire_api="responses"','requires_openai_auth=false',
+    'base_url="http://127.0.0.1:'+model.port+'/v1"','request_max_retries=0','stream_max_retries=0',
+    '[mcp_servers.fixture]','command='+JSON.stringify(process.execPath),
+    'args='+JSON.stringify([profilesMode?'/app/tests/fixture-elicitation.mjs':join(import.meta.dir,'fixture-elicitation.mjs')]),
+    '[projects.'+JSON.stringify(profilesMode?'/home/dev/fixture':cwd)+']','trust_level="trusted"',
+  ].join('\n'));
+  if(!profilesMode)await startWorker();
+}
+async function startWorker(extra={}){
+  const port=await openPort();
+  const env={...localEnv(port),TMPDIR:join(root,'tmp'),CODEX_WEBUI_ACCESS_TOKEN:key,...extra};
+  app=spawn(process.execPath,['server.ts'],{cwd:join(import.meta.dir,'..'),env,stdio:['ignore','ignore','pipe']});
+  app.stderr.on('data',data=>{if(process.env.CAGE_FIXTURE_DEBUG)console.error(String(data).slice(0,300))});
+  await until(async()=>{
+    try{return (await (await fetch('http://127.0.0.1:'+port+'/api/health',{headers:{authorization}})).json()).codex}catch{return false}
+  },'worker startup',120000);
+  ws=new WebSocket('ws://127.0.0.1:'+port+'/ws',{headers:{authorization}});
+  ws.on('message',raw=>{
+    const msg=JSON.parse(String(raw));
+    if(msg.type==='codex/notification'){events.push(msg.payload);if(process.env.CAGE_FIXTURE_DEBUG)console.log(Date.now(),msg.payload.method)}
+    if(msg.type==="codex/request"){requests.push(msg.payload);if(process.env.CAGE_FIXTURE_DEBUG)console.log("request:",msg.payload.method)}
+    const p=pending.get(msg.id);
+    if(p)msg.type==='rpc/result'?p.resolve(msg.result):p.reject(Error(msg.error));
+  });
+  await once(ws,'open');
+  return 'http://127.0.0.1:'+port;
+}
+async function openPort(){
+  const socket=createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');
+  const port=String(socket.address().port);socket.close();await once(socket,'close');
+  return port;
+}
+function localEnv(port){
+  return {PATH:process.env.PATH,HOME:root,CODEX_HOME:codexHome,HOST:'127.0.0.1',PORT:port,
+    CODEX_WEBUI_CWD:cwd,CODEX_WEBUI_REVIEW_ROOT:cwd,
+    NO_PROXY:'127.0.0.1,localhost',HTTPS_PROXY:'http://127.0.0.1:1',HTTP_PROXY:'http://127.0.0.1:1'};
+}
+async function stop(child){
+  if(!child||child.exitCode!==null||child.signalCode)return;
+  const exit=once(child,'exit'),timer=setTimeout(()=>child.kill('SIGKILL'),8000);
+  child.kill('SIGTERM');
+  try{await exit}finally{clearTimeout(timer)}
+}
+async function profilesTest(){
+  if(!Bun.which('bwrap'))throw Error('The two-worker fixture requires bubblewrap on Linux');
+  const children=[],password=randomUUID();
+  cpSync(join(import.meta.dir,'../public'),join(root,'public'),{recursive:true});
+  async function launch(extra,profiles){
+    const port=await openPort();
+    // Reproduce the deployment's exact shared directory and upload paths,
+    // without mounting the developer's real home in either workstation.
+    const home='/home/dev',project=home+'/fixture';
+    const child=spawn('bwrap',['--die-with-parent','--ro-bind','/','/',
+      '--ro-bind',join(import.meta.dir,'..'),'/app','--bind',join(root,'public'),'/app/public','--bind',root,home,
+      '--tmpfs','/tmp','--dev','/dev','--proc','/proc','--chdir','/app',
+      '--',process.execPath,'server.ts'],{
+      env:{...localEnv(port),HOME:home,CODEX_HOME:home+'/.codex',CODEX_WEBUI_CWD:project,
+        CODEX_WEBUI_REVIEW_ROOT:project,...extra},stdio:['ignore','ignore','pipe']});
+    children.push(child);
+    child.stderr.on('data',data=>{if(process.env.CAGE_FIXTURE_DEBUG)console.error(String(data).slice(0,300))});
+    const url='http://127.0.0.1:'+port;
+    await until(async()=>{
+      if(child.exitCode!==null)throw Error('Fixture server exited');
+      try{
+        if(profiles)return (await fetch(url+'/')).ok;
+        const response=await fetch(url+'/api/health',{headers:{authorization:'Bearer '+extra.CODEX_WEBUI_ACCESS_TOKEN}});
+        return (await response.json()).codex;
+      }catch{return false}
+    },'profile startup',120000);
+    return {url,port:Number(port)};
+  }
+  try{
+    const profiles=[];
+    for(const id of ['default','work']){
+      const home=join(root,id),secret=randomBytes(32).toString('hex');
+      file(home+'/config.toml',await Bun.file(codexHome+'/config.toml').text());
+      const {port}=await launch({CODEX_HOME:'/home/dev/'+id,CAGE_ACCOUNT_WORKER:'true',CODEX_WEBUI_ACCESS_TOKEN:secret,
+        CODEX_WEBUI_BROWSER_URL:'http://127.0.0.1:1/'+id});
+      profiles.push({id,name:id,host:'127.0.0.1',port,secret,shared:true});
+    }
+    const memory=async(profile,params)=>{
+      const response=await fetch('http://127.0.0.1:'+profile.port+'/api/rpc',{method:'POST',
+        headers:{authorization:'Bearer '+profile.secret,'content-type':'application/json'},
+        body:JSON.stringify({id:1,method:'host/memory',params})});
+      const reply=await response.json();
+      assert.equal(reply.type,'rpc/result',reply.error);
+      return reply.result.items;
+    };
+    const note='Use metric units in fixture replies.';
+    const created=await memory(profiles[0],{action:'add',scope:'global',pinned:true,text:note});
+    assert.equal(created.length,1);
+    assert.deepEqual(await memory(profiles[1],{action:'list'}),created);
+    console.log('PASS shared memory visible from second worker');
+    const {url}=await launch({CAGE_PROFILES:JSON.stringify(profiles),CODEX_WEBUI_PASSWORD:password},true);
+    for(const name of ['account-switch','shared-conversations']){
+      const child=spawn(process.execPath,[join(import.meta.dir,name+'.e2e.mjs')],{
+        env:{...localEnv('0'),CAGE_FIXTURE_DEBUG:process.env.CAGE_FIXTURE_DEBUG,CAGE_LOCAL_FIXTURE:'1',CAGE_TEST_PASSWORD:password,CODEX_WEBUI_TEST_URL:url,
+          LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH,PLAYWRIGHT_BROWSERS_PATH:process.env.PLAYWRIGHT_BROWSERS_PATH||join(process.env.HOME,'.cache','ms-playwright'),
+          PLAYWRIGHT_EXECUTABLE_PATH:process.env.PLAYWRIGHT_EXECUTABLE_PATH},stdio:'inherit'});
+      assert.equal((await once(child,'exit'))[0],0,name);
+    }
+    assert.equal(calls.length,3);
+    for(const call of calls)assert(JSON.stringify(call.input).includes(note));
+    const [{id,version}]=created;
+    await memory(profiles[1],{action:'delete',id,version});
+    assert.deepEqual(await memory(profiles[0],{action:'list'}),[]);
+    console.log('PASS memory recall on all three turns and shared deletion');
+  }finally{await Promise.all(children.map(stop))}
+}
+async function singleTest(){
+  await assert.rejects(rpc('thread/start',{cwd,config:{features:{memories:true}}}),/记忆/);
+  const pref=(action,options={})=>rpc('host/preferences',{action,...options});
+  const {version}=await pref('read',{cwd});
+  const changes={model_verbosity:'high',review_model:'gpt-5.5',model_auto_compact_token_limit:100000,
+    compact_prompt:'Fixture compact prompt','agents.default_subagent_model':'gpt-5.5',
+    'agents.default_subagent_reasoning_effort':'medium','agents.max_depth':2,'agents.max_concurrent_threads_per_session':3};
+  await pref('write',{changes,version});
+  await assert.rejects(pref('write',{changes,version}),/配置已/);
+  const saved=await pref('read',{cwd});
+  for(const [k,v] of Object.entries(changes))assert.equal(saved.rows[k].value,v,k);
+  const providers=await pref('providers'),caps=await pref('capabilities');
+  if(process.env.CAGE_FIXTURE_DEBUG)console.log('fixture preferences',providers.data.map(p=>p.id),caps,saved.rows.model_verbosity);
+  for(const key of ['webSearch','imageGeneration'])assert.equal(typeof caps[key],'boolean');
+  assert(providers.data.some(p=>p.id==='fixture'));
+  console.log('PASS configuration round trip, stale write refusal and provider list');
+  const models=await rpc('model/list',{});
+  assert(models.data.some(m=>m.model==='gpt-5.5'));
+  const {thread,modelProvider}=await rpc('thread/start',{cwd});
+  assert.equal(modelProvider,'fixture');
+  const threadId=thread.id,run=(method,p={})=>rpc(method,{threadId,...p});
+  const input=text=>[{type:'text',text,text_elements:[]}];
+  const first=Promise.withResolvers();hold=first;
+  const schema={type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false};
+  const {turn}=await run('turn/start',{input:input('first fixture'),effort:'medium',serviceTier:'priority',serviceTierForTurn:'flex',summary:'detailed',outputSchema:schema});
+  await until(()=>calls.length,'model request');
+  if(process.env.CAGE_FIXTURE_DEBUG)console.log('tier',calls[0].service_tier,calls[0].text?.verbosity,calls[0].tools.map(t=>t.name));
+  assert.equal(calls[0].service_tier,'flex');
+  assert.equal(calls[0].text.verbosity,'high');
+  const update=await run('turn/settings/update',{turnId:turn.id,model:'gpt-5.5',effort:'high'});
+  assert.equal(update.status,'applied');
+  assert.equal(calls[0].reasoning.summary,'detailed');
+  assert.deepEqual(calls[0].text.format.schema,schema);
+  assert.deepEqual((await run('thread/backgroundTerminals/list')).data,[]);
+  await run('thread/backgroundTerminals/clean');
+  const add=text=>run('host/nativeQueue',{action:'add',confirmed:true,clientId:randomUUID(),text});
+  const one=await add('first queued'),two=await add('second queued');
+  await assert.rejects(run('host/queue',{action:'add',turnId:turn.id,input:input('duplicate')}),/原生/);
+  await run('thread/queue/reorder',{queuedSubmissionIds:[two.id,one.id]});
+  await run('thread/queue/delete',{queuedSubmissionId:one.id});
+  await run('thread/queue/update',{queuedSubmissionId:two.id,input:input('edited queued')});
+  assert.equal((await run('thread/queue/list')).data[0].input[0].text,'edited queued');
+  hold=null;first.resolve();
+  await until(()=>events.filter(e=>e.method==='turn/completed'&&e.params.threadId===threadId).length>=2,'native auto-start');
+  assert.equal(calls.length,2);
+  if(process.env.CAGE_FIXTURE_DEBUG)console.log("next tier",calls[1].service_tier,calls[1].text);
+  assert.equal(calls[1].service_tier,'priority');
+  assert.equal(calls[1].text?.format,undefined);
+  assert(JSON.stringify(calls[1].input).includes('edited queued'));
+  assert.equal((await run('thread/queue/list')).data.length,0);
+  console.log('PASS model schema, summary, terminals, native queue mutations and auto-start');
+  const {readState}=await run('thread/read',{includeTurns:false});
+  const unread=await run('thread/readState/update',{expectedRevision:readState.revision,operation:{type:'unread'}});
+  assert(unread.readState.firstUnread);
+  await run('thread/readState/update',{expectedRevision:unread.readState.revision,operation:{type:'read'}});
+  const gitInfo={sha:'1'.repeat(40),branch:'test',originUrl:'https://example.invalid/demo'};
+  assert.deepEqual((await run('thread/metadata/update',{gitInfo})).thread.gitInfo,gitInfo);
+  assert(Array.isArray((await rpc('host/nativeProjects')).data));
+  const attachment={attachmentType:'example',identityKey:'key'};
+  await run('thread/attachment/add',{...attachment,payload:{label:'fixture'}});
+  assert.equal((await run('thread/attachment/list')).data[0].identityKey,'key');
+  assert.equal((await rpc('thread/attachmentOwner/list',attachment)).data[0].threadId,threadId);
+  await run('thread/attachment/remove',attachment);
+  const recent=await run('thread/read',{cageRecent:true});
+  assert.deepEqual(recent.thread.turns.map(t=>t.status),['completed','completed']);
+  const timeline=await run('thread/timeline/list',{limit:2});
+  assert.equal(timeline.data.length,2);
+  assert(timeline.nextCursor);
+  const next=await run('thread/timeline/list',{limit:2,cursor:timeline.nextCursor});
+  assert(next.data.length>0);
+  assert(!next.data.some(item=>timeline.data.some(t=>t.position===item.position)));
+  const items=await run('thread/items/list',{turnId:turn.id,sortDirection:'desc',limit:20,
+    deferOutput:{commandExecution:true,mcpToolCall:true}});
+  const answer=items.data.find(row=>row.item.type==='agentMessage');
+  assert.equal(answer.turnId,turn.id);
+  const detail=await run('thread/items/read',{turnId:turn.id,itemIds:[answer.item.id]});
+  assert.equal(detail.data[0].item.text,answer.item.text);
+  console.log('PASS read receipts, Git metadata, attachment ownership, timeline and item pagination');
+  for(const [tool,key] of [['account_health','monitored'],['account_announcements','items'],['schedule_list','jobs']]){
+    const result=await run('host/mcp',{action:'invoke',server:'cage_station',tool,arguments:{},confirmed:true});
+    assert(!result.isError);
+    assert(Object.hasOwn(JSON.parse(result.text),key));
+  }
+  console.log('PASS default local workstation MCP read-only tools');
+  for(const action of ['accept','decline','cancel']){
+    const offset=requests.length;
+    const call=run('host/mcp',{action:'invoke',server:'fixture',tool:'ask',arguments:{},confirmed:true});
+    const req=await Promise.race([until(()=>requests.slice(offset).find(r=>r.method==='mcpServer/elicitation/request'),'elicitation'),
+      call.then(result=>{throw Error('No elicitation: '+JSON.stringify(result))})]);
+    assert.equal(req.params.serverName,'fixture');
+    assert.equal(req.params.requestedSchema.properties.count.type,'integer');
+    const content=action==='accept'?{count:2}:null;
+    ws.send(JSON.stringify({type:'codex/response',requestId:req.id,result:{action,content,_meta:null}}));
+    const response=JSON.parse((await call).text);
+    assert.equal(response.action,action);
+    assert.deepEqual(response.content??null,content);
+  }
+  console.log('PASS MCP elicitation accept, decline and cancel');
+  for(const method of ['terminate','clean']){
+    launchTerminal=true;
+    const {turn}=await run('turn/start',{input:input('start local timer'),serviceTier:'priority'});
+    await event('turn/completed',p=>p.turn.id===turn.id);
+    const rows=(await run('thread/backgroundTerminals/list')).data;
+    assert.equal(rows.length,1);
+    assert.match(rows[0].command,/sleep 25/);
+    await run('thread/backgroundTerminals/'+method,method==='terminate'?{processId:rows[0].processId}:{});
+    await until(async()=>!(await run('thread/backgroundTerminals/list')).data.length,'process exit');
+  }
+  console.log('PASS native background terminal listing, termination and cleanup');
+  for(const source of [null,threadId]){
+    const {key}=await rpc('host/aside',{action:'open',source});
+    await rpc('host/aside',{action:'send',key,text:'temporary question'});
+    const response=await until(async()=>{const r=await rpc('host/aside',{action:'read',key});return !r.busy&&r},'temporary reply');
+    assert.match(response.text,/Synthetic response/);
+    await rpc('host/aside',{action:'close',key});
+    assert(!events.some(e=>JSON.stringify(e).includes('temporary question')));
+  }
+  console.log('PASS temporary thread and ephemeral fork with isolated replies');
+  const key=randomUUID(),path=cwd+'/folder/example.md';
+  await rpc('host/files',{action:'watch',key,path});
+  writeFileSync(path,'after');
+  await event('host/files',p=>p.key===key&&p.paths.includes('example.md'));
+  await rpc('host/files',{action:'stop',key});
+  const search=randomUUID();
+  await rpc('host/files',{action:'search',key:search,path:cwd});
+  await rpc('host/files',{action:'query',key:search,query:'example'});
+  await event('host/files',p=>p.key===search&&p.rows.some(f=>f.path==='folder/example.md'));
+  await rpc('host/files',{action:'stop',key:search});
+  assert((await run('host/voice',{action:'voices'})).voices.v2.length);
+  assert(Array.isArray((await run('host/voice',{action:'history'})).rows));
+  assert.equal((await rpc('host/remote',{action:'status'})).status,'disabled');
+  const view=await rpc('host/migration',{action:'preview',cwd});
+  const selected=view.rows.find(r=>r.type==='AGENTS_MD');
+  const receipt=await rpc('host/migration',{action:'import',keys:[selected.key],confirmed:true});
+  const done=await event('host/migration',p=>p.key===receipt.key&&p.done);
+  assert.equal(done.rows[0].ok,1);assert(existsSync(cwd+'/AGENTS.md'));
+  console.log('PASS filesystem, voice catalog, voice history, remote status and native migration');
+  const interrupted=Promise.withResolvers(),before=calls.length;
+  hold=interrupted;
+  const last=await run('turn/start',{input:input('interrupt fixture')});
+  await until(()=>calls.length>before,'interruption request');
+  await run('turn/interrupt',{turnId:last.turn.id});
+  const completed=await event('turn/completed',p=>p.turn.id===last.turn.id);
+  assert.equal(completed.turn.status,'interrupted');
+  hold=null;interrupted.resolve();
+  console.log('PASS interrupt an in-flight local model call');
+  await run('thread/archive');await event('thread/archived',p=>p.threadId===threadId);
+  await run('thread/unarchive');await event('thread/unarchived',p=>p.threadId===threadId);
+  await run('thread/delete');await event('thread/deleted',p=>p.threadId===threadId);
+  console.log('PASS archive, restore and deletion events');
+  const name='step_model_switching';
+  const initial=await pref('features',{cwd});
+  assert.equal(initial.rows.find(r=>r.name===name)?.enabled,true);
+  await pref('featureSet',{cwd,name,version:initial.version,value:false});
+  ws.terminate();
+  await stop(app);
+  await startWorker();
+  const changed=await pref('features',{cwd});
+  assert.equal(changed.rows.find(r=>r.name===name)?.enabled,false);
+  await pref('featureSet',{cwd,name,version:changed.version,value:true});
+  assert.equal((await pref('features',{cwd})).rows.find(r=>r.name===name)?.value,true);
+  assert.equal((await pref('read',{cwd})).rows.model_verbosity.effective,'high');
+  console.log('PASS experimental change survives restart and preference can be restored');
+}
+// The real CLI cannot be asked to emit a future request or a reroute.
+// Use a deterministic stdio peer for these transport-only cases.
+async function notificationTest(){
+  ws.terminate();
+  await stop(app);
+  const bin=join(root,'bin');
+  file(join(bin,'codex'),`#!/usr/bin/env bun
+import {createInterface} from 'node:readline';
+const send=msg=>console.log(JSON.stringify(msg));
+for await(const line of createInterface({input:process.stdin})){
+  const {id,method,error}=JSON.parse(line);
+  if(method==='initialize'){
+    for(let i=0;i<2;i++)send({method:'configWarning',params:{summary:'Fixture startup',details:'api_key=private'}});
+    send({id,result:{}});
+  }else if(method==='model/list'){
+    send({method:'model/rerouted',params:{fromModel:'a',toModel:'b',reason:'fixture'}});
+    send({id:'fixture-request',method:'future/request',params:{extra:'private'}});
+    send({id,result:{data:[]}});
+  }else if(id==='fixture-request'&&error?.code===-32601){
+    send({method:'warning',params:{message:'Unknown request declined'}});
+  }else if(id!=null)send({id,result:{}});
+}`);
+  chmodSync(join(bin,'codex'),0o700);
+  events.length=requests.length=0;
+  const url=await startWorker({PATH:bin+':'+process.env.PATH});
+  const warning=await event('configWarning',p=>p.summary==='Fixture startup');
+  assert.equal(warning.details,'已隐藏可能含凭据的内容');
+  const res=await fetch(url+'/api/events',{headers:{authorization},signal:AbortSignal.timeout(8000)});
+  const reader=res.body.getReader(),decoder=new TextDecoder();
+  let buffer='';
+  try{
+    while(!buffer.includes('Fixture startup')){
+      const {done,value}=await reader.read();
+      assert(!done);
+      buffer+=decoder.decode(value,{stream:true});
+    }
+    assert(!buffer.includes('private'));
+  }finally{await reader.cancel()}
+  await rpc('model/list');
+  await event('model/rerouted',p=>p.fromModel==='a'&&p.toModel==='b');
+  assert.equal(events.filter(e=>e.method==='configWarning').length,1);
+  const req=await until(()=>requests.find(r=>r.method==='future/request'),'unknown request');
+  assert(!JSON.stringify(req).includes('private'));
+  ws.send(JSON.stringify({type:'codex/error',requestId:req.id,error:{code:-32601,message:'Unsupported request'}}));
+  await event('warning',p=>p.message==='Unknown request declined');
+  console.log('PASS synthetic startup replay over WS and SSE, reroute event and unknown request refusal');
+}
+try{
+  await start();
+  if(profilesMode)await profilesTest();
+  else {await singleTest();await notificationTest()}
+}finally{
+  hold?.resolve();ws?.terminate();model.stop(true);
+  await stop(app);
+  rmSync(root,{recursive:true,force:true});
+}

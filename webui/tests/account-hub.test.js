@@ -216,3 +216,34 @@ test('existing HTTPS workstations can target one named account without an SSH tu
     expect(()=>new RemoteHosts(file)).toThrow();
   }finally{rmSync(root,{recursive:true})}
 });
+
+import {forwardSocket} from '../account-hub.js';
+test('MCP subscriptions stay on their own worker socket through the account gateway',async()=>{
+  let seq=0;
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,
+    fetch(req,s){if(!s.upgrade(req,{data:{id:++seq}}))return new Response('upgrade',{status:400})},
+    websocket:{message(ws,raw){ws.send(JSON.stringify({id:JSON.parse(raw).id,worker:ws.data.id}))}}
+  });
+  const profile={host:'127.0.0.1',port:server.port,secret:'test'};
+  const clients=[];
+  const create=()=>{
+    const client=Object.assign(new EventEmitter(),{readyState:1,send(data){this.emit('reply',JSON.parse(String(data)))}});
+    clients.push(client);
+    forwardSocket(client,{profile,path:'/ws'},{dispatch:async(_,m)=>({id:m.id,ordinary:true})});
+    return (id,action)=>new Promise(resolve=>{
+      client.once('reply',resolve);
+      client.emit('message',JSON.stringify({type:'rpc',id,method:'host/mcp',params:{action}}),false);
+    });
+  };
+  try{
+    const a=create(),b=create();
+    const [one,two]=await Promise.all([a(1,'subscribe'),b(2,'subscribe')]);
+    expect(one.id).toBe(1);expect(two.id).toBe(2);
+    expect(one.worker).not.toBe(two.worker);
+    expect((await a(3,'unsubscribe')).worker).toBe(one.worker);
+    expect((await b(4,'list')).ordinary).toBeTrue();
+  }finally{
+    for(const c of clients){c.readyState=3;c.emit('close')}
+    server.stop(true);
+  }
+},15000);

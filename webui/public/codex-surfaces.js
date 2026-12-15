@@ -221,6 +221,9 @@ export function summarizeActivity(item) {
       detail:item.tool,category:"search",animation:"local-context",active,
       tone:failed||item.success===false?"error":active?"active":"success"};
   }
+  if (item.type === "executionNotice" || (item.type === "mcpToolCall" && item.progress)) {
+    return {label:item.label||item.tool||"MCP",detail:item.progress||item.detail,animation:"local-context",active,tone:failed?"error":active?"active":"success"};
+  }
   if (item.type === "plan") return { label:"计划",detail:"",animation:"local-context",active,tone:active?"active":"success" };
   if (item.type === "imageView") {
     const paths = item.imagePaths || [];

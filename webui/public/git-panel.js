@@ -1,3 +1,4 @@
+import {prefixFor} from './git-defaults.js';
 import {repositoryFor,rememberRepository,repositoryPicker} from './repository-picker.js';
 import {skeleton,node,field,row,choice,button,group,link,labeled} from './panel-kit.js';
 
@@ -36,11 +37,12 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     job.draft.message=job.text.trim();
     if(root===job.root&&page==='变更')render(true);
   }
-  async function render(force=false,selected){
+  async function render(force=false,selected,section){
     if(panel.hidden||panel.closest('[hidden]'))return;
     const origin=cwd(),dir=selected||repositoryFor(origin);
     if(!force&&root===dir)return;
     if(root!==dir){offset=0;page='变更'}
+    if(section==='审查'||section==='工作树'){page=section;offset=0}
     root=dir;
     const ticket=++version;
     const choose=path=>render(true,path);
@@ -84,7 +86,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
       if(confirm('切换到 '+next+'？'))try{offset=0;await change('switch',{branch:next})}catch(e){report(e)}
     };
     const header=row(branchChoice,btn('新建分支',()=>{
-      const name=prompt('新分支名称')?.trim();if(name)return change('branch',{branch:name});
+      const name=prompt('新分支名称',prefixFor(data.root))?.trim();if(name)return change('branch',{branch:name});
     }),btn('刷新',reload));
     for(const title of ['变更','历史','审查','工作树','PR']){
       const tab=btn(title,()=>{page=title;offset=0;return reload()});
@@ -204,7 +206,7 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
     }
     if(page==='工作树'){
       body.append(btn('创建工作树',async()=>{
-        const branch=prompt('新分支名称')?.trim();if(!branch)return;
+        const branch=prompt('新分支名称',prefixFor(data.root,true))?.trim();if(!branch)return;
         const {target}=await act('worktree',{branch});if(fresh())project(target);
       }));
       for(const tree of trees){

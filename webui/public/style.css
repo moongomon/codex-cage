@@ -1414,3 +1414,64 @@ dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:h
   #imageViewer .image-zoom{gap:0}
   #imageViewer .icon-button{flex:0 0 34px;width:34px}
 }
+
+.item-reader{width:min(760px,94vw);max-height:85vh;overflow:auto;padding:20px;border:1px solid #8885;border-radius:16px;color:var(--app-text);background:var(--app-input)}
+.item-reader:has(.task-activity-title){height:min(680px,85dvh)}
+.task-activity-title{overflow-wrap:anywhere;font-size:14px;font-weight:500}
+#taskCenter .task-line .icon-button{align-self:center;flex:none}
+.item-reader::backdrop{background:#0005}
+.item-reader>button{float:right}
+.item-reader h3{margin:4px 0 16px}
+.item-reader select{max-width:100%;padding:6px;margin-bottom:12px}
+.item-reader details{border-top:1px solid #8884;padding:10px 0}
+.item-reader summary{cursor:pointer;overflow-wrap:anywhere}
+.item-reader pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;padding:12px;background:#8881}
+.item-reader footer{display:flex;gap:14px;align-items:center;justify-content:center;margin-top:14px}
+.item-reader button{padding:5px 10px;border-radius:7px;background:#8882}
+#threadHits{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;padding:4px;font-size:13px;pointer-events:auto}
+#threadHits button{padding:4px 8px;background:var(--app-input);border-radius:7px}
+.thread-unread .thread-name{font-weight:650}
+.thread-unread .thread-name::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#4285ef;margin-right:6px;vertical-align:middle}
+.group-editor .menu-items{overflow:auto;max-height:70vh;overflow-wrap:anywhere}
+.group-editor section{border-top:1px solid #8884;padding:12px 0}
+.group-editor .tool-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.group-editor .tool-row span{flex:1;min-width:80px}
+.group-editor .tool-row button{width:auto}
+.item-reader .dialog-header{display:flex;align-items:center;justify-content:space-between}
+.item-reader :is(input,textarea){display:block;width:100%;padding:8px;margin-block:6px;border:1px solid #8885;border-radius:6px}
+.item-reader .tool-row{display:flex;flex-wrap:wrap;gap:6px}
+.item-reader .cage-action{width:auto}
+.item-reader p{overflow-wrap:anywhere}
+.aside-dialog{overflow-wrap:anywhere}
+.aside-log{max-height:42vh;overflow:auto;margin:14px 0}
+.aside-dialog textarea{min-height:80px}
+.aside-dialog button[hidden]{display:none}
+
+/* Shared controls for model preferences and workstation settings. */
+dialog.cage-menu.preference-dialog{height:auto;width:min(94vw,620px);max-width:94vw;max-height:90dvh;padding:18px;overflow:hidden}
+.preference-dialog .preference-body{min-height:0;overflow:auto;padding:2px 6px 8px 1px;gap:12px;overscroll-behavior:contain}
+.preference-dialog>.tool-row{flex:none;justify-content:flex-end;margin:0}
+.preference-dialog .primary{background:var(--app-text);color:var(--app-panel)}
+.preference-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px}
+.preference-grid .tool-field{min-width:0}
+.preference-grid :is(select,input){width:100%}
+.preference-dialog .tool-error:empty{display:none}
+.preference-dialog summary,.configuration-panel summary{cursor:pointer;font-weight:550;padding-block:6px}
+.preference-dialog small,.configuration-panel small{color:var(--app-text-secondary);line-height:1.55;overflow-wrap:anywhere}
+#nextModelOptions{font-size:12px;align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--app-input);pointer-events:auto}
+#nextModelOptions[hidden]{display:none}
+.configuration-panel{margin-block:12px;min-width:0;overflow-wrap:anywhere}
+.configuration-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+.configuration-panel .tool-field{flex-direction:column;align-items:stretch}
+.configuration-panel .tool-field textarea{min-height:86px;resize:vertical}
+.configuration-panel .tool-field :is(input,select,textarea){width:100%;min-width:0}
+.configuration-panel .preference-note{border-left:3px solid var(--app-link);padding:6px 12px;background:var(--app-input);border-radius:5px}
+.configuration-panel .tool-row{flex-wrap:wrap}
+.live-panel{height:min(700px,85dvh);max-height:85vh;overscroll-behavior:contain}
+.live-panel .tool-row{align-items:center;margin:8px 0}
+.live-panel .tool-row>*{min-width:0;max-width:100%}
+.live-panel .tool-row>input:not([type=checkbox]),.live-panel .tool-field{flex:1 1 160px}
+.live-panel .tool-field select{width:100%;margin:4px 0}
+.live-panel .voice-log{height:clamp(110px,22vh,260px)}
+.live-panel [hidden]{display:none!important}
+.live-panel input[type=checkbox]{display:inline-block;width:auto;margin-inline-end:8px}

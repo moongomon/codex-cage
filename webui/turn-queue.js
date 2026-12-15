@@ -1,3 +1,4 @@
+import {forwardModelFields} from './public/model-params.js';
 import {existsSync,readFileSync} from 'node:fs';
 import {saveState} from './account-state.js';
 
@@ -146,7 +147,7 @@ export class TurnQueue {
     if(queue.sending!==item)return;
     try{
       const {model,effort,collaborationMode}=item.settings||{};
-      const result=await this.start({threadId,clientUserMessageId:item.id,input:item.input,model,effort,collaborationMode});
+      const result=await this.start({threadId,clientUserMessageId:item.id,input:item.input,model,effort,collaborationMode,...forwardModelFields(item.settings)});
       if(queue.sending===item&&queue.earlyEnd&&result?.turn?.id===queue.earlyEnd.id){
         queue.busy=queue.sending=null;
         this.#publish(threadId);

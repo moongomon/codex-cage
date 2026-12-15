@@ -1,7 +1,24 @@
+import {resetSummary} from './credit-summary.js';
 import {skeleton,node,button,dialogHeader} from './panel-kit.js';
 import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
 import { accounts, accountPath, browserAddress } from './account-routing.js';
+
+export function enrollmentStatus(job){
+  const phase=job.phase;
+  if(job.operationPending===true){
+    const suffix='正等待部署或其他工作站操作结束，系统会自动重试。';
+    if(phase==='creating')return '添加账号已排队。'+suffix;
+    if(phase==='cancelling')return '正在排队取消。'+suffix;
+    if(phase==='publishing')return '已授权，正在排队加入账号列表。'+suffix;
+    if(phase==='waiting')return (job.url?'可继续使用下方链接授权。':'正在等待授权链接。')+'授权结果检查已排队。'+suffix;
+  }
+  return job.error||({
+    creating:job.reserved?'正在获取授权链接…':'正在准备工作站和浏览器…',
+    waiting:job.url?'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。':'正在重新获取授权链接…',
+    publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'
+  })[phase]||'正在确认…';
+}
 
 async function profileData(profile, path, body) {
   const response = await fetch(accountPath(path,profile.id), {
@@ -19,19 +36,30 @@ const rpc = async (profile,method,params = {}) =>
 
 export function usageText(usage) {
   const limits = usage?.rateLimitsByLimitId?.codex ?? usage?.rateLimits;
-  return [limits?.primary,limits?.secondary].filter(w=>w && Number.isFinite(w.usedPercent))
+  const lines=[limits?.primary,limits?.secondary].filter(w=>w && Number.isFinite(w.usedPercent)&&w.usedPercent>=0&&w.usedPercent<=100)
     .map(w=>{
       const duration = w.windowDurationMins;
       const label = duration===10080?'每周':duration>=60?(duration/60)+' 小时':duration?duration+' 分钟':'额度';
-      const reset = w.resetsAt ? ' · '+new Date(w.resetsAt*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置' : '';
+      const reset = Number.isSafeInteger(w.resetsAt)&&w.resetsAt>0&&w.resetsAt<8640000000000 ? ' · '+new Date(w.resetsAt*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置' : '';
       return label+'剩余 '+Math.max(0,Math.round(100-w.usedPercent))+'%'+reset;
-    }).join('\n');
+    });
+  const resets=resetSummary(usage?.rateLimitResetCredits);
+  if(resets){
+    const expiry=resets.earliestReportedExpiry;
+    lines.push('可用重置次数 '+resets.count+(expiry?' · 已知最早到期 '+new Date(expiry*1000).toLocaleString():''));
+  }
+  const credits=limits?.credits;
+  if(credits?.unlimited===true)lines.push('额外信用额度 · 不限量');
+  else if(typeof credits?.balance==='string'&&/^\d{1,15}(\.\d{1,10})?$/.test(credits.balance))lines.push('信用余额 '+credits.balance);
+  else if(typeof credits?.hasCredits==='boolean')lines.push(credits.hasCredits?'有可用信用额度':'暂无可用信用额度');
+  return lines.join('\n');
 }
 
 export function cumulativeUsage(estimate){
   if(!Number.isFinite(estimate?.percent)||!Number.isFinite(estimate.usd))return null;
+  if(!Number.isFinite(estimate.since)||estimate.since<0||estimate.since>8640000000000)return null;
   const since=new Date(estimate.since*1000).toISOString().slice(0,10);
-  const amount=(value,count)=>count===0?'无记录':value.toFixed(1)+'%';
+  const amount=(value,count)=>count===0||!Number.isFinite(value)?'无记录':value.toFixed(1)+'%';
   const notes=['自 '+since+' 起的可用记录（UTC）',
     '累计周额度 '+amount(estimate.weekly,estimate.weekCount)+' · 5 小时额度 '+amount(estimate.short,estimate.shortCount),
     '1 个月按 4.348 周、20 美元折算。重叠时只计周额度，累计可超过 100%。'];
@@ -39,6 +67,27 @@ export function cumulativeUsage(estimate){
   if(estimate.partial)notes.push('部分记录读取或保存失败。');
   notes.push('仅估算 Plus 订阅额度等值，不代表实际扣费。历史缺失可能导致低估。');
   return {label:'累计约用掉月额度的 '+estimate.percent.toFixed(1)+'% · 折合 '+estimate.usd.toFixed(2)+' 美元',detail:notes.join('\n')};
+}
+
+export async function showUsage(rpc){
+  const dialog=node('dialog',null,'cage-menu account-switcher');
+  const body=node('div',null,'account-pages');
+  dialog.append(dialogHeader(dialog,'当前工作站用量'),body);
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  dialog.showModal();
+  async function load(){
+    body.replaceChildren(skeleton('正在读取额度…','compact'));
+    try{
+      const data=await rpc('account/rateLimits/read',{includeUsageHistory:true});
+      const label=usageText(data);
+      body.replaceChildren(...(label||'暂无额度数据').split('\n').map(line=>node('p',line)));
+      const estimate=cumulativeUsage(data.cageUsageEstimate);
+      if(estimate)body.append(node('strong',estimate.label),node('small',estimate.detail));
+    }catch{body.replaceChildren(node('p','无法读取当前工作站额度'))}
+    body.append(button('刷新额度',load));
+  }
+  await load();
 }
 
 export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages}) {
@@ -88,13 +137,14 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if (!dialog.open) dialog.showModal();
     body.scrollTop=0;
   }
+  let canceling=false;
   async function login() {
     page('登录 '+current.name);
     const status=node('p');
     status.append(skeleton('正在请求 Codex 登录链接…','compact'));
     body.append(status);
     try {
-      const {url}=await profileData(current,'/api/profile/login',{});
+      const {url,token}=await profileData(current,'/api/profile/login',{});
       if (!dialog.contains(status)) return;
       status.textContent='复制授权链接，在此账号的容器浏览器中打开并完成授权。';
       const link=node('input');
@@ -108,6 +158,14 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         document.getElementById('openPreview').click();
         document.getElementById('containerBrowser').click();
       }));
+      if(token)body.append(button('取消本次登录',async()=>{
+        canceling=true;
+        try{
+          const result=await profileData(current,'/api/profile/login',{action:'cancel',token});
+          if(dialog.contains(status)&&dialog.open)show();
+          toast(result.status==='canceled'?'已取消本次登录':'此登录已结束，请核对账号状态');
+        }finally{canceling=false}
+      },e=>toast(e.message)));
     } catch (error) {status.textContent=error.message;}
   }
   async function populate(profile, card) {
@@ -306,9 +364,9 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     page('添加账号');
     const version=generation;
     let job=initial;
-    const card=node('section'),content=node('div'),status=node('p');
+    const card=node('section'),content=node('div'),status=node('p'),deadline=node('small');
     status.setAttribute('role','status');
-    card.append(node('strong',job.name),node('small',job.id+' · '+job.port+' · '+(job.shared?'共享项目':'独立项目')),status,content);
+    card.append(node('strong',job.name),node('small',job.id+' · '+job.port+' · '+(job.shared?'共享项目':'独立项目')),status,deadline,content);
     body.append(card);
     let last='',requesting=false;
     async function refresh(action){
@@ -336,7 +394,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }
     }
     function draw(){
-      status.textContent=job.error||({creating:job.reserved?'正在获取授权链接…':'正在准备工作站和浏览器…',waiting:'请复制授权链接，在新账号的容器浏览器中打开。完成授权后将自动添加。',publishing:'已授权，正在加入账号列表…',cancelling:'正在取消…',failed:'添加失败，请重试。'})[job.phase]||'正在确认…';
+      status.textContent=enrollmentStatus(job);
+      const expiry=Number.isFinite(job.expires)&&job.expires>0?new Date(job.expires*1000):null;
+      deadline.textContent=expiry&&Number.isFinite(expiry.getTime())&&['creating','waiting'].includes(job.phase)?
+        '本次添加截止时间（本地） '+expiry.toLocaleString():'';
+      deadline.hidden=!deadline.textContent;
       if(last===job.phase && content.dataset.ready===String(Boolean(job.url)))return;
       last=job.phase;content.dataset.ready=String(Boolean(job.url));
       content.replaceChildren();
@@ -389,6 +451,23 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       health.setAttribute('role','status');
       healthCards.set(profile.id,health);
       card.append(health);
+      const notices=node('div',null,'station-notices');
+      card.append(notices);
+      void profileData(profile,'/api/profile/notices').then(result=>{
+        if(result.unavailable)notices.append(node('small','工作站公告暂时不可用'));
+        for(const entry of result.items||[]){
+          if(entry.expiresAt<=Date.now())continue;
+          const line=node('p','工作站公告 · '+entry.text);
+          notices.append(line);
+          const expire=()=>{
+            if(!line.isConnected)return;
+            const remaining=entry.expiresAt-Date.now();
+            if(remaining<=0)line.remove();
+            else setTimeout(expire,Math.min(remaining,60000));
+          };
+          expire();
+        }
+      }).catch(()=>{notices.textContent='工作站公告暂时不可用'});
       body.append(card);
       displayHealth(profile.id,healthCache.get(profile.id));
       void activity(profile).catch(()=>{});
@@ -406,6 +485,20 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         if(version===generation&&profiles.some(p=>p.id===job.id))show();
       }else if(!['done','cancelled'].includes(job.phase))add.textContent='继续添加 · '+job.name;
     }).catch(()=>{});
+    const security=node('details'),securityText=node('small','展开查看本地状态');
+    security.append(node('summary','WebUI 访问状态'),securityText);
+    security.ontoggle=async()=>{
+      if(!security.open)return;
+      try{
+        const response=await fetch('/api/auth/status',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+        if(!response.ok)throw Error();
+        const data=await response.json();
+        if(typeof data.passwordRequired!=='boolean'||typeof data.authenticated!=='boolean')throw Error();
+        securityText.textContent=[data.authenticated?'当前浏览器已通过验证':'当前浏览器未验证',
+          data.passwordRequired?'已配置 WebUI 密码或访问令牌':'未配置 WebUI 密码或访问令牌','云端账号安全设置未知'].join(' · ');
+      }catch{securityText.textContent='暂时无法读取本地访问状态'}
+    };
+    body.append(security);
     const policies=node('details'),option=node('label'),checkbox=node('input');
     checkbox.type='checkbox';
     checkbox.checked=localStorage.getItem(policyKey)==='yes';
@@ -458,7 +551,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       const thread=requested;requested=null;return thread;
     },
     loginResult(success){
-      dialog.close();
+      if(canceling&&!success)return;
+      if(dialog.querySelector('input[aria-label="授权链接"]')&&!dialog.querySelector('.enroll-form'))dialog.close();
       if(success){toast('已登录 '+current.name);void loadInitial(true);}
       else toast('账号授权未完成，请重新登录。',5000);
     },

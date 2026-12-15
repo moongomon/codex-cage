@@ -58,7 +58,7 @@ export async function projectAction(params,roots,checkWorktree){
     else if(action==='push')await git('push');
     else if(action!=='status')throw Error('不支持此操作');
     const files=(await git('status','--porcelain=v1','--no-renames','--untracked-files=all','-z')).split('\0').filter(Boolean);
-    return {identities,branch:await git('branch','--show-current'),files,worktrees:await git('worktree','list')};
+    return {root,identities,branch:await git('branch','--show-current'),files,worktrees:await git('worktree','list')};
   }finally{locks.delete(root);}
 }
 

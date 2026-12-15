@@ -9,7 +9,8 @@ try{
   page.setDefaultTimeout(10000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  let offline=true;
+  let offline=true,activityCalls=0;
+  const late=Promise.withResolvers();
   let pending=Promise.withResolvers();
   const base='http://localhost:8899';
   const profiles=[{id:'default',name:'主账号',shared:true},{id:'two',name:'第二账号',shared:true}];
@@ -17,7 +18,7 @@ try{
     name:'任务 '+id,updatedAt:1700000000,gitInfo:{branch:'feat/'+id},status:{type:'notLoaded'}});
   const first=summary('first'),older=summary('older');
   await page.context().routeWebSocket('**/ws',ws=>{
-    ws.onMessage(raw=>{
+    ws.onMessage(async raw=>{
       const {id,method,params}=JSON.parse(raw);
       let result={data:[]};
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
@@ -29,6 +30,15 @@ try{
         }
         const thread=[first,older,summary('remote','two')].find(t=>t.id===params.threadId);
         result={thread:{...thread,turns:[]}};
+      }
+      if(method==='thread/timeline/list'){
+        assert.equal(params.threadId,'older');
+        assert.match(ws.url(),/\/_profiles\/default\/ws$/);
+        activityCalls++;
+        if(activityCalls===1)return ws.send(JSON.stringify({id,type:'rpc/error',error:'timeline offline'}));
+        if(activityCalls===4)await late.promise;
+        result={data:params.cursor?[{type:'turnCompleted',position:1,status:'completed',durationMs:29}]:
+          [{position:0,type:'item',item:{type:'agentMessage',text:'result <img> '+('a'.repeat(180))}}],nextCursor:'same'};
       }
       if(method==='host/queue')result={items:[]};
       ws.send(JSON.stringify({id,type:'rpc/result',result}));
@@ -73,6 +83,31 @@ try{
   assert.match(await rows.first().innerText(),/1分/);
   assert.match(await rows.last().innerText(),/等待审批/);
   assert.match(await rows.last().innerText(),/计划 1\/4/);
+  const child=center.locator('a[target=_blank]');
+  assert.equal(await child.getAttribute('rel'),'noopener');
+  const route=new URL(await child.getAttribute('href'));
+  assert.equal(route.searchParams.get('account'),'default');
+  assert.equal(route.searchParams.get('thread'),'older');
+  assert.equal(await child.locator('svg').count(),1);
+  const openActivity=()=>center.locator('[data-activity]').click();
+  await openActivity();
+  const activity=page.getByRole('dialog',{name:'子任务活动'});
+  await activity.getByText(/timeline offline/).waitFor();
+  await activity.getByText('重试').click();
+  await activity.getByText('检查员 · 运行回归测试').waitFor();
+  await activity.locator('summary').click();
+  await activity.locator('pre').waitFor();
+  assert.equal(await activity.locator('img').count(),0);
+  assert((await activity.locator('pre').textContent()).includes('a'.repeat(180)));
+  await activity.getByText('下一页').click();
+  await activity.getByText(/回合结束.*29 ms/).waitFor();
+  await activity.getByText('分页游标重复').waitFor();
+  await activity.getByText('刷新').click();
+  await activity.locator('.skeleton').waitFor();
+  await page.keyboard.press('Escape');
+  await activity.waitFor({state:'detached'});
+  late.resolve();
+  assert(await center.isVisible());
   await center.locator('[data-expand]').click();
   assert.equal(await rows.count(),1);
   await center.locator('[data-expand]').click();
@@ -113,6 +148,11 @@ try{
   await rows.first().waitFor();
   assert(await center.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().right<=innerWidth));
   await center.screenshot({path:artifact('tasks-mobile.png')});
+  await openActivity();
+  await activity.locator('summary').waitFor();
+  assert(await activity.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().right<=innerWidth));
+  await page.keyboard.press('Escape');
+  await activity.waitFor({state:'detached'});
   await page.keyboard.press('Escape');
   await center.waitFor({state:'hidden'});
   assert.deepEqual(errors,[]);

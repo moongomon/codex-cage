@@ -8,20 +8,32 @@ const browser = await chromium.launch(launchOptions());
 try {
   const page = await browser.newPage({viewport:{width:1360,height:820}});
   page.setDefaultTimeout(15000);
+  const wait=async check=>{
+    try{await page.waitForFunction(check)}
+    catch(e){
+      console.error('Failed condition',String(check),errors);
+      if(process.env.CAGE_FIXTURE_DEBUG)console.error(await page.evaluate(()=>({
+        transcript:document.getElementById('conversation')?.innerText?.slice(-300),
+        dialogs:Array.from(document.querySelectorAll('dialog[open]'),d=>d.className),
+        state:window.__codexWebuiDebug?.state.active?.status
+      })));
+      throw e;
+    }
+  };
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   await page.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899');
   await page.fill('#passwordInput',process.env.CAGE_TEST_PASSWORD);
   await page.click('#passwordLoginButton');
-  await page.waitForFunction(()=>window.__codexWebuiDebug?.state.selectedModel);
+  await wait(()=>window.__codexWebuiDebug?.state.selectedModel);
   await page.click('#newTask');
   const sample='shared-text-proof '+Date.now();
   await page.fill('#prompt',sample);
   await page.setInputFiles('#composerFileInput',{name:'check.txt',mimeType:'text/plain',buffer:Buffer.from('example')});
-  await page.waitForFunction(()=>document.querySelector('#composerContextTray .attachment-card'));
+  await wait(()=>document.querySelector('#composerContextTray .attachment-card'));
   await page.click('#sendButton');
-  await page.waitForFunction(()=>document.querySelector('#conversation .message-text')?.textContent.includes('history verified'));
-  await page.waitForFunction(()=>!document.querySelector('#sendButton').dataset.turnId);
+  await wait(()=>document.querySelector('#conversation .message-text')?.textContent.includes('history verified'));
+  await wait(()=>!document.querySelector('#sendButton').dataset.turnId);
   async function verifyCommand(){
     if(!process.env.CAGE_TEST_COMMAND)return;
     const row=page.locator('#conversation .command-shell-command code').filter({hasText:process.env.CAGE_TEST_COMMAND});
@@ -35,21 +47,21 @@ try {
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换'}).click();
   await page.waitForURL('**/?account=work');
-  await page.waitForFunction(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
+  await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   assert((await page.innerText('#conversation')).includes(sample));
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),before);
   await verifyCommand();
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'附加 check.txt'}).click();
-  await page.waitForFunction(()=>document.querySelector('#composerContextTray .attachment-card'));
+  await wait(()=>document.querySelector('#composerContextTray .attachment-card'));
   assert.equal(await page.inputValue('#prompt'),'');
   const draft='second question';
   await page.fill('#prompt',draft);
   page.on('dialog',d=>{errors.push(d.message());void d.dismiss();});
   await page.click('#sendButton');
-  await page.waitForFunction(()=>document.querySelectorAll('#conversation .message-text').length>=2);
+  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=2);
   await page.reload();
-  await page.waitForFunction(()=>document.querySelectorAll('#conversation .message-text').length>=2);
+  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=2);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
   await verifyCommand();
   const text=await page.innerText('#conversation');
@@ -57,10 +69,10 @@ try {
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换'}).click();
   await page.waitForURL('**/?account=default');
-  await page.waitForFunction(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
+  await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   await page.fill('#prompt','reply from first account');
   await page.click('#sendButton');
-  await page.waitForFunction(()=>document.querySelectorAll('#conversation .message-text').length>=3);
+  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=3);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
   await verifyCommand();
   assert.deepEqual(errors,[]);

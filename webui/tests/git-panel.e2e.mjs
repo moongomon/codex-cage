@@ -65,11 +65,17 @@ await withPanel((method,p,thread)=>{
   const settings=page.locator('#settingsPlaceholderRows');
   await settings.getByRole('button',{name:'/workspace/demo'}).click();
   await settings.getByText('/workspace/demo · main').waitFor();
+  await settings.getByLabel('新分支前缀',{exact:true}).fill('feature/');
+  await settings.getByText('保存前缀').click();
   await page.click('[data-settings-page=worktrees]');
   await settings.getByText('/workspace/demo [main]').waitFor();
+  assert.equal(await settings.getByLabel('工作树新分支前缀').inputValue(),'');
+  await settings.getByLabel('工作树新分支前缀').fill('tree/');
+  await settings.getByText('保存前缀').click();
   await settings.getByText('切换仓库').click();
   await settings.getByRole('button',{name:'/workspace/other'}).click();
   await settings.getByText('/workspace/other [main]').waitFor();
+  assert.equal(await settings.getByLabel('工作树新分支前缀').inputValue(),'');
   await page.keyboard.press('Escape');
   await page.click('#toggleSidePanel');
   await page.click('[data-side-panel-action=git]');

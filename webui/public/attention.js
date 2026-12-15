@@ -39,7 +39,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
         if(!response.ok)return [];
         const data=await response.json();
         if(generation!==version||state.active?.id!==active)return [];
-        if(selected)for(const request of data.requests||[])if(request.params.threadId===active)void onRequest(request);
+        if(local)for(const request of data.requests||[])if(!request.params.threadId||selected&&request.params.threadId===active)void onRequest(request);
         return entries(profile,data,selected);
       }catch{return []}
     }));

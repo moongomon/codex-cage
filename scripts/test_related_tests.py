@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -15,13 +16,64 @@ class Selection(unittest.TestCase):
     def test_docs_do_not_launch_anything(self):
         self.assertEqual(self.commands("docs/accounts.md", "README.md"), [])
 
+    def test_native_workspace_routes(self):
+        for module, test in [
+            ("live-service", "realtime"), ("native-remote", "native-remote"),
+            ("file-streams", "file-streams"), ("migration", "migration"),
+            ("native-records", "native-records"), ("command-tools", "command-tools"),
+            ("local-report", "migration"), ("runtime-policy", "memory-chaos"),
+        ]:
+            path = "webui/" + module + ".js"
+            with self.subTest(path=path):
+                self.assertIn(test + ".test.", " ".join(self.commands(path)))
+                if test != "memory-chaos":
+                    self.assertIn(test + ".e2e.mjs", " ".join(self.commands(path, level="browser")))
+        browser = self.commands("webui/tests/offline-workbench.mjs", level="browser")
+        self.assertIn("bun tests/command-tools.e2e.mjs", browser)
+        self.assertNotIn("bun tests/native-workbench.mjs", browser)
+
+    def test_isolated_workbench_scripts(self):
+        scripts = json.loads((selector.WEB / "package.json").read_text())["scripts"]
+        for scope, files in selector.UNITS.items():
+            for stem in files.split():
+                with self.subTest(scope=scope, stem=stem):
+                    self.assertIn("tests/" + stem + ".test.", scripts["test:unit"])
+        for files in selector.BROWSERS.values():
+            for stem in files.split():
+                self.assertIn("tests/" + stem + ".e2e.mjs", scripts["test:browser"])
+        for fixture in ("native-workbench", "fixture-elicitation"):
+            selected = " ".join(self.commands("webui/tests/" + fixture + ".mjs"))
+            for name in ["model-options", "mcp-workbench", "shared-conversations", "memory-chaos"]:
+                self.assertIn(name + ".test.", selected)
+        for name in ("shared-conversations", "account-switch"):
+            self.assertNotIn(name + ".e2e.mjs", scripts["test:browser"])
+        self.assertIn("native-workbench.mjs --profiles", scripts["test:profiles"])
+
+    def test_account_enrollment_across_controller_and_browser(self):
+        for path in ("scripts/account_broker.py", "webui/public/account-switcher.js"):
+            related = " ".join(self.commands(path))
+            self.assertIn("test_account_broker.py", related)
+            self.assertIn("resilience/accounts.test.js", related)
+            self.assertIn("bun tests/enroll.e2e.mjs", self.commands(path, level="browser"))
+
+    def test_state_graph_only_selects_its_consumers(self):
+        commands = self.commands("webui/tests/state-graph.js",level="resilience")
+        self.assertEqual(len(commands),1)
+        for group in ("accounts","bridge","extensions","files","history","models","queue","session","tasks"):
+            self.assertIn(f"resilience/{group}.test.js",commands[0])
+        fast = json.loads((selector.WEB / "package.json").read_text())["scripts"]["test:states"]
+        self.assertEqual(set(commands[0].split()[2:]), {p for p in fast.split() if p.endswith(".test.js")})
+        self.assertIn("test_enrollment_state_graph",fast)
+        self.assertNotIn("turn-working.test.js",commands[0])
+        self.assertNotIn("resilience/terminal.test.js",commands[0])
+
     def test_task_center_layers(self):
         for path in ("webui/task-center.js", "webui/public/task-center.js"):
             related = self.commands(path)
             self.assertIn("task-center.test.js", related[0])
             self.assertNotIn("goals.test.js", related[0])
             browser = self.commands(path, level="browser")
-            self.assertEqual(browser[1:], ["bun tests/task-center.e2e.mjs"])
+            self.assertEqual(browser[1:], ["bun tests/execution-events.e2e.mjs", "bun tests/task-center.e2e.mjs"])
 
     def test_resilience_excludes_unrelated_dom_and_build_steps(self):
         commands = self.commands(scopes=['queue', 'schedules', 'memory'], level='resilience')

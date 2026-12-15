@@ -373,3 +373,118 @@ rules('failure followed by transfer to another destination preserves the origina
     }finally{s.service.db.close()}
   }
 });
+
+import {traverse} from '../state-graph.js';
+import {groupStore} from '../../public/thread-groups.js';
+import {storage} from './support.js';
+rules('handoff graph: rejected, ambiguous and committed sends across two workers',()=>traverse(
+  'ready',['ready','pending','committed'],['reject','lost','success','busy'],(trace,edge)=>handoff(async(s,send,link)=>{
+    let state='ready';
+    for(const action of trace){
+      const from=state,before=s.calls;
+      s.queue.busy=action==='busy';
+      s.reply=()=>{
+        if(action==='success')return {turn:{id:'confirmed'}};
+        throw Object.assign(Error(action),{rejected:action==='reject'});
+      };
+      const response=await send();
+      check.equal(s.calls-before,Number(from==='ready'&&action!=='busy'));
+      check.equal(response.type,from==='ready'&&action==='success'?'rpc/result':'rpc/error');
+      if(from==='ready'&&action==='success')state='committed';
+      if(from==='ready'&&action==='lost')state='pending';
+      check.equal(link()?.pending,({pending:1,committed:0})[state]);
+      edge({action,from,to:state});
+    }
+  })
+));
+rules('group graph: logical root stays put across storage failures and reload',()=>traverse(
+  'none',['none','empty','member'],['create','join','leave','delete','reload','quota'],async(trace,edge)=>{
+    const db=storage(),api=groupStore(db,'groups');
+    let state='none',id;
+    for(const action of trace){
+      const from=state;
+      if(action==='reload')api.reload();
+      else if(action==='quota'){
+        const save=db.setItem;db.setItem=()=>{throw Error('full')};
+        check.throws(()=>api.change('create',{name:'unused'}),/full/);db.setItem=save;
+      }else if(action==='create'){
+        if(state==='none'){id=api.change('create',{name:'g'});state='empty'}
+        else check.throws(()=>api.change('create',{name:'g'}));
+      }else if(action==='delete'){
+        if(state==='none')check.throws(()=>api.change('remove',{id}));
+        else{api.change('remove',{id});state='none'}
+      }else if(action==='join'&&state==='none')check.throws(()=>api.change('move',{id,threadId:'root'}));
+      else{
+        api.change('move',{id:action==='join'?id:null,threadId:'root'});
+        if(state!=='none')state=action==='join'?'member':'empty';
+      }
+      check.equal(api.all.length,Number(state!=='none'));
+      check.equal(api.group({id:'other',cageRoot:'root'})?.name,state==='member'?'g':undefined);
+      edge({from,action,to:state});
+    }
+  }
+));
+
+import {MemoryService} from '../../memory-mcp.js';
+import {mkdtempSync,rmSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+rules('shared memory graph: locked writer, deletion, handoff, switch and worker restart',()=>traverse(
+  0,[0,1,2,3],['add','delete','lock','switch','restart'],async(trace,edge)=>{
+    const dir=mkdtempSync((existsSync('/dev/shm')?'/dev/shm':tmpdir())+'/graph-');
+    const a=new MemoryService(dir);let b=new MemoryService(dir),state=0;
+    try{
+      for(const action of trace){
+        const from=state;
+        const add={action:'add',scope:'session',target:'root',text:'Use short paragraphs',pinned:true};
+        if(action==='add'){a.store.change(add);state|=1}
+        if(action==='delete'&&(state&1)){
+          const [{id,version}]=b.store.change({action:'list'}).items;
+          b.store.change({action:'delete',id,version});state&=2;
+        }
+        if(action==='switch'){a.store.change({action:'switch',enabled:!!(state&2)});state^=2}
+        if(action==='restart'){b.store.db.close();b=new MemoryService(dir)}
+        if(action==='lock'){
+          b.store.db.exec('PRAGMA busy_timeout=0');
+          a.store.db.exec('BEGIN IMMEDIATE');
+          try{check.throws(()=>b.store.change(add),/locked/)}finally{a.store.db.exec('ROLLBACK')}
+        }
+        const attached=await b.attach({threadId:'next',cageMemoryRoot:'root'});
+        check.equal(!!attached.additionalContext?.localMemory,state===1);
+        check.equal((await a.attach({threadId:'foreign'})).additionalContext?.localMemory,undefined);
+        check.equal(a.store.change({action:'list'}).items.length,state&1);
+        edge({action,from,to:state});
+      }
+    }finally{a.store.db.close();b.store.db.close();rmSync(dir,{recursive:true,force:true})}
+  }
+));
+
+import {threadEvents} from '../../public/thread-events.js';
+rules('read receipt and visibility graph: archive, delete, restore, competing receipt and loss',()=>traverse(
+  0,[0,1,2,3],['mark','loss','concurrent','archive','delete','restore'],async(trace,edge)=>{
+    let state=0,action,n=0;
+    const local={id:'a',readState:{revision:'0'}},remote={id:'a',foreign:true};
+    const api=threadEvents({state:{threads:[local,remote]},foreign:t=>t.foreign,
+      refresh(){},toast(){},render(){},archiveChanged(){},remove(){},
+      async rpc(method,p){
+        check.equal(p.expectedRevision,local.readState.revision);
+        check.equal(p.operation.type,state&1?'read':'unread');
+        if(action==='loss')throw Error('disconnected');
+        if(action==='concurrent')api.notify('thread/readState/changed',{threadId:'a',readState:{revision:'other'+n,firstUnread:{}}});
+        return {readState:{revision:String(++n),firstUnread:action==='concurrent'||state&1?null:{}}};
+      }});
+    for(action of trace){
+      const from=state;
+      if(['archive','delete','restore'].includes(action)){
+        api.notify('thread/'+({archive:'archived',delete:'deleted',restore:'unarchived'})[action],{threadId:'a'});
+        state=action==='restore'?state&1:state|2;
+      }else{
+        await api.mark(local);
+        if(action==='mark')state^=1;
+        if(action==='concurrent')state|=1;
+      }
+      check.equal(!!local.readState.firstUnread,!!(state&1));
+      check.equal(api.visible(local),!(state&2));check.ok(api.visible(remote));check.equal(remote.readState,undefined);
+      edge({from,action,to:state});
+    }
+  }
+));

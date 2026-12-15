@@ -44,7 +44,12 @@ export function taskTime(ms){
   return [s>=3600?Math.floor(s/3600)+'时':'',s>=60?Math.floor(s/60)%60+'分':'',s%60+'秒'].join('');
 }
 
-export function installTaskCenter(openThread){
+export function taskActivity(row,currentProfile){
+  if(!row.parent||!row.id||row.profile.id!==currentProfile)return null;
+  return {id:row.id,activityTitle:[row.role||'子 Agent',row.title,row.model].filter(Boolean).join(' · ')};
+}
+
+export function installTaskCenter(openThread,openActivity){
   const dialog=document.querySelector('#taskCenter');
   const get=selector=>dialog.querySelector(selector);
   const account=get('[data-account]'),project=get('[data-project]'),status=get('[data-status]');
@@ -56,12 +61,13 @@ export function installTaskCenter(openThread){
   let rows=[],version=0,timer,controller;
   const cache=new Map(),pending=new Set(),errors=new Map();
   const filters=[account,project,status].map(control=>controlModel(control));
+  let childrenOnly=false;
   const collapsed=new Set();
   function updateTimes(){
     for(const el of list.querySelectorAll('[data-start]'))el.textContent=taskTime(Date.now()-Number(el.dataset.start)*1000);
   }
   function render(){
-    const tree=taskTree(rows,{account:account.value,project:project.value,status:status.value});
+    const tree=taskTree(childrenOnly?rows.filter(r=>r.parent):rows,{account:account.value,project:project.value,status:status.value});
     const selected=profiles.filter(p=>!account.value||p.id===account.value);
     const issues=selected.filter(p=>errors.has(p.id)).map(p=>p.name+' '+errors.get(p.id));
     const loading=selected.some(p=>pending.has(p.id));
@@ -72,6 +78,7 @@ export function installTaskCenter(openThread){
     note.textContent=[count,loading?(hasData?'更新中…':'正在读取任务…'):'',...issues].filter(Boolean).join(' · ');
     const focused=document.activeElement?.dataset.task;
     const toggleFocus=document.activeElement?.dataset.expand;
+    const activityFocus=document.activeElement?.dataset.activity;
     const fragment=document.createDocumentFragment();
     let hiddenBelow=Infinity;
     for(const {row:r,depth,children} of tree){
@@ -120,14 +127,42 @@ export function installTaskCenter(openThread){
         void openThread(r.id,{id:r.id,cwd:r.cwd,cageOwner:current.id});
       };
       line.append(button);
+      if(r.parent){
+        const activity=taskActivity(r,current.id);
+        if(activity&&openActivity){
+          const detail=createControl('button');
+          detail.type='button';
+          detail.className='icon-button';
+          detail.dataset.activity=key(r);
+          detail.title='查看子任务活动';
+          detail.setAttribute('aria-label',detail.title+' '+r.title);
+          detail.innerHTML=codexIcon('list');
+          detail.onclick=()=>openActivity(activity);
+          line.append(detail);
+        }
+        const url=new URL(location.href);
+        url.pathname='/';
+        url.hash='';
+        if(r.profile.id)url.searchParams.set('account',r.profile.id);
+        url.searchParams.set('thread',r.id);
+        const link=document.createElement('a');
+        link.className='icon-button';
+        link.href=url.href;
+        link.target='_blank';
+        link.rel='noopener';
+        link.title='在新标签页打开子任务';
+        link.setAttribute('aria-label',link.title+' '+r.title);
+        link.innerHTML=codexIcon('externalLink');
+        line.append(link);
+      }
       fragment.append(line);
     }
     if(!tree.length&&loading&&!hasData)fragment.append(skeleton('正在读取任务…','list'));
     if(!tree.length&&!loading)fragment.append(issues.length?'没有可显示的任务，请刷新重试。':'没有符合条件的任务');
     list.replaceChildren(fragment);
     updateTimes();
-    if(focused||toggleFocus){
-      const target=Array.from(list.querySelectorAll('button')).find(b=>focused?b.dataset.task===focused:b.dataset.expand===toggleFocus);
+    if(focused||toggleFocus||activityFocus){
+      const target=Array.from(list.querySelectorAll('button')).find(b=>focused?b.dataset.task===focused:activityFocus?b.dataset.activity===activityFocus:b.dataset.expand===toggleFocus);
       target?.focus({preventScroll:true});
     }
   }
@@ -184,16 +219,21 @@ export function installTaskCenter(openThread){
   get('[data-close]').onclick=()=>dialog.close();
   get('[data-refresh]').onclick=refresh;
   let clock;
-  document.querySelector('#taskCenterButton').onclick=()=>{
+  function showTasks(children=false){
+    childrenOnly=children;
+    get('#tasksTitle').textContent=children?'子 Agent 任务':'任务中心';
+    render();
     collapsed.clear();
     dialog.showModal();
     clock=setInterval(updateTimes,1000);
     void refresh();
   };
+  document.querySelector('#taskCenterButton').onclick=()=>showTasks();
   document.addEventListener('visibilitychange',()=>{
     if(!dialog.open)return;
     if(document.hidden){version++;controller?.abort();clearTimeout(timer)}
     else void refresh();
   });
   dialog.onclose=()=>{version++;controller?.abort();clearTimeout(timer);clearInterval(clock)};
+  return showTasks;
 }

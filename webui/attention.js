@@ -1,6 +1,7 @@
 // Requests belong to this app-server process. Drop them when the process exits.
 const types=new Map([
   ['item/tool/requestUserInput','question'],
+  ['mcpServer/elicitation/request','question'],
   ['item/commandExecution/requestApproval','approval'],
   ['item/fileChange/requestApproval','approval'],
   ['item/permissions/requestApproval','approval'],
@@ -12,8 +13,11 @@ export class Attention {
   observe({id,method,params}){
     if(method==='serverRequest/resolved')return this.pending.delete(params?.requestId);
     const threadId=params?.threadId;
+    if(method&&id!==undefined){
+      const safe=types.has(method)?params||{}:{threadId,turnId:params?.turnId};
+      this.pending.set(id,{id,method,params:safe});
+    }
     if(!threadId)return;
-    if(types.has(method)&&id!==undefined)this.pending.set(id,{id,method,params});
     if(method==='turn/started')this.finished.delete(threadId);
     if(method!=='turn/completed'||!params.turn?.id)return;
     for(const [key,req] of this.pending){
@@ -23,12 +27,15 @@ export class Attention {
     this.finished.set(threadId,{threadId,turnId:params.turn.id,status:params.turn.status});
     if(this.finished.size>100)this.finished.delete(this.finished.keys().next().value);
   }
+  accepts(id){
+    return (Number.isSafeInteger(id)||typeof id==='string')&&this.pending.has(id);
+  }
   snapshot(active){
     const waiting=[],requests=[];
     for(const req of this.pending.values()){
       const {threadId}=req.params;
-      if(threadId===active)requests.push(req);
-      else waiting.push({threadId,kind:types.get(req.method)});
+      if(!threadId||threadId===active)requests.push(req);
+      else waiting.push({threadId,kind:types.get(req.method)||'question'});
     }
     return {waiting,requests,finished:[...this.finished.values()].reverse()};
   }

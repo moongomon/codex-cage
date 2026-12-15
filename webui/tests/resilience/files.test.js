@@ -25,3 +25,61 @@ fault('concurrent external save preserves the winning bytes and leaves no temp f
   check.equal(readFileSync(root+'/note.txt','utf8'),'external');
   check.deepEqual(readdirSync(root),['note.txt']);
 }));
+
+import {FileStreams} from '../../file-streams.js';
+generated('watch notifications never include siblings of the requested file',fc.array(fc.string()),parts=>temporary(async root=>{
+  const path=root+'/file',events=[],client={readyState:1,send:m=>events.push(JSON.parse(m).payload.params)};
+  writeFileSync(path,'test');
+  const api=new FileStreams(async()=>({}),[root]);
+  await api.change(client,{action:'watch',key:crypto.randomUUID(),path});
+  api.observe({method:'fs/changed',params:{watchId:[...api.entries.keys()][0],changedPaths:[path,...parts.map(s=>root+'/'+s)]}});
+  check.deepEqual(events[0].paths,['file']);
+}));
+rules('stream actions require a valid key, open socket, allowed root and supported method',()=>temporary(async root=>{
+  for(const [action,key,readyState,path] of matrix(['search','watch','query','invalid'],[crypto.randomUUID(),''],[1,3],[root,'/'])){
+    const api=new FileStreams(async()=>({}),[root]);
+    const op=api.change({readyState},{action,path,key});
+    if(['watch','search'].includes(action)&&key&&readyState===1&&path===root)await op;
+    else await check.rejects(op);
+  }
+}));
+fault('failed search setup and late events after restart cannot leak streams',()=>temporary(async root=>{
+  let fail=true;
+  const api=new FileStreams(async()=>{if(fail)throw Error('timeout')},[root]);
+  const client={readyState:1,send(){throw Error('stale')}},params={action:'watch',path:root,key:crypto.randomUUID()};
+  await check.rejects(api.change(client,params));
+  check.equal(api.entries.size,0);fail=false;
+  await api.change(client,params);
+  const watchId=[...api.entries.keys()][0];
+  api.reset();
+  check.ok(api.observe({method:'fs/changed',params:{watchId,changedPaths:[root]}}));
+}));
+
+import {traverse} from '../state-graph.js';
+rules('watch/search graph: timeout, query replacement, late event, release and reset',()=>traverse(
+  'off',['off','watch','search','a','b'],['watch','search','a','b','late','stop','timeout','restart'],async(trace,edge)=>{
+    let state='off',fail=false,id,sends=0;
+    const client={readyState:1,send(){sends++}},key=crypto.randomUUID();
+    const api=new FileStreams(async(m,p)=>{
+      if(m==='fs/watch'||m.endsWith('sessionStart')){id=p.watchId||p.sessionId;if(fail)throw Error('timeout')}
+    },[process.cwd()]);
+    for(const action of trace){
+      const from=state;
+      fail=action==='timeout';
+      if(action==='restart'){api.reset();state='off'}
+      else if(action==='late'){
+        const before=sends;
+        api.observe({method:'fuzzyFileSearch/sessionUpdated',params:{query:'a',sessionId:id,files:[]}});
+        api.observe({method:'fs/changed',params:{watchId:id,changedPaths:[process.cwd()+'/file']}});
+        check.equal(sends-before,Number(state==='watch'||state==='a'));
+      }else{
+        const query=action==='a'||action==='b';
+        const op=api.change(client,{action:query?'query':fail?'watch':action,key,path:process.cwd(),query:action});
+        if(fail||(query?['off','watch'].includes(state):action!=='stop'&&state!=='off'))await check.rejects(op);
+        else{await op;state=action==='stop'?'off':action}
+      }
+      check.equal(api.entries.size,Number(state!=='off'));
+      edge({action,from,to:state});
+    }
+  }
+));

@@ -1,3 +1,4 @@
+import {watchEditor} from './file-streams.js';
 import {skeleton,node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
 import {accounts,preferenceKey} from './account-routing.js';
 import {agentMessageText} from './rendering.js';
@@ -314,7 +315,24 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
 
 export function textEditor(rpc){
   const dialog=document.querySelector('#textEditor'),input=dialog.querySelector('textarea'),notice=dialog.querySelector('small');
-  let path,version,original,requestId=0;
+  let path,version,original,requestId=0,stopWatch,changeTimer;
+  const external=node('small');
+  notice.after(external);
+  const release=()=>{stopWatch?.();clearTimeout(changeTimer);external.textContent=''};
+  function monitor(ticket){
+    const unavailable=()=>{if(ticket===requestId)external.textContent='实时监听不可用，保存时仍会检查文件版本。'};
+    const verify=()=>{
+      clearTimeout(changeTimer);
+      changeTimer=setTimeout(async()=>{
+        if(ticket!==requestId)return;
+        try{
+          const latest=await rpc('host/text',{action:'read',path});
+          if(ticket===requestId&&latest.version!==version)external.textContent='文件已在外部更改，请保留草稿并重新打开。';
+        }catch{if(ticket===requestId)external.textContent='文件可能已移动或删除，请保留草稿。'}
+      },300);
+    };
+    stopWatch=watchEditor(rpc,path,verify,unavailable);
+  }
   const save=dialog.querySelector('[data-save]');
   const unsaved=()=>!input.disabled&&original!==input.value;
   const leave=()=>!unsaved()||confirm('放弃尚未保存的修改？');
@@ -322,7 +340,7 @@ export function textEditor(rpc){
     notice.textContent=unsaved()?'尚未保存 · Ctrl / ⌘ + S 保存':'没有未保存的修改';
     save.disabled=input.readOnly||!unsaved();
   };
-  dialog.addEventListener('close',()=>{requestId++;dialog.querySelector('.skeleton')?.remove();input.hidden=false});
+  dialog.addEventListener('close',()=>{release();requestId++;dialog.querySelector('.skeleton')?.remove();input.hidden=false});
   dialog.oncancel=event=>{if(input.readOnly||!leave())event.preventDefault()};
   dialog.querySelector('[data-close]').onclick=()=>{if(!input.readOnly&&leave())dialog.close()};
   save.onclick=async()=>{
@@ -341,7 +359,7 @@ export function textEditor(rpc){
     if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();save.click()}
   };
   return async file=>{
-    const ticket=++requestId;path=file;
+    release();const ticket=++requestId;path=file;
     dialog.querySelector('strong').textContent=path;
     controlModel(input).value='';input.disabled=save.disabled=true;
     const pending=skeleton('正在读取文件…','document');
@@ -353,7 +371,7 @@ export function textEditor(rpc){
       const result=await rpc('host/text',{action:'read',path});
       if(requestId!==ticket)return;
       version=result.version;original=result.content;controlModel(input).value=original;
-      input.hidden=false;notice.textContent='Ctrl / ⌘ + S 保存';input.disabled=false;save.disabled=true;input.focus();
+      input.hidden=false;notice.textContent='Ctrl / ⌘ + S 保存';input.disabled=false;save.disabled=true;input.focus();monitor(ticket);
     }catch(e){if(ticket===requestId)notice.textContent=e.message}
     finally{pending.remove();if(ticket===requestId)input.hidden=false}
   };

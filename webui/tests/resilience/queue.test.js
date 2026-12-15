@@ -152,3 +152,70 @@ fault('disk outage during acceptance plus late timeout pauses the tail without r
   check.ok(q.list('x').error);
   check.deepEqual(new TurnQueue(check.fail,()=>{},file).list('x').items,[tail]);
 }));
+
+import {QueueGuard,metadataPatch} from '../../native-records.js';
+generated('unknown metadata keys cannot override settings',fc.string(),key=>{
+  if(!['projectId','threadId','gitInfo'].includes(key))check.throws(()=>metadataPatch({threadId:'x',projectId:'',[key]:null}));
+});
+rules('native queuing requires consent, an empty WebUI queue and a matching thread',async()=>{
+  for(const [action,active,local,confirmed,matching] of matrix(['add','start','invalid'],[true,false],['busy','waiting','empty'],[true,false],[true,false])){
+    let writes=0;
+    const api=new QueueGuard(async m=>{
+      if(m==='thread/read')return {thread:{id:matching?'t':'other',status:{type:active?'active':'idle'}}};
+      writes++;return {queuedSubmission:{id:'x'},turn:{id:'y'}};
+    },{list:()=>({items:local==='waiting'?[{}]:[],busy:local==='busy'})});
+    const result=api.change('host/nativeQueue',{threadId:'t',action,confirmed,text:'msg',queuedSubmissionId:'i',clientId:crypto.randomUUID()});
+    const allowed=confirmed&&matching&&local==='empty'&&(action==='add'||action==='start'&&!active);
+    if(allowed)await result;else await check.rejects(result);
+    check.equal(writes,Number(allowed));
+  }
+});
+fault('simultaneous native and WebUI submits, then a lost receipt and an explicit retry',async()=>{
+  const wait=Promise.withResolvers();let writes=0;
+  const api=new QueueGuard(async m=>{
+    if(m==='thread/read')return {thread:{id:'t'}};
+    if(m==='thread/queue/list')return {data:[{}]};
+    writes++;return wait.promise;
+  },{list:()=>({items:[]}),change:check.fail});
+  const p={action:'add',threadId:'t',text:'test',clientId:crypto.randomUUID(),confirmed:true};
+  const first=api.change('host/nativeQueue',p);
+  await check.rejects(api.change('host/queue',p),/正在更新/);
+  wait.reject(Error('timeout'));await check.rejects(first);
+  await check.rejects(api.change('host/nativeQueue',p),/尝试提交/);
+  await check.rejects(api.change('host/queue',p),/原生队列/);
+  check.equal(writes,1);
+});
+
+import {traverse} from '../state-graph.js';
+rules('queue ownership graph: lost receipt, repeated client id and competing WebUI add',()=>traverse(
+  'empty',['empty','local','native','spent','localSpent'],['native','lost','web','drain','readLoss'],async(trace,edge)=>{
+    let state='empty',native=false,local=false,action,writes=0;
+    const api=new QueueGuard(async method=>{
+      if(action==='readLoss')throw Error('offline');
+      if(method==='thread/read')return {thread:{id:'t'}};
+      if(method==='thread/queue/list')return {data:native?[{}]:[]};
+      writes++;native=true;
+      if(action==='lost')throw Error('lost');
+      return {queuedSubmission:{id:'n'}};
+    },{list:()=>({items:local?[{}]:[]}),change(){local=true}});
+    const p={action:'add',threadId:'t',confirmed:true,text:'ok',clientId:crypto.randomUUID()};
+    for(action of trace){
+      const from=state;
+      if(action==='drain'){
+        native=local=false;
+        state=['empty','local'].includes(from)?'empty':'spent';
+      }else if(action==='web'){
+        const op=api.change('host/queue',p);
+        if(state==='native')await check.rejects(op);
+        else{await op;state=['empty','local'].includes(from)?'local':'localSpent'}
+      }else{
+        const op=api.change('host/nativeQueue',p);
+        if(action==='native'&&state==='empty')await op;else await check.rejects(op);
+        if(state==='empty'&&action!=='readLoss')state='native';
+      }
+      check.equal(writes,Number(!['empty','local'].includes(state)));
+      check.equal(local&&native,false);check.equal(api.locks.size,0);
+      edge({action,from,to:state});
+    }
+  }
+));

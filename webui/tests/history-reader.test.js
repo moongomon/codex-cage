@@ -1,0 +1,341 @@
+import {test,expect} from 'bun:test';
+import fc from 'fast-check';
+import {Conversations,transcript} from '../shared-conversations.js';
+import {olderPage,itemReader} from '../public/history-reader.js';
+
+const turns=n=>Array.from({length:n},(_,i)=>({id:String(i),status:'completed',items:[
+  {type:'userMessage',content:[{type:'text',text:'hello '+i}]},
+  {type:'commandExecution',command:'demo',aggregatedOutput:'x'.repeat(50000)},
+  {type:'reasoning',summary:'restricted'},
+  {type:'agentMessage',text:'done '+i}
+]}));
+function fixture(fault=''){
+  const a={id:'a',shared:true},b={id:'b',shared:true};
+  const profiles=new Map([['a',a],['b',b]]);
+  const rows=turns(45),calls=[];
+  let reads=0;
+  const service=new Conversations(profiles,async(source,method,p)=>{
+    calls.push({source:source.id,method,...p});
+    if(method==='thread/read'){
+      const head={id:p.threadId,cwd:'/workspace/example',originator:'codex-webui',updatedAt:fault==='change'?++reads:1};
+      return {thread:{...head,turns:p.includeTurns?rows:p.cageRecent?rows.slice(-20):[],olderCursor:p.cageRecent?'20':undefined}};
+    }
+    if(method!=='thread/turns/list')throw Error(method);
+    const offset=Number(p.cursor||0);
+    if(fault==='revoke')profiles.delete('a');
+    if(fault==='disconnect'&&offset)throw Error('offline');
+    return {data:rows.slice(offset,offset+p.limit),nextCursor:fault==='cycle'?'20':offset+p.limit<rows.length?String(offset+p.limit):null};
+  },':memory:');
+  return {service,b,calls,rows,params:{threadId:'src',owner:'a',includeActivity:true,cageRecent:true}};
+}
+
+test('foreign projection retains the revision while bounding raw activity pages',async()=>{
+  const {service,b,calls,params}=fixture();
+  const {thread:full}=await service.read(b,{...params,cageRecent:false});
+  calls.length=0;
+  const {thread:preview}=await service.read(b,params);
+  expect(preview.cageDigest).toBe(full.cageDigest);
+  expect(preview.cageHistoryBytes).toBe(full.cageHistoryBytes);
+  expect(preview.turns).toEqual(full.turns);
+  expect(JSON.stringify(preview)).not.toContain('restricted');
+  expect(calls.filter(c=>c.limit).map(c=>c.cursor)).toEqual([undefined,'20','40']);
+  expect(calls.some(c=>c.includeTurns)).toBe(false);
+  service.db.close();
+});
+test('preview never returns a partial or stale revision',async()=>{
+  for(const fault of ['cycle','revoke','change','disconnect']){
+    const {service,b,params}=fixture(fault);
+    await expect(service.read(b,params)).rejects.toThrow();
+    service.db.close();
+  }
+});
+test('linked owner delays previous worker and only prepends immutable prefix',async()=>{
+  for(const fault of ['','disconnect']){
+    const {service,b,rows,calls}=fixture(fault);
+    service.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,?)').run('src','dst','src','a','b','test',JSON.stringify(transcript(rows,'a')),0);
+    const {thread}=await service.read(b,{threadId:'dst',owner:'b',cageRecent:true,includeActivity:true});
+    expect(thread.cagePriorPending).toBe(true);
+    expect(calls.map(c=>c.source)).toEqual(['b']);
+    thread.olderCursor=null;
+    const {changes,older}=await olderPage((method,p)=>service.read(b,p),thread);
+    expect(older.length).toBe(45);
+    expect(older.every(turn=>turn.id.startsWith('shared-'))).toBe(true);
+    expect(changes.cageActivityMissing).toBe(!!fault);
+    expect(changes.cagePriorPending).toBe(false);
+    expect(thread.turns.length).toBe(20);
+    service.db.close();
+  }
+});
+test('generated overlap and page boundaries preserve live turns',async()=>{
+  await fc.assert(fc.asyncProperty(fc.array(fc.integer({min:0,max:22}),{maxLength:40}),async values=>{
+    const thread={id:'t',olderCursor:'a',turns:[{id:22}]};
+    const {older}=await olderPage(async()=>({data:values.map(id=>({id})),nextCursor:null}),thread);
+    expect(older.map(t=>t.id)).toEqual([...new Set(values.slice().reverse())].filter(id=>id!==22));
+    expect(thread.turns).toEqual([{id:22}]);
+  }),{seed:270});
+  await expect(olderPage(async()=>({nextCursor:'a'}),{olderCursor:'b',visitedCursors:['a']})).rejects.toThrow('游标');
+});
+test('item RPC rules cover scope, deferred output, ambiguity and mismatched identity',async()=>{
+  const entry={turnId:'turn',item:{id:'item'}};
+  for(const turn of ['','turn']){
+    const reader=itemReader('thread',async(method,p)=>{
+      expect(p.threadId).toBe('thread');
+      if(method==='thread/items/list'){
+        expect(!!p.deferOutput).toBe(!!turn);
+        expect(p.limit).toBe(20);
+      }else{
+        expect(method).toBe('thread/items/read');
+        expect(p.itemIds).toEqual(['item']);
+      }
+      return {data:[entry]};
+    });
+    expect((await reader.page(turn)).data[0]).toEqual(entry);
+    expect(await reader.detail(entry)).toEqual(entry.item);
+  }
+  for(const data of [[],[entry,entry],[{...entry,outputDeferred:true}],[{...entry,turnId:'other'}],[{...entry,item:{id:'other'}}]]){
+    await expect(itemReader('thread',async()=>({data})).detail(entry)).rejects.toThrow();
+  }
+});
+
+import {threadEvents} from '../public/thread-events.js';
+function eventFixture(rpc){
+  const local={id:'one',readState:{revision:'v1',firstUnread:null}};
+  const foreign={id:'other',remote:true,readState:{revision:'f'}};
+  const state={active:local,threads:[local,foreign]};
+  const calls=[];
+  const events=threadEvents({state,rpc,foreign:t=>t.remote,refresh:()=>calls.push('refresh'),
+    render:()=>calls.push('render'),remove:t=>calls.push('remove:'+t.id),
+    leave:()=>{state.active=null;calls.push('leave')},archiveChanged:()=>calls.push('archive'),toast:()=>calls.push('toast')});
+  return {events,calls,state,local,foreign};
+}
+test('receipt rules reject foreign writes and never replay conflicts',async()=>{
+  const writes=[];
+  const {events,calls,local,foreign}=eventFixture(async(method,p)=>{writes.push([method,p]);throw Error('conflict')});
+  await events.mark(foreign);
+  await events.mark({id:'no-revision'});
+  await Promise.all([events.mark(local),events.mark(local)]);
+  expect(writes).toEqual([['thread/readState/update',{threadId:'one',expectedRevision:'v1',operation:{type:'unread'}}]]);
+  expect(calls).toEqual(['toast','refresh']);
+  expect(local.readState.revision).toBe('v1');
+  events.notify('thread/readState/changed',{threadId:'one',readState:{revision:'v2',firstUnread:{}}});
+  await events.mark(local);
+  expect(writes.at(-1)[1].operation.type).toBe('read');
+  expect(writes.at(-1)[1].expectedRevision).toBe('v2');
+});
+test('late read response cannot override newer event',async()=>{
+  const gate=Promise.withResolvers();
+  const {events,local}=eventFixture(()=>gate.promise);
+  const pending=events.mark(local);
+  events.notify('thread/readState/changed',{threadId:'one',readState:{revision:'v3'}});
+  gate.resolve({readState:{revision:'v2'}});
+  await pending;
+  expect(local.readState.revision).toBe('v3');
+});
+test('generated duplicate archive and delete events leave active at most once',()=>{
+  fc.assert(fc.property(fc.array(fc.constantFrom('archived','unarchived','deleted','closed'),{maxLength:60}),actions=>{
+    const {events,calls,local,foreign}=eventFixture();
+    let visible=true,removed=false;
+    for(const action of actions){
+      events.notify('thread/'+action,{threadId:'one'});
+      if(action!=='closed')visible=action==='unarchived';
+      if(!visible)removed=true;
+      expect(events.visible(local)).toBe(visible);
+      expect(events.visible(foreign)).toBe(true);
+    }
+    expect(calls.filter(c=>c==='leave').length).toBe(Number(removed));
+  }),{seed:2051});
+});
+
+import {groupStore} from '../public/thread-groups.js';
+test('group changes persist across handoffs without changing project identity, survive failed writes',()=>{
+  const data=new Map();
+  let fault=false;
+  const storage={getItem:k=>data.get(k),setItem(k,v){if(fault)throw Error('full');data.set(k,v)}};
+  const store=groupStore(storage,'workspace');
+  const id=store.change('create',{name:'Example'});
+  const second=store.change('create',{name:'Next'});
+  expect(()=>store.change('rename',{id,name:'Next'})).toThrow();
+  store.change('order',{id:second,delta:-1});
+  expect(store.rank(second)).toBe(0);
+  store.change('move',{id,threadId:'root'});
+  const thread={id:'new',cageRoot:'root',cwd:'/workspace/demo'};
+  expect(groupStore(storage,'workspace').group(thread).id).toBe(id);
+  expect(groupStore(storage,'other').group(thread)).toBeUndefined();
+  fault=true;
+  expect(()=>store.change('move',{id:second,threadId:'root'})).toThrow('full');
+  expect(store.group(thread).id).toBe(id);
+  fault=false;
+  store.change('rename',{id,name:'Renamed'});
+  expect(store.name(id)).toBe('Renamed');
+  store.change('remove',{id});
+  expect(store.group(thread)).toBeUndefined();
+  expect(thread.cwd).toBe('/workspace/demo');
+});
+test('generated group operations preserve unique membership and contiguous order',()=>{
+  fc.assert(fc.property(fc.array(fc.nat(80),{maxLength:60}),values=>{
+    let value;
+    const store=groupStore({getItem:()=>value,setItem:(_,v)=>value=v},'workspace');
+    const groups=['A','B'].map(name=>store.change('create',{name}));
+    for(const n of values){
+      const threadId=String(n%5);
+      const id=groups[n%3]||null;
+      store.change('move',{id,threadId});
+      if(id)store.change('order',{id,threadId,delta:n%2?1:-1});
+      const ids=store.all.flatMap(g=>g.ids);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(store.group({id:threadId})?.id??null).toBe(id);
+      if(id)expect(store.position({id:threadId})).toBe(store.group({id:threadId}).ids.indexOf(threadId));
+    }
+  }),{seed:116});
+});
+
+test('shared partials use the display projection, cancellation targets only pending workers in the requester scope',async()=>{
+  const a={id:'a',shared:true},b={id:'b',shared:true};
+  const profiles=new Map([['a',a],['b',b]]);
+  const result=owner=>({data:[{thread:{id:'t'+owner,originator:'codex-webui',cwd:'/workspace/demo',secret:'restricted'},snippet:'text'},
+    {thread:{id:'private',cwd:'/home',originator:'codex-webui'},snippet:'secret'}]});
+  for(const action of ['complete','cancel','revoke']){
+    const slow=Promise.withResolvers(),first=Promise.withResolvers(),parts=[],cancel=[];
+    const service=new Conversations(profiles,async(worker,method,p)=>{
+      if(method==='thread/search/cancel'){cancel.push([worker.id,p.requestId]);return {}}
+      if(method!=='thread/search')throw Error(method);
+      if(worker===b)return slow.promise;
+      return result('a');
+    },':memory:');
+    const searchKey=crypto.randomUUID();
+    const run=service.dispatch(b,{id:1,method:'cage/list',params:{searchKey,searchTerm:'text'}},p=>{
+      parts.push(p);first.resolve();
+    });
+    await first.promise;
+    expect(parts.length).toBe(1);
+    expect(parts[0].data.map(t=>t.id)).toEqual(['ta']);
+    expect(JSON.stringify(parts)).not.toContain('restricted');
+    const interrupt={id:2,method:'cage/search/cancel',params:{requestId:searchKey}};
+    await service.dispatch(a,interrupt);
+    expect(cancel.length).toBe(0);
+    if(action==='cancel'){
+      await service.dispatch(b,interrupt);
+      await service.dispatch(b,interrupt);
+      expect(cancel.length).toBe(1);
+      expect(cancel[0][0]).toBe('b');
+      expect(cancel[0][1]).not.toBe(searchKey);
+    }
+    if(action==='revoke')profiles.delete('b');
+    slow.resolve(result('b'));
+    const reply=await run;
+    expect(reply.type).toBe(action==='complete'?'rpc/result':'rpc/error');
+    expect(parts.length).toBe(action==='complete'?2:1);
+    expect(service.searches.size).toBe(0);
+    profiles.set('b',b);
+    service.db.close();
+  }
+});
+
+import {attachmentInput,editable,recordPage,reorder} from '../public/thread-records.js';
+test('record rules validate attachment JSON, exclude rich edits and scope owner lookups',async()=>{
+  for(const args of [['','x','{}'],['x',' ','{}'],['x','y','{']])expect(()=>attachmentInput(...args)).toThrow();
+  const attachment=attachmentInput(' note ',' key ','{"n":1}');
+  expect(attachment).toEqual({attachmentType:'note',identityKey:'key',payload:{n:1}});
+  for(const [input,allowed] of [[[],false],[[{type:'text',text:'ok'}],true],[[{type:'text',text_elements:[{}]}],false],[[{type:'image'}],false],[[{type:'text'},{type:'image'}],false]]){
+    expect(editable({input})).toBe(allowed);
+  }
+  for(const view of ['queue','metadata','attachments','owners']){
+    await recordPage(async(method,p)=>{
+      expect(p.cursor).toBe('c');
+      expect(p.threadId).toBe(view==='owners'?undefined:'thread');
+      expect(p.identityKey).toBe(view==='owners'?'key':undefined);
+      expect(p.payload).toBeUndefined();
+      return {data:[]};
+    },'thread',view,'c',attachment);
+  }
+});
+test('generated queue moves preserve full membership across page boundaries',async()=>{
+  await fc.assert(fc.asyncProperty(fc.integer({min:2,max:99}),fc.nat(99),fc.constantFrom(-1,1),async(n,k,d)=>{
+    const ids=Array.from({length:n},(_,i)=>String(i)),index=k%n;
+    let result=ids;
+    await reorder(async(method,p)=>{
+      if(method==='thread/queue/reorder'){result=p.queuedSubmissionIds;return {}}
+      const offset=Number(p.cursor||0);
+      return {data:ids.slice(offset,offset+20).map(id=>({id})),nextCursor:offset+20<n?String(offset+20):null};
+    },'test',ids[index],d);
+    expect([...result].sort()).toEqual([...ids].sort());
+    expect(result.indexOf(ids[index])).toBe(Math.max(0,Math.min(n-1,index+d)));
+  }),{seed:314});
+  for(const mode of ['offline','duplicate','cycle']){
+    let writes=0;
+    await expect(reorder(async(method,p)=>{
+      if(method!=='thread/queue/list')writes++;
+      if(mode==='offline'&&p.cursor)throw Error('offline');
+      return {data:[{id:mode==='cycle'&&p.cursor?'2':'1'}],nextCursor:'c'};
+    },'thread','1',1)).rejects.toThrow();
+    expect(writes).toBe(0);
+  }
+});
+
+import {TemporaryThreads} from '../temporary-threads.js';
+import {recapRows} from '../public/aside.js';
+import {turnPage} from '../turn-pages.js';
+
+test('only unmaterialized first pages count as empty',async()=>{
+  for(const [message,cursor,empty] of [['not materialized yet; thread/turns/list is unavailable before first user message',null,true],
+    ['not materialized yet; unavailable before first user message','a',false],['access denied',null,false]]){
+    const read=turnPage(async()=>{throw Error(message)},{cursor});
+    if(empty)expect((await read).data).toEqual([]);
+    else await expect(read).rejects.toThrow(message);
+  }
+});
+test('temporary sessions isolate replies and approvals and close on expiry',async()=>{
+  let now=0,count=0;
+  const calls=[];
+  const service=new TemporaryThreads(async(method,p)=>{
+    calls.push([method,p]);
+    if(method==='thread/fork'||method==='thread/start'){
+      expect(p.ephemeral).toBe(true);
+      expect(p.config.mcp_servers.cage_memory.enabled).toBe(false);
+      expect(p.deferGoalContinuation).toBeUndefined();
+      return {thread:{id:String(++count),ephemeral:true,cwd:'/tmp'}};
+    }
+    if(method==='turn/start')return {turn:{id:'t'+p.threadId}};
+    return {};
+  },()=>now);
+  const {key}=await service.change({action:'open',source:'main'});
+  const other=await service.change({action:'open'});
+  expect(calls.map(c=>c[0])).toEqual(['thread/fork','thread/start']);
+  await service.change({key,action:'send',text:'a'});
+  await expect(service.change({key,action:'send',text:'b'})).rejects.toThrow();
+  expect(service.observe({method:'turn/started',params:{threadId:'main'}})).toBe(false);
+  let denied=0;
+  expect(service.observe({method:'unknown',params:{threadId:'1'}},()=>denied++)).toBe(true);
+  expect(denied).toBe(1);
+  for(const id of ['old','t1','old'])service.observe({method:'item/agentMessage/delta',params:{threadId:'1',turnId:id,delta:id}});
+  expect((await service.change({key,action:'read'})).text).toBe('t1');
+  expect((await service.change({...other,action:'read'})).text).toBe('');
+  service.observe({method:'turn/completed',params:{threadId:'1',turn:{id:'t1',items:[{type:'agentMessage',text:'done'}]}}});
+  expect(await service.change({key,action:'read'})).toEqual({busy:false,text:'done',error:''});
+  await service.change({key,action:'close'});
+  expect(service.observe({method:'turn/completed',params:{threadId:'1'}})).toBe(true);
+  await expect(service.change({key,action:'read'})).rejects.toThrow();
+  now=16*60000;service.sweep();await Bun.sleep(1);
+  expect(service.sessions.size).toBe(0);
+  expect(calls.filter(c=>c[0]==='thread/unsubscribe').length).toBe(2);
+});
+test('uncertain send stays locked until native completion and restart discards handles',async()=>{
+  const service=new TemporaryThreads(async method=>{
+    if(method==='thread/start')return {thread:{id:'temp',ephemeral:true}};
+    throw Error('timed out');
+  });
+  const {key}=await service.change({action:'open'});
+  await expect(service.change({key,action:'send',text:'hi'})).rejects.toThrow();
+  expect((await service.change({key,action:'read'})).busy).toBe(true);
+  service.reset();
+  await expect(service.change({key,action:'read'})).rejects.toThrow();
+});
+test('generated recaps use only eight recent turns and exclude raw tool results',()=>{
+  fc.assert(fc.property(fc.integer({min:0,max:24}),n=>{
+    const rows=recapRows({turns:turns(n)});
+    expect(rows.length).toBe(Math.min(n,8));
+    expect(JSON.stringify(rows)).not.toContain('restricted');
+    expect(JSON.stringify(rows)).not.toContain('xxxxx');
+    if(n)expect(rows.at(-1).reply).toBe('done '+(n-1));
+  }),{seed:224});
+});

@@ -1,0 +1,24 @@
+import {workbench} from './offline-workbench.mjs';
+import assert from 'node:assert/strict';
+const thread={id:'one',name:'test',cwd:'/workspace',turns:[],status:{type:'idle'}};
+await workbench({thread},async({page,command,notify,calls})=>{
+  await command('files');
+  const box=page.getByRole('dialog',{name:'查找与监听文件'});
+  const input=box.getByLabel('模糊查找文件');
+  await input.fill('a');await page.waitForTimeout(350);
+  await input.fill('ab');await page.waitForTimeout(350);
+  const search=calls.findLast(c=>c.params?.action==='query').params;
+  assert.equal(search.query,'ab');
+  for(const query of ['ab','a'])notify('host/files',{key:search.key,event:'results',query,rows:[{path:query+'.js'}]});
+  await box.getByText('ab.js',{exact:true}).waitFor();
+  assert.equal(await box.getByText('a.js',{exact:true}).count(),0);
+  await box.getByText('开始监听').click();
+  await box.getByText('停止监听').waitFor();
+  const watch=calls.find(c=>c.params?.action==='watch').params;
+  notify('host/files',{key:watch.key,event:'changed',paths:['changed.md']});
+  await box.getByText(/changed.md/).waitFor();
+  await box.getByText('插入路径').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt').value==='/workspace/ab.js');
+  await page.waitForTimeout(100);
+  assert.deepEqual(new Set(calls.filter(c=>c.params?.action==='stop').map(c=>c.params.key)),new Set([watch.key,search.key]));
+});

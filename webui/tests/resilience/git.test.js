@@ -31,3 +31,19 @@ fault('stale diff cannot stage a file changed after preview',()=>temporary(async
   check.equal(git('diff','--cached'),'');
   check.equal(readFileSync(cwd+'/'+path,'utf8'),'three\n');
 }));
+
+import {branchPrefix,prefixFor} from '../../public/git-defaults.js';
+generated('branch prefixes round trip within their repository',fc.integer({min:0,max:999999}),n=>{
+  const value='topic-'+n+'/';
+  check.equal(branchPrefix(value),value);
+});
+rules('repository and worktree defaults do not overlap',()=>{
+  for(const [repo,tree] of matrix(['a','b'],[true,false])){
+    const storage={getItem:key=>key.endsWith('["a",true]')?'test/':null};
+    check.equal(prefixFor(repo,tree,storage),repo==='a'&&tree?'test/':'');
+  }
+  for(const s of ['-bad','a//','../','x'.repeat(65),'@{','space here'])check.throws(()=>branchPrefix(s));
+});
+fault('storage outage and malformed defaults fall back to an empty prompt',()=>{
+  for(const getItem of [()=>{throw Error('blocked')},()=>'-invalid'])check.equal(prefixFor('a',false,{getItem}),'');
+});

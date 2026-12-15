@@ -1,3 +1,4 @@
+import {forwardModelFields} from './public/model-params.js';
 import {projectContext} from './thread-projects.js';
 
 // Serialize edits on a worker as well as at the multi-account gateway.
@@ -31,7 +32,8 @@ export function createMessageEditor(request,queue){
       if(targetIndex>0)context.priorRequests={kind:'untrusted',name:'earlier_messages_in_edited_turn',
         value:JSON.stringify(messages.slice(0,targetIndex).map(asText))};
       if(forked&&thread.cagePreviousCwd)context.projectChange=projectContext(thread.cagePreviousCwd,thread.cwd);
-      const additionalContext=Object.keys(context).length?context:undefined;
+      const {additionalContext:preferences,...fields}=forwardModelFields(settings);
+      const additionalContext=Object.keys(context).length||preferences?{...context,...preferences}:undefined;
       let target=threadId;
       if(forked){
         const fork=await request('thread/fork',{threadId,beforeTurnId,cwd:thread.cwd});
@@ -40,7 +42,7 @@ export function createMessageEditor(request,queue){
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId,excludeTurns:true});
         await request('thread/revert',{threadId,beforeTurnId});
       }
-      const {turn:started}=await request('turn/start',{threadId:target,cwd:thread.cwd,input,model,effort,additionalContext,
+      const {turn:started}=await request('turn/start',{threadId:target,cwd:thread.cwd,input,model,effort,additionalContext,...fields,
         collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy});
       return {threadId:target,turn:started,forked};
     }finally{editing.delete(threadId);}

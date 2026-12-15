@@ -69,6 +69,18 @@ The generated WebUI properties default to 80 cases per test with seed 20261214. 
 
 The Python suite also exercises account configuration, port exhaustion, interrupted state writes during account updates and deployment, and timeouts during handoff. Each scope covers representative risks. The tests do not exhaust every event sequence or operating-system failure. When adding a scope, include a matching file under `webui/tests/resilience/` or explicitly register its dedicated suite and update the inventory test in `scripts/test_feature_resilience.py`.
 
+## Local Codex integration
+
+Run these separately from automatic test selection. Both commands launch a temporary WebUI and a loopback Responses fixture with no real account. They require Bun and the Codex CLI on PATH. The native cases were verified with CLI 0.177.3 and its bundled model catalog.
+
+```bash
+cd webui
+bun run test:native
+bun run test:profiles
+```
+
+The native suite exercises model requests, MCP prompts, queues, file events, temporary chats and restart behavior. It uses a synthetic stdio peer for startup diagnostics and unknown protocol messages. The profiles suite requires Linux with Bubblewrap, user namespaces and Playwright Chromium. It runs two workstations behind a local gateway and binds the same empty temporary home into both. Keep real account fixtures separate.
+
 ## Full regression
 
 Use the following commands for an explicit full offline regression or release check.

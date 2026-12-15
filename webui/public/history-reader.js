@@ -1,0 +1,121 @@
+// Return an older page without touching the live thread until its owner
+// has checked that the user is still looking at the same conversation.
+export async function olderPage(rpc,thread){
+  const cursor=thread.olderCursor;
+  if(!cursor){
+    if(!thread.cagePriorPending)throw Error('已经到达会话开头');
+    const {thread:prior}=await rpc('cage/read',{
+      threadId:thread.id,owner:thread.cageOwner,cageRecent:true,loadPrior:true,includeActivity:true
+    });
+    if(prior.id!==thread.id||prior.cageOwner!==thread.cageOwner||prior.cageRoot!==thread.cageRoot||
+      !Number.isSafeInteger(prior.cagePriorTurns)||prior.cagePriorTurns<0||prior.cagePriorTurns>prior.turns.length)
+      throw Error('交接记录已变化，请重新打开会话');
+    return {older:prior.turns.slice(0,prior.cagePriorTurns),changes:{
+      cagePriorPending:false,cageActivityMissing:prior.cageActivityMissing,cagePriorTurns:prior.cagePriorTurns
+    }};
+  }
+  const result=await rpc('thread/turns/list',{threadId:thread.id,cursor,limit:20,sortDirection:'desc',itemsView:'full'});
+  const seen=new Set(thread.visitedCursors);
+  seen.add(cursor);
+  if(result.nextCursor&&seen.has(result.nextCursor))throw Error('分页游标重复');
+  const ids=new Set(thread.turns.map(t=>t.id));
+  const older=result.data.slice().reverse().filter(t=>!ids.has(t.id)&&ids.add(t.id));
+  return {older,changes:{olderCursor:result.nextCursor,visitedCursors:seen}};
+}
+
+export function itemReader(threadId,rpc){
+  return {
+    async page(turnId,cursor){
+      const params={threadId,limit:20,sortDirection:'desc',cursor};
+      if(turnId)Object.assign(params,{turnId,deferOutput:{commandExecution:true,mcpToolCall:true}});
+      const page=await rpc('thread/items/list',params);
+      if(page.data.some(entry=>!entry.item?.id||!entry.turnId||turnId&&entry.turnId!==turnId))throw Error('消息所属回合不匹配');
+      return page;
+    },
+    async detail(entry){
+      const {turnId,item:{id}}=entry;
+      const {data}=await rpc('thread/items/read',{threadId,turnId,itemIds:[id]});
+      if(data.length!==1||data[0].turnId!==turnId||data[0].item?.id!==id||data[0].outputDeferred)
+        throw Error('未能读取对应消息');
+      return data[0].item;
+    }
+  };
+}
+
+function node(parent,tag,text){
+  const el=document.createElement(tag);
+  if(text!=null)el.textContent=text;
+  parent.append(el);
+  return el;
+}
+
+export function showItems(thread,rpc){
+  const reader=itemReader(thread.id,rpc);
+  const dialog=node(document.body,'dialog');
+  dialog.className='item-reader';
+  dialog.onclose=()=>dialog.remove();
+  node(dialog,'button','关闭').onclick=()=>dialog.close();
+  node(dialog,'h3','会话消息 · 从新到旧');
+  const select=node(dialog,'select');
+  select.setAttribute('aria-label','选择回合');
+  for(const turn of thread.turns.slice().reverse()){
+    if(!turn.id||turn.items?.some(i=>i.sharedHistory))continue;
+    const label=turn.items?.find(i=>i.type==='userMessage')?.content?.find(i=>i.type==='text')?.text;
+    select.add(new Option((label||turn.id).slice(0,70),turn.id));
+  }
+  select.add(new Option('当前账号的全部回合',''));
+  const list=node(dialog,'div');
+  const controls=node(dialog,'footer');
+  let generation=0,stack=[];
+  async function load(path){
+    const version=++generation;
+    const cursor=path.at(-1);
+    list.replaceChildren('读取中…');
+    controls.replaceChildren();
+    try{
+      const page=await reader.page(select.value,cursor);
+      if(version!==generation||!dialog.open)return;
+      stack=path;
+      list.replaceChildren();
+      if(!page.data.length)node(list,'p','没有消息');
+      for(const entry of page.data){
+        const row=node(list,'details');
+        const item=entry.item;
+        const label=item.command||item.text||item.tool||item.content?.[0]?.text||item.id;
+        node(row,'summary',item.type+' · '+String(label).slice(0,90)+(entry.outputDeferred?' · 展开读取输出':''));
+        const output=node(row,'pre');
+        let busy=false,done=false;
+        async function read(){
+          if(busy||done||!row.open)return;
+          busy=true;
+          output.textContent='读取中…';
+          try{
+            const value=entry.outputDeferred?await reader.detail(entry):item;
+            if(version!==generation||!dialog.open)return;
+            output.textContent=JSON.stringify(value,null,2);
+            done=true;
+          }catch(e){
+            if(version!==generation||!dialog.open)return;
+            output.textContent=e.message+' ';
+            node(output,'button','重试').onclick=read;
+          }finally{busy=false}
+        }
+        row.ontoggle=read;
+      }
+      if(stack.length)node(controls,'button','较新消息').onclick=()=>load(stack.slice(0,-1));
+      node(controls,'span','第 '+(stack.length+1)+' 页');
+      if(page.nextCursor){
+        if(stack.includes(page.nextCursor))node(controls,'span','分页游标重复');
+        else node(controls,'button','较早消息').onclick=()=>load([...stack,page.nextCursor]);
+      }
+    }catch(e){
+      if(version!==generation||!dialog.open)return;
+      list.replaceChildren(e.message);
+      node(controls,'button','重试').onclick=()=>load(path);
+      if(stack.length||path.length)node(controls,'button','返回首页').onclick=()=>load([]);
+    }
+  }
+  select.onchange=()=>load([]);
+  dialog.showModal();
+  load([]);
+}
