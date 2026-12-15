@@ -5,11 +5,11 @@ import { readFile } from 'node:fs/promises';
 
 const browser=await chromium.launch(launchOptions());
 try{
-  const page=await browser.newPage({viewport:{width:1360,height:800}});
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:1360,height:800}});
   page.setDefaultTimeout(9000);
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
-  const profiles=[{id:'default',name:'默认账号',shared:true,browserPort:3001}];
+  const profiles=[{id:'default',name:'Switch',shared:true,browserPort:3001}];
   let job=null,create,signedIn=true,canceled=false;
   let delayedQuota,delayedPoll,loginStarts=0;
   const actions=[];
@@ -182,7 +182,7 @@ try{
   await modal.locator('section').nth(1).waitFor();
   assert.deepEqual(actions,['start','retry']);
   assert.equal(await page.locator('.account-switcher section').count(),2);
-  assert.equal(await page.locator('#activeAccount').textContent(),'默认账号');
+  assert.equal(await page.locator('#activeAccount').textContent(),'Switch');
   const total=modal.locator('.current summary').filter({hasText:'103.5% 折合 20.70 美元'});
   await total.click();
   await modal.locator('.current').getByText(/累计周额度 450.0%/).waitFor();
@@ -212,7 +212,7 @@ try{
   assert.equal(await sort.inputValue(),'available');
   await sort.selectOption('default');
   assert.equal(await hint.isVisible(),false);
-  await first.getByText(/默认账号 当前/).waitFor();
+  await first.getByText(/Switch 当前/).waitFor();
   await modal.locator('summary').filter({hasText:'17.2%'}).click();
   await modal.locator('section:not(.current)').getByText(/累计周额度 75.0%/).waitFor();
   await modal.getByText('政策提醒').click();

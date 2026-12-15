@@ -153,6 +153,7 @@ EXTRA = {
 PYTHON = {
     "storage_guidance": ("scripts", "test_storage_guidance.py"),
     "accounts": ("scripts", "test_accounts.py"),
+    "card_login": ("scripts", "test_accounts.py"),
     "account_broker": ("scripts", "test_account_broker.py"),
     "account_update": ("scripts", "test_account_update.py"),
     "deploy": (DEPLOY, "test_deploy.py"),

@@ -13,6 +13,9 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_card_login_selects_account_tests(self):
+        self.assertIn("test_accounts.py", " ".join(self.commands("scripts/card_login.py")))
+
     def test_docs_do_not_launch_anything(self):
         self.assertEqual(self.commands("docs/accounts.md", "README.md"), [])
 

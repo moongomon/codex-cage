@@ -6,7 +6,7 @@ import { launchOptions } from './browser-runtime.mjs';
 if (process.env.CAGE_LOCAL_FIXTURE !== '1') throw Error('A local test provider is required');
 const browser = await chromium.launch(launchOptions());
 try {
-  const page = await browser.newPage({viewport:{width:1360,height:820}});
+  const page = await browser.newPage({locale:'zh-CN',viewport:{width:1360,height:820}});
   page.setDefaultTimeout(15000);
   const wait=async check=>{
     try{await page.waitForFunction(check)}
@@ -55,7 +55,7 @@ try {
   assert.equal(address().get('thread'),before);
   assert.equal(address().get('account'),'default');
   await page.click('#switchAccount');
-  await page.getByRole('button',{name:'切换'}).click();
+  await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL(url=>url.searchParams.get('account')==='work'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   assert((await page.innerText('#conversation')).includes(sample));
@@ -135,7 +135,7 @@ try {
   const text=await page.innerText('#conversation');
   assert(text.includes(sample)&&text.includes('second question'));
   await page.click('#switchAccount');
-  await page.getByRole('button',{name:'切换'}).click();
+  await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL(url=>url.searchParams.get('account')==='default'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
   await verifyWriter(0,'default');

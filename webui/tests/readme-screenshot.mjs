@@ -1,55 +1,79 @@
-import { chromium } from 'playwright';
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { launchOptions, root } from './browser-runtime.mjs';
+import {workbench} from './offline-workbench.mjs';
+import {resolve} from 'node:path';
+import {root} from './browser-runtime.mjs';
+import assert from 'node:assert/strict';
 
-const output=resolve(root,'docs/assets/overview.png');
-mkdirSync(resolve(root,'docs/assets'),{recursive:true});
-const browser=await chromium.launch(launchOptions());
-const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
-await page.goto('http://127.0.0.1:8899',{waitUntil:'networkidle'});
-await page.waitForFunction(()=>globalThis.__codexWebuiDebug?.state?.config?.defaultCwd);
-await page.evaluate(async()=>{
- const api=globalThis.__codexWebuiDebug;
- const demo=`${api.state.config.home}/projects/demo-app`;
- api.state.active={id:'readme-thread',name:'Build a responsive settings panel',cwd:demo,source:'local'};
- document.querySelector('#threadTitle').textContent='Build a responsive settings panel';
- document.querySelector('#threadPath').textContent='~/projects/demo-app';
- document.querySelector('#projectName').textContent='demo-app';
- document.querySelector('#projectPath').textContent='~/projects/demo-app';
- document.querySelector('#modelLabel').textContent='5.5';
- document.querySelector('#effortLabel').textContent='Medium';
- document.querySelector('#prompt').placeholder='Ask for follow-up changes';
- document.querySelector('#composerProjectButton').hidden=true;
- api.renderAccount({type:'chatgpt',displayName:'Demo User',avatarUrl:null,planType:'plus',initials:'DU'});
- document.querySelector('#threadList').innerHTML=`
-   <div class="thread-group">Today</div>
-   <button class="thread-item active"><span class="thread-name">Build a responsive settings panel</span><span class="thread-meta"><time>now</time></span></button>
-   <button class="thread-item"><span class="thread-name">Add keyboard shortcuts</span><span class="thread-meta"><time>18m</time></span></button>
-   <div class="thread-group">Yesterday</div>
-   <button class="thread-item"><span class="thread-name">Refactor the settings store</span><span class="thread-meta"><time>1d</time></span></button>`;
- document.querySelector('#conversation').innerHTML='<article class="turn user-turn"><div class="user-message">Add a responsive settings panel, run the checks, and show me the changes.</div></article>';
- api.notify('item/completed',{turnId:'readme-complete',item:{id:'readme-commentary',type:'agentMessage',phase:'commentary',text:'I’ll update the settings layout, run the checks, and review the resulting diff.'}});
- api.notify('item/completed',{turnId:'readme-complete',item:{id:'readme-edit',type:'fileChange',status:'completed',changes:[{path:`${demo}/src/settings.ts`,additions:3,deletions:1}]}});
- api.notify('item/completed',{turnId:'readme-complete',item:{id:'readme-test',type:'commandExecution',status:'completed',command:'bun test',aggregatedOutput:'12 tests passed'}});
- api.notify('item/completed',{turnId:'readme-complete',item:{id:'readme-check',type:'commandExecution',status:'completed',command:'bun run check',aggregatedOutput:'Browser and server bundles verified'}});
- api.notify('item/completed',{turnId:'readme-complete',item:{id:'readme-agent',type:'agentMessage',text:'Updated the settings configuration for the responsive layout.\n\n- Enabled compact mode and added responsive and system-theme settings.\n- Verified the focused tests and the full browser/server bundle check.'}});
- api.notify('turn/completed',{turn:{id:'readme-complete',durationMs:8400,items:[
-   {id:'readme-commentary',type:'agentMessage',phase:'commentary',text:'I’ll update the settings layout, run the checks, and review the resulting diff.'},
-   {id:'readme-edit',type:'fileChange',status:'completed',changes:[{path:`${demo}/src/settings.ts`,additions:3,deletions:1}]},
-   {id:'readme-test',type:'commandExecution',status:'completed',command:'bun test',aggregatedOutput:'12 tests passed'},
-   {id:'readme-check',type:'commandExecution',status:'completed',command:'bun run check',aggregatedOutput:'Browser and server bundles verified'},
-   {id:'readme-agent',type:'agentMessage',text:'Updated the settings configuration for the responsive layout.\n\n- Enabled compact mode and added responsive and system-theme settings.\n- Verified the focused tests and the full browser/server bundle check.'},
- ]}});
- api.notify('turn/diff/updated',{turnId:'readme-complete',threadId:'readme-thread',diff:'diff --git a/src/settings.ts b/src/settings.ts\n--- a/src/settings.ts\n+++ b/src/settings.ts\n@@ -1,3 +1,5 @@\n export const settings = {\n-  compact: false,\n+  compact: true,\n+  responsive: true,\n+  theme: "system",\n };\n'});
- api.renderChanges();
-});
-await page.waitForSelector('[data-local-conversation-final-assistant]');
-await page.waitForSelector('.review-file',{state:'attached'});
-await page.click('#toggleSidePanel');
-await page.click('[data-side-panel-action="review"]');
-await page.waitForFunction(()=>!document.querySelector('#reviewPanelContent').hidden);
-await page.waitForSelector('.review-file',{state:'visible'});
-await page.screenshot({path:output,fullPage:false});
-console.log(output);
-await browser.close();
+const diff = `diff --git a/src/chart.ts b/src/chart.ts
+--- a/src/chart.ts
++++ b/src/chart.ts
+@@ -1,5 +1,8 @@
+ export const chart = {
+-  height: 320,
+-  labels: 'all',
++  height: 240,
++  labels: 'auto',
++  mobile: {
++    maxTicks: 4,
++  },
+   theme: 'system',
+ };`;
+
+for(const locale of ['zh-CN','en']){
+  const zh=locale==='zh-CN';
+  const names=zh?['优化移动端图表','添加日期筛选','导出每周报告']:['Refine mobile charts','Add a date filter','Export weekly reports'];
+  const turns=[];
+  function exchange(question,answer){
+    const id=String(turns.length+1);
+    turns.push({id,status:'completed',items:[
+      {id:'q'+id,type:'userMessage',content:[{type:'text',text:question}]},
+      {id:'a'+id,type:'agentMessage',text:answer}
+    ]});
+  }
+  exchange(zh?'每周趋势图在手机上有点挤，帮我看看原因。':'Why does the weekly chart feel crowded on phones?',
+    zh?'图表在 `src/chart.ts` 里固定为 320 像素高，而且会显示所有日期。窄屏上相邻的日期标签容易重叠。':'The chart in `src/chart.ts` has a fixed height of 320 pixels and shows every date. On narrow screens, adjacent labels overlap.');
+  exchange(zh?'缩小图表高度，手机上最多显示四个日期，保留所有数据点。':'Make it shorter and show up to four dates on phones. Keep every data point.',
+    zh?'已更新 `src/chart.ts`。\n\n- 图表高度从 **320** 调整为 **240** 像素。\n- 手机端最多显示 **4 个日期标签**，所有数据点仍然可见。\n\n在 375 像素宽的预览中，日期标签已不再重叠。':'Updated `src/chart.ts`.\n\n- Reduced the chart height from **320** to **240** pixels.\n- Limited mobile charts to **four date labels** while keeping every data point visible.\n\nThe labels no longer overlap in the 375 px preview.');
+  const data=names.map((name,i)=>({cageOwner:'station0',cageShared:true,id:'demo'+i,name,cwd:'/workspace/atlas',status:{type:'idle'},turns:i?[]:turns,updatedAt:Math.floor(Date.now()/1000)-i*3600}));
+  const thread=data[0];
+  const profiles=['Atlas','Lumen'].map((name,i)=>({id:'station'+i,name:(zh?'演示账号 ':'Demo account ')+name,shared:true}));
+  const usage=index=>({rateLimits:{
+    primary:{windowDurationMins:300,usedPercent:[14,32][index]},
+    secondary:{windowDurationMins:10080,usedPercent:[28,45][index]}
+  }});
+  function profileApi(profile,path,request){
+    const index=profiles.indexOf(profile);
+    if(path==='/api/account')return {type:'chatgpt',displayName:['Atlas','Lumen'][index],planType:'pro',initials:['A','L'][index]};
+    if(path==='/api/profile/activity')return {connected:true,running:0};
+    if(path==='/api/rpc'){
+      const {method}=request.postDataJSON();
+      if(method==='thread/list')return {result:{data}};
+      if(method==='account/rateLimits/read')return {result:usage(index)};
+    }
+    return {};
+  }
+  await workbench({thread,locale,profiles,profileApi,viewport:{width:1440,height:850},
+    models:[{id:'gpt-5.5',model:'gpt-5.5',isDefault:true}],
+    handle:method=>method==='account/rateLimits/read'?usage(0):method==='cage/list'?{data}:method==='cage/read'?{thread}:undefined
+  },async({page,notify})=>{
+    await page.getByText(/375/).first().waitFor();
+    notify('turn/diff/updated',{turnId:'2',threadId:thread.id,diff});
+    await page.click('#toggleSidePanel');
+    await page.click('[data-side-panel-action="review"]');
+    await page.waitForSelector('.review-file');
+    await page.evaluate(()=>document.fonts.ready);
+    const sidebar=await page.locator(".sidebar").innerText();
+    for(const label of [...names,...(zh?["任务中心","对话工具","已归档的会话"]:["Task center","Conversation tools","Archived sessions"])])assert.ok(sidebar.includes(label),sidebar);
+    assert.equal(await page.locator('#threadTitle').innerText(),names[0]);
+    assert.equal(await page.locator('#activeAccount').innerText(),profiles[0].name);
+    await page.getByText('86%',{exact:true}).first().waitFor();
+    await page.locator('#switchAccount').waitFor();
+    await page.screenshot({path:resolve(root,'../docs/images',zh?'workspace.png':'workspace.en.png'),animations:'disabled'});
+    await page.click('#switchAccount');
+    const dialog=page.locator('.account-switcher[open]');
+    await page.waitForFunction(()=>document.querySelector('.account-switcher').innerText.includes('55%'));
+    assert.equal(await dialog.locator('section').count(),2);
+    await dialog.getByRole('button',{name:zh?'切换':'Switch',exact:true}).waitFor();
+    for(const profile of profiles)assert.ok((await dialog.innerText()).includes(profile.name));
+    await dialog.screenshot({path:resolve(root,'../docs/images',zh?'accounts.png':'accounts.en.png'),animations:'disabled'});
+  });
+}

@@ -63,16 +63,16 @@
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-top">
       <button class="sidebar-row new-task" id="newTask"><span class="icon-slot" data-icon="plus"></span><span>New chat</span><kbd>Ctrl / ⌘ K</kbd></button>
-      <button class="sidebar-row" id="taskCenterButton" type="button" aria-haspopup="dialog"><span class="icon-slot" data-icon="panelBottom"></span><span>任务中心</span></button>
+      <button class="sidebar-row" id="taskCenterButton" type="button" aria-haspopup="dialog"><span class="icon-slot" data-icon="panelBottom"></span><span>Task center</span></button>
     </div>
     <div class="sidebar-scroll">
-      <button class="sidebar-row" id="sessionButton" type="button"><span class="icon-slot" data-icon="messageSquare"></span>对话工具</button>
+      <button class="sidebar-row" id="sessionButton" type="button"><span class="icon-slot" data-icon="messageSquare"></span>Conversation tools</button>
       <span id="projectName" hidden>codex-webui</span><span id="projectPath" hidden>~/projects/codex-webui</span>
       <button class="sidebar-row projects-button" id="projectButton" type="button"><span class="icon-slot" data-icon="folderOpen"></span><span>Projects</span></button>
       <div class="thread-list" id="threadList" data-skeleton="list"><div class="list-state">Connecting to Codex…</div></div>
     </div>
     <div class="sidebar-footer">
-      <button id="switchAccount" type="button" hidden><span id="activeAccount"></span><span id="accountRunning"></span><span class="icon-slot" data-icon="switchAccount"></span></button>
+      <button id="switchAccount" type="button" hidden><span id="activeAccount" data-i18n-ignore></span><span id="accountRunning"></span><span class="icon-slot" data-icon="switchAccount"></span></button>
       <div class="account-menu" id="accountMenu" hidden>
         <div class="account-menu-identity"><span class="account-menu-avatar account-initials" id="accountMenuAvatar">?</span><span><strong id="accountMenuName">Settings</strong><small id="accountMenuSubtitle"></small></span></div>
         <div class="account-menu-separator"></div>

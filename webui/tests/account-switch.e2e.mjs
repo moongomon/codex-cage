@@ -6,7 +6,7 @@ import { launchOptions } from './browser-runtime.mjs';
 const base = process.env.CODEX_WEBUI_TEST_URL || 'http://127.0.0.1:8899';
 const browser = await chromium.launch(launchOptions());
 try {
-  const page = await browser.newPage({viewport:{width:1350,height:800}});
+  const page = await browser.newPage({locale:'zh-CN',viewport:{width:1350,height:800}});
   page.setDefaultTimeout(12000);
   const errors = [], requests = [];
   page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});

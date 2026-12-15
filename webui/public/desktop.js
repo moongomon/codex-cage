@@ -115,7 +115,7 @@ export function threadActions({rpc,threadAction,state,mark,group,changeProject,r
     show(items.length?'已归档':'没有已归档的会话',result.nextCursor?[...items,button('更多',()=>archived(result.nextCursor,items))]:items,true);
     dialog.querySelector('.menu-items').scrollTop=top;
   }
-  document.querySelector('#threadList').after(button('已归档的会话',()=>archived()));
+  document.querySelector('#threadList').after(button('Archived sessions',()=>archived()));
   async function rename(thread){
     const name=prompt('新的会话名称',titleOf(thread))?.trim();
     if(!name)return;

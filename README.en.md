@@ -4,7 +4,16 @@
 
 A self-hosted Codex web workspace
 
-![Codex Cage workspace](docs/images/workspace.png)
+![Codex Cage workspace with demo sessions, a conversation and a code review](docs/images/workspace.en.png)
+
+Use the switcher at the bottom left to compare remaining five-hour and weekly quotas across accounts. All accounts, quotas and chats shown here are fictional.
+
+<details>
+<summary>View the account switcher</summary>
+
+![View the account switcher](docs/images/accounts.en.png)
+
+</details>
 
 ## Quick start
 

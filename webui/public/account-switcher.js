@@ -66,8 +66,11 @@ function usageLines(usage,format){
     const remaining=100-w.usedPercent;
     const percent=number(remaining,remaining>0&&remaining<0.5?'<1':String(Math.round(remaining)));
     const reset=Number.isSafeInteger(w.resetsAt)&&w.resetsAt>0&&w.resetsAt<8640000000000
-      ?format` ${stamp(w.resetsAt,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 重置`:null;
-    lines.push(format`${label}剩余 ${percent}%${reset}`);
+      ?format` ${stamp(w.resetsAt,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} ${format===ui&&globalThis.__codexWebuiI18n?.locale==='en'?'reset':'重置'}`:null;
+    if(format===ui && globalThis.__codexWebuiI18n?.locale==='en'){
+      const window=duration===10080?'Weekly':duration>=60?ui`${duration/60} h`:duration?ui`${duration} min`:'Quota';
+      lines.push(ui`${window} remaining ${percent}%${reset}`);
+    }else lines.push(format`${label}剩余 ${percent}%${reset}`);
   }
   const resets=resetSummary(usage?.rateLimitResetCredits);
   if(resets){
@@ -130,6 +133,7 @@ export async function showUsage(rpc){
 }
 
 export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages}) {
+  const t=key=>globalThis.__codexWebuiI18n.t(key);
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
   const trigger = document.getElementById('switchAccount');
@@ -139,7 +143,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const runningLabel = document.getElementById('accountRunning');
   label.textContent = current.name;
   const dialog = node('dialog',null,'cage-menu account-switcher');
-  dialog.setAttribute('aria-label','账号工作站');
+  dialog.setAttribute('aria-label','Account workstations');
   document.body.append(dialog);
   const visit = (target, thread) => {
     const currentThread=state.active;
@@ -207,7 +211,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     detail.append(skeleton('正在读取账号…','inline'));
     const actions=node('footer');
     card.append(detail,actions);
-    if (!active) actions.append(button('切换',()=>visit(profile)));
+    if (!active) actions.append(button('Switch',()=>visit(profile)));
     try {
       const [identity,threads]=await Promise.all([
         profileData(profile,'/api/account'),
@@ -219,7 +223,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       detail.replaceChildren(loggedIn?ui`${name} ${identity.planType}`:'未登录或授权已失效');
       if(running.length)detail.append(ui` ${running.length} 个任务运行中`);
       if (active && !loggedIn) actions.append(button('登录 Codex',login));
-      if (active && loggedIn) actions.append(button('退出账号',async()=>{
+      if (active && loggedIn) actions.append(button('Sign out',async()=>{
         if(running.length)return toast('请先完成当前账号的任务');
         if(!confirm('退出 '+current.name+' 的 Codex 登录？本地项目和会话仍保留。'))return;
         try{await rpc(current,'account/logout'); location.reload();}catch{toast('退出失败，请稍后重试');}
@@ -362,7 +366,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     profiles.splice(0,profiles.length,...next.map(p=>p.id===current.id?current:p));
   }
   function addForm({nextPort,limits,standbyReady}){
-    page('添加账号');
+    page('Add account');
     const form=node('form',null,'enroll-form');
     const field=(title,opts)=>{
       const label=node('label',title);
@@ -406,7 +410,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     body.append(form);name.focus();
   }
   function track(initial){
-    page('添加账号');
+    page('Add account');
     const version=generation;
     let job=initial;
     const card=node('section'),content=node('div'),status=node('p'),deadline=node('small');
@@ -483,7 +487,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     poll=setTimeout(()=>enqueue(),job.reserved?400:1500);
   }
   async function enroll(){
-    page('添加账号');
+    page('Add account');
     const version=generation;
     const status=node('p');
     status.append(skeleton('正在检查可用端口…','compact'));
@@ -498,13 +502,13 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     }
   }
   function show(){
-    page('账号工作站');
-    body.append(node('p','共享工作区之间切换会保留当前会话和文字草稿。原任务继续运行，当前终端连接会关闭。'));
+    page('Account workstations');
+    body.append(node('p','Switching between shared workspaces keeps your chat and draft. Tasks keep running, but the terminal disconnects.'));
     const key='cage:account-sort';
-    const sort=choice('账号排序',[['available','额度优先'],['default','添加顺序']],
+    const sort=choice('Sort accounts',[['available','Quota first'],['default','Order added']],
       localStorage.getItem(key)==='default'?'default':'available');
-    const hint=node('small','五小时和周额度均有剩余，或有可用重置卡的账号排在前面。同组按添加顺序排列。','sort-hint');
-    const toolbar=row(node('span','排序'),sort);
+    const hint=node('small','Accounts with quota in both windows or a reset credit come first. Ties follow the order added.','sort-hint');
+    const toolbar=row(node('span','Sort'),sort);
     body.append(toolbar,hint);
     const cards=[];
     function reorder(){
@@ -527,7 +531,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     for (const profile of profiles) {
       const selected=profile.id===current.id;
       const card=node('section',null,selected?'current':'');
-      card.append(node('strong',ui`${profile.name}${selected?' 当前':null}${profile.shared?' 共享工作区':null}`));
+      card.append(node('strong',ui`${profile.name}${selected?' '+t('Current'):null}${profile.shared?' '+t('Shared workspace'):null}`));
       const health=node('div',null,'account-health');
       health.setAttribute('role','status');
       healthCards.set(profile.id,health);
@@ -562,7 +566,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       });
     }
     reorder();
-    const add=button('添加账号',enroll);
+    const add=button('Add account',enroll);
     add.insertAdjacentHTML('afterbegin',codexIcon('plus','inline-mark'));
     add.classList.add('enroll-add');
     body.append(add);
@@ -575,7 +579,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }else if(!['done','cancelled'].includes(job.phase))add.replaceChildren(ui`继续添加 ${job.name}`);
     }).catch(()=>{});
     const security=node('details'),securityText=node('small','展开查看本地状态');
-    security.append(node('summary','WebUI 访问状态'),securityText);
+    security.append(node('summary','WebUI access'),securityText);
     security.ontoggle=async()=>{
       if(!security.open)return;
       try{
@@ -607,11 +611,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       render();await checkPolicies();render();
     };
     option.append(checkbox,' 网页打开时每天核对官方政策生效日期');
-    policies.append(node('summary','政策提醒'),option,results);
+    policies.append(node('summary','Policy notices'),option,results);
     body.append(policies);render();
   }
   trigger.onclick=async()=>{
-    page('账号工作站');
+    page('Account workstations');
     const version=generation;
     body.append(skeleton('正在刷新账号列表…','cards'));
     try{

@@ -15,6 +15,7 @@ await withPanel(async(method,p,thread,send)=>{
     saved=p.content==='new'&&p.version==='v1';return {version:'v2'};
   }
 },async(page,calls,send)=>{
+  await page.selectOption("#languageSelect","zh-CN",{force:true});
   await page.evaluate(()=>{
     window.SpeechRecognition=class{start(){this.onresult({results:[[{transcript:'测试录音'}]]});this.onend()}};
   });

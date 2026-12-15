@@ -4,7 +4,16 @@
 
 自托管的 Codex 网页工作站
 
-![Codex Cage 工作区](docs/images/workspace.png)
+![Codex Cage 工作区示例，左侧为演示会话，中间为对话，右侧为代码审查](docs/images/workspace.png)
+
+从左下角切换账号，查看各账号的五小时和每周剩余额度。图中的账号、额度和会话均为虚构示例。
+
+<details>
+<summary>查看多账号切换面板</summary>
+
+![查看多账号切换面板](docs/images/accounts.png)
+
+</details>
 
 ## 启动
 
