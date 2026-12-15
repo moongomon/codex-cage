@@ -61,12 +61,14 @@ export function createRegistry(profiles, path) {
         try{
           const body=await readBody(req,2048);
           action=body.action;
-          if(!['start','retry','cancel'].includes(action))return reply(400,{error:'操作无效'});
-          data=action==='start'?{id:body.id,name:body.name,shared:body.shared,port:body.port}:{jobId:body.jobId};
+          if(!['start','retry','cancel','card'].includes(action))return reply(400,{error:'操作无效'});
+          if(action==='card')data={card:body.card,jobId:body.jobId};
+          else data=action==='start'?{id:body.id,name:body.name,shared:body.shared,port:body.port}:{jobId:body.jobId};
         }catch{return reply(400,{error:'参数无效'});}
       }
       try{
-        const status=await brokerRequest(path,action,data);
+        // Credentials stay in the host controller; the browser only relays the card once.
+        const status=await brokerRequest(path,action==='card'?'login-card':action,data);
         if(status.job?.phase==='done')await this.refresh();
         reply(200,status);
       }catch(error){

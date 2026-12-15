@@ -1,5 +1,6 @@
 """Provision an account via a private Unix socket. Only the gateway mounts it."""
 import contextlib
+import copy
 import fcntl
 import json
 import os
@@ -14,6 +15,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
+
+import card_login
 
 ID = re.compile(r'[a-z][a-z0-9-]{0,30}')
 TTL = 15 * 60
@@ -81,6 +84,7 @@ class Broker:
         self.url=None
         self.error=None
         self.operation_pending=False
+        self.card_signing=None
         self.wake=threading.Event()
         self.standby_path=self.state.with_name('standby.json')
         self.standby=json.loads(self.standby_path.read_text()) if self.standby_path.exists() else None
@@ -202,6 +206,32 @@ class Broker:
                 self.clear_standby()
             self.wake.set()
 
+    def card_login(self,body):
+        """Sign the waiting account in from its card, without a human browser hop."""
+        if not hasattr(self.driver,'card_login'):raise ValueError('当前控制器不支持卡密登录。')
+        card=card_login.parse_card(body.get('card'))
+        with self.lock:
+            job=self.job
+            if not job or job['phase'] not in ('creating','waiting'):raise ValueError('没有等待授权的账号。')
+            if job['jobId']!=body.get('jobId'):raise ValueError('添加任务已变化，请重新打开面板。')
+            if self.card_signing:raise ValueError('正在用卡密登录，请稍候。')
+            entry=copy.deepcopy(job['entry'])
+            self.card_signing='pending'
+        def run():
+            try:
+                with self.driver.operation():
+                    with self.lock:
+                        if self.job is job and job['phase'] in ('creating','waiting'):self.card_signing='signing'
+                    self.driver.card_login(entry,card)
+            except (RuntimeError,ValueError,OSError,subprocess.SubprocessError) as error:
+                print('Card login:',type(error).__name__,flush=True)
+                with self.lock:self.error=f'卡密登录失败：{error}'
+            finally:
+                with self.lock:self.card_signing=None
+                self.wake.set()
+        threading.Thread(target=run,daemon=True).start()
+        return self.status()
+
     def status(self):
         with self.lock:
             used={e['port'] for e in self.driver.entries()}
@@ -214,6 +244,7 @@ class Broker:
                 status=dict(jobId=job['jobId'],phase=job['phase'],expires=job['expires'],
                             **{k:entry[k] for k in ('id','name','shared','port')})
                 if self.operation_pending:status['operationPending']=True
+                if self.card_signing:status['cardSigning']=self.card_signing
                 if job.get('reserved') and not job.get('preparing'):status['reserved']=True
                 if job['phase']=='waiting' and self.url:
                     status.update(url=self.url,browser=self.driver.browser(entry))
@@ -338,12 +369,12 @@ def serve(broker, endpoint, private_dir=False, alive=None):
         def do_POST(self):
             try:
                 size=int(self.headers.get('Content-Length','0'))
-                if not 0<size<=2048 or self.path not in ['/start','/retry','/cancel']:
+                if not 0<size<=2048 or self.path not in ['/start','/retry','/cancel','/login-card']:
                     raise ValueError('请求无效。')
                 body=json.loads(self.rfile.read(size))
                 if not isinstance(body,dict):raise ValueError('请求无效。')
-                broker.action(self.path[1:],body)
-                self.reply(200,broker.status())
+                result=broker.card_login(body) if self.path=='/login-card' else broker.action(self.path[1:],body)
+                self.reply(200,result or broker.status())
             except ValueError as exc:self.reply(400,{'error':str(exc)})
             except Exception:self.reply(503,{'error':'无法保存请求。'})
         def reply(self,code,data):
@@ -472,6 +503,16 @@ class ComposeDriver:
 
     def login(self,entry):
         return local_api(self.container(self.a.service(self.a.resource(entry))),'profile/login',True)['url']
+
+    def card_login(self,entry,card):
+        """Sign the workstation in by driving its own network namespace."""
+        worker=self.container(self.a.service(self.a.resource(entry)))
+        url=local_api(worker,'profile/login',True)['url']
+        os.environ['CAGE_CARD_URL']=url
+        try:
+            card_login.sign_in(worker,card)
+        finally:
+            os.environ.pop('CAGE_CARD_URL',None)
 
     def cancel(self,entry):
         if any(self.a.resource(e)==self.a.resource(entry) for e in self.registry()):return

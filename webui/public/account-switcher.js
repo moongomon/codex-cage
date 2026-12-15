@@ -7,6 +7,7 @@ import { accounts, accountPath, browserAddress, threadAddress } from './account-
 
 export function enrollmentStatus(job){
   const phase=job.phase;
+  if(job.cardSigning==='pending'||job.cardSigning==='signing')return '正在用卡密登录，完成后会自动加入账号列表…';
   if(job.operationPending===true){
     const suffix='正等待部署或其他工作站操作结束，系统会自动重试。';
     if(phase==='creating')return '添加账号已排队。'+suffix;
@@ -452,6 +453,25 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         content.append(input,actions,node('small','仅在自己的浏览器中使用此链接，请勿分享。'));
       }
       const footer=node('footer');
+      if(['waiting'].includes(job.phase)&&!job.cardSigning){
+        // 卡密只留在本页内存储发一次，提交后清空输入框。
+        const box=node('section',null,'card-login');
+        const area=Object.assign(node('textarea'),{rows:3,spellcheck:false,
+          placeholder:'邮箱----密码----验证器密钥----取码接口'});
+        area.setAttribute('aria-label','卡密');
+        const signin=button('用卡密自动登录',async()=>{
+          const text=area.value.trim();
+          if(!text){status.textContent='请先粘贴卡密。';return;}
+          area.value='';signin.disabled=true;
+          try{
+            await provision({action:'card',jobId:initial.jobId,card:text});
+            status.textContent='正在用卡密登录…';
+          }catch(e){status.textContent=e.message;}
+          finally{signin.disabled=false;}
+        });
+        box.append(node('small','粘贴卡密可跳过手动授权；凭据只交给本机控制器，不写入浏览器存储。'),area,signin);
+        content.append(box);
+      }
       if(['waiting','failed'].includes(job.phase))footer.append(button(job.phase==='waiting'?'重新获取链接':'重试',()=>refresh('retry')));
       if(['waiting','creating','failed'].includes(job.phase))footer.append(button('取消添加',()=>refresh('cancel')));
       content.append(footer);

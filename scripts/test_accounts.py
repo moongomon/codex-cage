@@ -6,6 +6,7 @@ from unittest.mock import patch
 import tempfile
 from pathlib import Path
 import accounts
+import card_login
 from accounts import build, validate, ROOT
 
 class Accounts(unittest.TestCase):
@@ -106,6 +107,35 @@ class Accounts(unittest.TestCase):
         self.assertEqual(route['host'],'worker-'+slot)
         with self.assertRaises(ValueError):
             validate([*self.rows,dict(self.rows[1],id='duplicate',port=4100,secret='c'*64)])
+
+class CardLogin(unittest.TestCase):
+    def test_card_fields(self):
+        card=card_login.parse_card('owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK----https://mbox.example.invalid/code')
+        self.assertEqual(card['email'],'owner@example.invalid')
+        self.assertEqual(card['secret'],'MFRGGZDFMZTWQ2LK')
+        self.assertEqual(card['mailbox'],'https://mbox.example.invalid/code')
+        three=card_login.parse_card('owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK')
+        self.assertIsNone(three['mailbox'])
+        empty_mail=card_login.parse_card('owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK----')
+        self.assertIsNone(empty_mail['mailbox'])
+        only_mail=card_login.parse_card('owner@example.invalid----card-password----' + '----' + 'https://mbox.example.invalid/code')
+        self.assertIsNone(only_mail['secret'])
+
+    def test_rejects_incomplete_cards(self):
+        for text in ['', 'owner@example.invalid', 'owner@example.invalid----card-password',
+                     '----card-password----MFRGGZDFMZTWQ2LK',
+                     'owner@example.invalid----card-password----' + '----',
+                     'owner@example.invalid----card-password----not-base32----',
+                     'owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK----mbox.example.invalid/code',
+                     'owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK----https://mbox.example.invalid/code' + '----extra']:
+            with self.assertRaises(ValueError):
+                card_login.parse_card(text)
+
+    def test_totp_matches_rfc6238_vector(self):
+        secret='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+        self.assertEqual(card_login.totp(secret, 59), '287082')
+        self.assertEqual(card_login.totp(secret, 2000000000), '279037')
+
 
 if __name__=='__main__':
     unittest.main()
