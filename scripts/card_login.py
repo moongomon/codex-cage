@@ -1,6 +1,6 @@
 """Sign a ChatGPT account in from an account card, inside its workstation.
 
-The card is one line of four `----` separated fields: 邮箱、密码----验证器密钥、取码接口。
+The card is one line of three or four `----` separated fields: 邮箱、密码----验证器密钥、取码接口。
 The mailbox field is optional when the account has an authenticator app.
 
 Signing in happens in a throwaway Chromium joined to the workstation's network
