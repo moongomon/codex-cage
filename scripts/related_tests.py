@@ -159,6 +159,8 @@ PYTHON = {
     "network_retry": ("scripts", "test_network_retry.py"),
     "continuation": (DEPLOY, "test_continuation.py"),
     "related_tests": ("scripts", "test_related_tests.py"),
+    "ui_audit": ("scripts", "test_ui_audit.py"),
+    "ui_audit_report": ("scripts", "test_ui_audit.py"),
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
