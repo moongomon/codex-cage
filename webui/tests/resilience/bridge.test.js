@@ -54,7 +54,7 @@ rules('migration filtering combines scope, source type and confirmation',()=>tem
     const allowed=itemType==='AGENTS_MD'&&scope===home;
     check.equal(view.rows.length,Number(allowed));
     const op=api.change(client,{action:'import',keys:view.rows.map(r=>r.key),confirmed});
-    if(allowed&&confirmed)await op;else await check.rejects(op);
+    if(allowed&&confirmed)await op;else await check.rejects(op,/重新预览/);
     check.equal(writes,Number(confirmed&&allowed));
   }
 }));
@@ -70,33 +70,33 @@ fault('source replacement, forged selections, reset and lost write receipts neve
   const preview=async()=>(await api.change(client,{action:'preview',cwd:home})).rows[0].key;
   const run=(...keys)=>api.change(client,{action:'import',confirmed:true,keys});
   const first=await preview();
-  await check.rejects(run(first,first));await check.rejects(run('fake'));
-  writeFileSync(path,'changed file');await check.rejects(run(first));
-  const next=await preview();api.reset();await check.rejects(run(next));
-  const final=await preview();await check.rejects(run(final));await check.rejects(run(final));
+  await check.rejects(run(first,first),/重新预览/);await check.rejects(run('fake'),/重新预览/);
+  writeFileSync(path,'changed file');await check.rejects(run(first),/未确认导入结果/);
+  const next=await preview();api.reset();await check.rejects(run(next),/重新预览/);
+  const final=await preview();await check.rejects(run(final),/未确认导入结果/);await check.rejects(run(final),/重新预览/);
   check.equal(writes,1);
 }));
 
 import {checkThreadConfig,localOnlyFlags} from '../../runtime-policy.js';
 generated('private configuration namespaces remain reserved for every suffix',fc.string(),key=>{
-  check.throws(()=>checkThreadConfig({['analytics.'+key]:true}));
-  check.throws(()=>checkThreadConfig({['memories.'+key]:true}));
+  check.throws(()=>checkThreadConfig({['analytics.'+key]:true}),/不能覆盖/);
+  check.throws(()=>checkThreadConfig({['memories.'+key]:true}),/不能覆盖/);
 });
 rules('runtime overrides are disabled at launch and rejected on browser thread creation',()=>{
   for(const flag of ['features.memories','features.external_agent_memory_import','analytics.enabled','feedback.enabled']){
     const [group,key]=flag.split('.');
     check.ok(localOnlyFlags.includes(flag+'=false'));
     for(const value of [false,true,null,'1']){
-      check.throws(()=>checkThreadConfig({[flag]:value}));
-      check.throws(()=>checkThreadConfig({[group]:{[key]:value}}));
+      check.throws(()=>checkThreadConfig({[flag]:value}),/不能覆盖/);
+      check.throws(()=>checkThreadConfig({[group]:{[key]:value}}),/不能覆盖/);
     }
   }
   checkThreadConfig({features:{hooks:false},model_verbosity:'high'});
 });
 fault('malformed override values do not corrupt policy for a later thread',()=>{
-  for(const data of ['true',[],23,true])check.throws(()=>checkThreadConfig(data));
+  for(const data of ['true',[],23,true])check.throws(()=>checkThreadConfig(data),/无效的会话配置/);
   checkThreadConfig(null);checkThreadConfig({model_context_window:1000});
-  check.throws(()=>checkThreadConfig({otel:{}}));
+  check.throws(()=>checkThreadConfig({otel:{}}),/不能覆盖/);
 });
 
 import {StartupWarnings,safeNotification} from '../../public/protocol-ui.js';
@@ -119,7 +119,7 @@ rules('only non-thread configuration warnings before a connection can be replaye
 fault('disconnected client does not corrupt replay, restart removes stale configuration',()=>{
   const cache=new StartupWarnings(),rows=[];
   cache.observe({method:'configWarning',params:{summary:'old'}});
-  check.throws(()=>cache.connect(()=>{throw Error('connection lost')}));
+  check.throws(()=>cache.connect(()=>{throw Error('connection lost')}),/connection lost/);
   cache.connect(s=>rows.push(s));
   check.equal(rows.length,1);
   cache.clear();
@@ -206,7 +206,7 @@ rules('temporary chat graph: busy, uncertain receipt, completion, stop and retir
         timeout=action==='timeout';
         const send=timeout||action==='send';
         const op=api.change({key,action:send?'send':action,text:'hello'});
-        if(state==='closed'||send&&state!=='idle')await check.rejects(op);
+        if(state==='closed'||send&&state!=='idle')await check.rejects(op,state==='closed'?/临时会话不存在/:/等待回答结束/);
         else if(timeout){await check.rejects(op,/timed out/);state='unknown'}
         else{await op;if(send)state='busy';if(action==='close')state='closed'}
       }
@@ -226,7 +226,7 @@ fault('restart during ephemeral open and old send receipt after next turn',async
   });
   const stale=api.change({action:'open'});
   api.reset();open.resolve({thread:{id:'a',ephemeral:true}});
-  await check.rejects(stale);check.equal(api.sessions.size,0);
+  await check.rejects(stale,/无法建立临时会话/);check.equal(api.sessions.size,0);
   const {key}=await api.change({action:'open'});
   const start=()=>api.change({key,action:'send',text:'x'});
   const finish=id=>api.observe({method:'turn/completed',params:{threadId:'a',turn:{id}}});
@@ -257,7 +257,7 @@ rules('migration graph: invalidate preview, uncertain import and delayed complet
       }else{
         const op=api.change(client,{action:'import',keys:[key],confirmed:true});
         if(state===1&&action==='submit'){await op;state=2}
-        else{await check.rejects(op);if(state===1)state=0}
+        else{await check.rejects(op,state===1?/未确认导入结果/:state===3?/正在导入/:/重新预览/);if(state===1)state=0}
       }
       check.equal(writes-before,Number(from===1&&['submit','lost'].includes(action)));
       check.equal(!!api.active,!!(state&2));check.equal(api.previews.has(client),!!(state&1));
@@ -297,4 +297,74 @@ fault('replayed question notices cannot replace or hide a subsequent operational
   }
   check.equal(rows.length,2);
   check.deepEqual(toasts,['工作站提示 connection lost']);
+});
+
+import {ThreadTitles,generateTitle,titleSource,parseTitle} from '../../thread-titles.js';
+generated('title input and output remain bounded at Unicode boundaries',fc.integer({min:1,max:1999}),n=>{
+  const text='a'.repeat(n)+'😀'.repeat(1001);
+  const source=titleSource([{type:'text',text}]);
+  check.ok(source.isWellFormed()&&source.length<=2000);
+  const title=parseTitle(JSON.stringify({title:text}));
+  check.ok(title.isWellFormed()&&Array.from(title).length<=36);
+});
+rules('first accepted input, thread type and title completion outcome',async()=>{
+  for(const [kind,mode,content] of matrix(['normal','named','ephemeral','resume'],
+    ['ok','manual','reset','concurrent','readerror','acklost','reject','interrupt','malformed'],
+    ['text','blank','attachment'])){
+    const input=content==='text'?[{type:'text',text:'中文😀\nAttached file: "/private"'}]:
+      content==='blank'?[{type:'text',text:'  '}]:[{type:'localImage',path:'/tmp/private'}];
+    const thread={id:'A',ephemeral:kind==='ephemeral',name:kind==='named'?'旧名':null};
+    const inputs=[],writes=[];
+    const request=async(method,p)=>{
+      if(method==='thread/start')return {thread:{id:'T',ephemeral:true}};
+      if(method==='turn/start'){
+        inputs.push(p.input[0].text);
+        if(mode==='reject')throw Error('rejected');
+        temp.observe({method:'turn/completed',params:{threadId:'T',turn:{id:'U',
+          status:mode==='interrupt'?'interrupted':'completed',
+          items:[{type:'agentMessage',text:mode==='malformed'?'?':JSON.stringify({title:'对话标题'})}]}}});
+        return {turn:{id:'U'}};
+      }
+      if(method==='thread/read'){
+        if(mode==='readerror')throw Error('failed');
+        if(mode==='manual')titles.cancel('A');
+        if(mode==='reset')titles.reset();
+        if(mode==='concurrent')thread.name='外部';
+        return {thread};
+      }
+      if(method==='thread/name/set'){
+        writes.push(p);
+        if(mode==='acklost')throw Error('lost');
+      }
+    };
+    const temp=new TemporaryThreads(request);
+    const titles=new ThreadTitles(request,(...args)=>generateTitle(temp,...args));
+    if(kind!=='resume')titles.created(thread);
+    const accept=()=>titles.accepted({threadId:'A',input},{turn:{id:'1'}});
+    await titles.accepted({threadId:'A',input},{});
+    await Promise.all([accept(),accept()]);
+    await accept();
+    const eligible=kind==='normal'&&content==='text';
+    check.deepEqual(inputs,eligible?['中文😀']:[]);
+    check.deepEqual(writes,eligible&&['ok','acklost'].includes(mode)?[{threadId:'A',name:'对话标题'}]:[]);
+    check.equal(temp.sessions.size,0);
+    check.equal(titles.jobs.size,0);
+  }
+});
+fault('reused thread ID after restart ignores late title generation',async()=>{
+  const gate=Promise.withResolvers(),writes=[];
+  const titles=new ThreadTitles(async(method,p)=>{
+    if(method==='thread/read')return {thread:{id:p.threadId}};
+    writes.push(p.name);
+  },async source=>{await gate.promise;return source});
+  const submit=text=>{
+    titles.created({id:'one'});
+    return titles.accepted({threadId:'one',input:[{type:'text',text}]},{turn:{id:'ok'}});
+  };
+  const stale=submit('old');
+  titles.reset();
+  const fresh=submit('new');
+  gate.resolve();
+  await Promise.all([stale,fresh]);
+  check.deepEqual(writes,['new']);
 });

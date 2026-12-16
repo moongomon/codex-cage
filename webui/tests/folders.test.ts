@@ -54,7 +54,7 @@ test("project folders are created only on confirmation, including missing parent
     expect(projectFolder(path, [root], root, true)).toEqual({path});
     expect(existsSync(join(path, "keep"))).toBe(true);
     expect(() => projectFolder(join(path, "keep"), [root], root, true)).toThrow("not a directory");
-    expect(() => projectFolder("", [root], root, true)).toThrow();
+    expect(() => projectFolder("", [root], root, true)).toThrow(/absolute path/);
     expect(() => projectFolder("~/../other", [root], root, true)).toThrow("outside allowed roots");
   } finally { rmSync(root, {recursive:true}); }
 });
@@ -69,7 +69,7 @@ test("rechecks the parent if a directory changes after preview", () => {
     expect(() => projectFolder(path, [root], root, true)).toThrow("outside allowed roots");
     expect(existsSync(join(outside, "project"))).toBe(false);
     symlinkSync(join(outside, "absent"), join(root, "dangling"));
-    expect(() => projectFolder(join(root, "dangling", "project"), [root], root, true)).toThrow();
+    expect(() => projectFolder(join(root, "dangling", "project"), [root], root, true)).toThrow(/ENOENT/);
   } finally {
     rmSync(root, {recursive:true});
     rmSync(outside, {recursive:true});

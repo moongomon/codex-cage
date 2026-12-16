@@ -8,6 +8,8 @@ A self-hosted Codex web workspace
 
 Use the switcher at the bottom left to compare remaining five-hour and weekly quotas across accounts. All accounts, quotas and chats shown here are fictional.
 
+After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
+
 <details>
 <summary>View the account switcher</summary>
 

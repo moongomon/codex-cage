@@ -29,10 +29,10 @@ describe("local agent image boundary", () => {
       writeFileSync(join(root, "large.png"), Buffer.alloc(8));
       symlinkSync(outsideImage, join(root, "linked.png"));
 
-      expect(() => resolveLocalImage(outsideImage, { cwd: root, home: root, allowedRoots: [root] })).toThrow();
-      expect(() => resolveLocalImage(join(root, "linked.png"), { cwd: root, home: root, allowedRoots: [root] })).toThrow();
-      expect(() => resolveLocalImage(join(root, "notes.txt"), { cwd: root, home: root, allowedRoots: [root] })).toThrow();
-      expect(() => resolveLocalImage(join(root, "large.png"), { cwd: root, home: root, allowedRoots: [root], maxBytes: 4 })).toThrow();
+      expect(() => resolveLocalImage(outsideImage, { cwd: root, home: root, allowedRoots: [root] })).toThrow(/outside allowed roots/);
+      expect(() => resolveLocalImage(join(root, "linked.png"), { cwd: root, home: root, allowedRoots: [root] })).toThrow(/PROTECTED_PATH/);
+      expect(() => resolveLocalImage(join(root, "notes.txt"), { cwd: root, home: root, allowedRoots: [root] })).toThrow(/Unsupported image type/);
+      expect(() => resolveLocalImage(join(root, "large.png"), { cwd: root, home: root, allowedRoots: [root], maxBytes: 4 })).toThrow(/EFBIG/);
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });

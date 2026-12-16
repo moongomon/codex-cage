@@ -52,7 +52,23 @@ test('duplicate and background requests survive refresh until resolved',()=>{
   }
 });
 
-import {threadHistory} from '../public/thread-history.js';
+import {threadHistory,threadUpdatedAt} from '../public/thread-history.js';
+
+test('sidebar dates use local update minutes regardless of creation or activity order',()=>{
+  const fallback=1700000000;
+  for(const updatedAt of [null,undefined,0,-1,'bad',Infinity,Number.MAX_VALUE]){
+    expect(threadUpdatedAt({updatedAt})).toBeNull();
+    expect(threadUpdatedAt({updatedAt,recencyAt:fallback}).date.getTime()).toBe(fallback*1000);
+  }
+  fc.assert(fc.property(fc.integer({min:946684800,max:2147483647}),updatedAt=>{
+    const thread={createdAt:1,updatedAt,recencyAt:fallback};
+    const {date,label}=threadUpdatedAt(thread);
+    expect(date.getTime()).toBe(updatedAt*1000);
+    expect(label).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(label.split(/[- :]/).map(Number)).toEqual([date.getFullYear(),date.getMonth()+1,date.getDate(),date.getHours(),date.getMinutes()]);
+  }),{seed:1215});
+});
+
 test('search partials deduplicate, cancelled results never replace a newer query',async()=>{
   const calls=[];
   let finish;

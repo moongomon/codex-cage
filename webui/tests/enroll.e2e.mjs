@@ -55,7 +55,7 @@ try{
         actions.push(body.action);
         if(body.action==='start'){
           create=body;
-          job={...body,jobId:'fixture-id',id:body.id||'example',port:body.port||3002,phase:'creating'};
+          job={...body,autoId:!body.id,jobId:'fixture-id',id:body.id||'example',port:body.port||3002,phase:'creating'};
         }else if(body.action==='cancel')job.phase='cancelled';
         else if(body.action==='retry')job.url='https://example.org/renewed';
       }
@@ -75,7 +75,12 @@ try{
     if(path.endsWith('/api/profile/activity'))return json({connected:true,running:0,
       health:path.startsWith('/_profiles/default/')?health:null});
     if(path.endsWith('/api/config'))return json({home:'/tmp',defaultCwd:'/tmp'});
-    if(path.endsWith('/api/account'))return json(!signedIn?{type:'unknown'}:{type:'chatgpt',displayName:'ChatGPT',planType:'plus'});
+    if(path.endsWith('/api/account'))return json(!signedIn?{type:'unknown'}:{type:'chatgpt',displayName:'ChatGPT',planType:'plus',
+      subscriptionEnd:path.startsWith('/_profiles/default/')?'2031-01-02T03:04:00.000Z':null});
+    if(path==='/_profiles/default/api/rpc'&&req.postDataJSON().params?.cageStationActivity)return json({type:'rpc/result',result:{data:[
+      {id:'child',cageRoot:'root',name:'<b>Title</b>',status:{type:'active'},updatedAt:1700000000},
+      {id:'other',preview:'other task',status:{type:'active'},recencyAt:1700000001}
+    ]}});
     if(path.endsWith('/api/rpc')&&req.postDataJSON().method==='account/rateLimits/read'){
       assert.equal(req.postDataJSON().params.includeUsageHistory,true);
       const weekly=path.startsWith('/_profiles/default/')?450:75;
@@ -113,6 +118,7 @@ try{
   pending.resolve();
   await page.click('.enroll-add');
   const form=page.locator('.enroll-form');
+  assert.match(await form.locator('[name=id]').getAttribute('placeholder'),/登录邮箱/);
   await form.locator('[name=name]').fill('工作');
   assert.equal(await form.locator('textarea').count(),0);
   assert.deepEqual(await modal.boundingBox(),bounds);
@@ -176,6 +182,7 @@ try{
   // Authorization finished while a cancellation was waiting for the poll.
   const resumeDone=await pausePoll();
   await modal.getByRole('button',{name:'取消添加'}).click();
+  job.id="8.Work+tag@example.test";
   profiles.push({id:job.id,name:job.name,shared:true});
   job.phase='done';
   resumeDone();
@@ -203,7 +210,15 @@ try{
   delayedQuota=Promise.withResolvers();
   await page.click('#switchAccount');
   await modal.locator('.current').getByText('暂无额度数据').waitFor();
+  await modal.locator('.current').getByText(/订阅本期到期时间/).waitFor();
+  const activity=modal.locator('.current .station-activity');
+  assert.equal(await activity.locator('time').getAttribute('datetime'),'2023-11-14T22:13:21.000Z');
+  assert.deepEqual(await activity.locator('.station-task small bdi').allTextContents(),['root','other']);
+  assert.deepEqual(await activity.locator('.station-task > bdi').allTextContents(),['<b>Title</b>','other task']);
+  assert.match(await activity.innerText(),/最后活动时间/);
+  assert.equal(await modal.locator('.current .subscription-end time').getAttribute('datetime'),'2031-01-02T03:04:00.000Z');
   await first.getByText(/每周剩余 75%/).waitFor();
+  await first.getByText('订阅到期时间暂不可用').waitFor();
   delayedQuota.resolve();
   await first.getByText(/可用重置次数 1/).waitFor();
   await modal.locator('section').nth(1).getByText(/双额度 共享工作区/).waitFor();

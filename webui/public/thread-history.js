@@ -1,6 +1,24 @@
 import {skeleton,createControl} from './standard-controls.js';
 const identity=t=>t.cageRoot||t.id;
+export function renderSummaryThreadId(node,thread){
+  const id=thread&&identity(thread);
+  node.textContent=id||'';
+  node.parentElement.hidden=!id;
+}
 const time=t=>Number(t.recencyAt||t.updatedAt)||0;
+// Activity ordering can differ from the last persisted update.
+export function threadUpdatedAt(thread){
+  for(const seconds of [thread.updatedAt,thread.recencyAt]){
+    if(!Number.isFinite(seconds)||seconds<=0)continue;
+    const date=new Date(seconds*1000);
+    if(!Number.isFinite(date.getTime()))continue;
+    const pad=n=>String(n).padStart(2,'0');
+    const label=`${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return {date,label};
+  }
+  return null;
+}
+
 export function mergeThreads(first,older){
   const rows=new Map();
   for(const t of [...first,...older])if(!rows.has(identity(t)))rows.set(identity(t),t);
@@ -30,7 +48,7 @@ export function threadHistory({rpc,shared,apply,render,toast}){
       cursor=page.nextCursor;
       unavailable=page.unavailable||[];
     }
-    apply(extended?mergeThreads(page.data,current):page.data);
+    apply(mergeThreads(page.data,extended?current:[]));
     if(previous!==Boolean(cursor)||offline!==unavailable.length)render();
   }
   async function more(current){

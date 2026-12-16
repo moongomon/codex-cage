@@ -8,7 +8,7 @@ generated('valid skill names round trip YAML',fc.array(fc.integer({min:1,max:999
 rules('skill name length, line ending and required description',()=>{
   for(const [n,eol,desc] of matrix([1,64,65],['\n','\r\n'],['demo',''])){
     const parse=()=>skillHeader(header('x'.repeat(n),desc,eol));
-    if(n>64||!desc)check.throws(parse);else check.equal(parse(),'x'.repeat(n));
+    if(n>64||!desc)check.throws(parse,/技能名称/);else check.equal(parse(),'x'.repeat(n));
   }
 });
 fault('reload failure after config commit is reconciled by re-reading before retry',async()=>{
@@ -65,7 +65,7 @@ rules('feature stage, competing layers and typed values gate every write',async(
     const action=featureCatalog(call,{name,value,version:'a',action:'featureSet'});
     if(!locked&&['beta','underDevelopment'].includes(stage)&&(value===null||typeof value==='boolean')){
       await action;check.equal(writes,1);
-    }else{await check.rejects(action);check.equal(writes,0)}
+    }else{await check.rejects(action,value!==null&&typeof value!=='boolean'?/未开放该开关/:/功能已不可用/);check.equal(writes,0)}
   }
 });
 fault('repeated pagination and disconnect abort before config mutation',async()=>{
@@ -75,7 +75,7 @@ fault('repeated pagination and disconnect abort before config mutation',async()=
       check.equal(method,'experimentalFeature/list');calls++;
       if(calls===2&&mode==='disconnect')throw Error('offline');
       return {data:[],nextCursor:'a'};
-    },{action:'features'}));
+    },{action:'features'}),mode==='disconnect'?/offline/:/分页异常/);
     check.equal(calls,2);
   }
 });
@@ -100,21 +100,21 @@ fault('socket closes before subscription acknowledgement and tool disconnect nev
   const streams=new McpStreams(async method=>{calls.push(method);if(method.endsWith('start'))await hold.promise});
   const pending=streams.start(client,{server:'codex_apps',threadId:'t',name:'event',confirmed:true,arguments:{}});
   streams.close(client);hold.resolve();
-  await check.rejects(pending);
+  await check.rejects(pending,/连接已关闭/);
   check.equal(streams.entries.size,0);
   check.deepEqual(calls,['mcpServer/event/stream/start','mcpServer/event/stream/stop']);
   let sends=0;
   await check.rejects(mcpInspect({action:'invoke',confirmed:true,server:'demo',threadId:'t',tool:'go',arguments:{}},async m=>{
     if(m==='mcpServerStatus/list')return {data:[{name:'demo',tools:{go:{inputSchema:{type:'object'}}}}]};
     sends++;throw Error('lost response');
-  }));
+  }),/lost response/);
   check.equal(sends,1);
 });
 fault('worker restart invalidates an in-flight skill root update',async()=>{
   const hold=Promise.withResolvers(),roots=new SkillRoots([],()=>hold.promise);
   const update=()=>roots.update({paths:[],version:roots.current.version});
-  const pending=update();await check.rejects(update());
-  roots.reset();hold.resolve();await check.rejects(pending);
+  const pending=update();await check.rejects(update(),/目录列表已变化/);
+  roots.reset();hold.resolve();await check.rejects(pending,/工作站已重启/);
   check.deepEqual(roots.current.paths,[]);
 });
 
@@ -160,7 +160,7 @@ rules('market operations require a current user receipt and upgrades require a G
       const result=await op;
       if(action==='upgrade')check.deepEqual(result,{updated:1,failed:1});
       check.deepEqual(calls,[['marketplace/'+action,{marketplaceName:'demo'}]]);
-    }else{await check.rejects(op);check.equal(calls.length,0)}
+    }else{await check.rejects(op,!confirmed?/请确认操作/:!current?/配置已变化/:locked?/市场不可修改/:/本地目录无需升级/);check.equal(calls.length,0)}
   }
 });
 rules('plugin removal policy is independent of install availability',()=>{
@@ -174,7 +174,7 @@ fault('lost market write reply is never retried and concurrent changes cannot co
   const held=Promise.withResolvers(),calls=[];
   const add=()=>extensionCatalog(async m=>{calls.push(m);return held.promise},{action:'add',confirmed:true,source:'owner/demo'});
   const first=add();
-  await check.rejects(add());held.reject(Error('disconnect'));
+  await check.rejects(add(),/等待上次修改/);held.reject(Error('disconnect'));
   await check.rejects(first,/disconnect/);
   check.deepEqual(calls,['marketplace/add']);
   const next=await extensionCatalog(async()=>({marketplaceName:'demo',alreadyAdded:true}),{action:'add',confirmed:true,source:'owner/demo'});
@@ -203,7 +203,7 @@ rules('MCP stream graph: lost stop, foreign window, late delivery and restart',(
       else if(action==='deliver')api.forward({subscriptionId:id,notification:{text:'fixture'}});
       else{
         const op=api.stop(action==='other'?{...client}:client,id);
-        if(state&&action==='stop'){await op;state=false}else await check.rejects(op);
+        if(state&&action==='stop'){await op;state=false}else await check.rejects(op,state&&action!=='other'?/offline/:/没有该订阅/);
       }
       check.equal(api.entries.size,Number(state));
       check.equal(count-before,Number(state&&action==='deliver'));
@@ -231,7 +231,7 @@ rules('feature switch graph: stale versions, lost commit acknowledgement, refres
       else if(action==='restart'){running=saved;state=(state&5)|((state&1)<<1)}
       else{
         const op=featureCatalog(rpc,{action:'featureSet',name,value:!saved,version:seen});
-        if(action==='toggle'&&!(from&4))await op;else await check.rejects(op);
+        if(action==='toggle'&&!(from&4))await op;else await check.rejects(op,action==='managed'?/功能已不可用/:from&4?/配置已变更/:/lost/);
         if(action!=='managed'&&!(from&4))state=(state^1)|4;
       }
       const {rows}=await featureCatalog(rpc,{action:'features'});

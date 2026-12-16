@@ -22,7 +22,7 @@ describe("managed LAN password store", () => {
       expect(raw).not.toContain(password);
       expect(loadStoredPassword(path)).toEqual(credential);
       expect(statSync(path).mode & 0o777).toBe(0o600);
-      expect(() => saveStoredPassword(path, credential)).toThrow();
+      expect(() => saveStoredPassword(path, credential)).toThrow(/EEXIST/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

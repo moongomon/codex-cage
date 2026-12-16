@@ -4,8 +4,14 @@ import {isAllowedBrowserRpcMethod} from '../server-security.js';
 test('only user-selected native projects and Git fields reach the stored metadata',async()=>{
   const patch={threadId:'x',projectId:'',gitInfo:{branch:null,sha:'a'.repeat(40),originUrl:'https://example.invalid/repo'}};
   expect(metadataPatch(patch)).toEqual(patch);
-  for(const p of [{daybreakEnabled:true},{gitInfo:{originUrl:'https://user:secret@example.invalid/'}},{gitInfo:{sha:'x'}},{gitInfo:{branch:'a b'}},{gitInfo:{admin:true}},{projectId:123}])
-    expect(()=>metadataPatch({threadId:'x',...p})).toThrow();
+  for(const [invalid,reason] of [
+    [{daybreakEnabled:true},/无效的元数据/],
+    [{gitInfo:{originUrl:'https://user:secret@example.invalid/'}},/HTTPS 仓库地址/],
+    [{gitInfo:{sha:'x'}},/完整提交哈希/],
+    [{gitInfo:{branch:'a b'}},/核对 Git 字段/],
+    [{gitInfo:{admin:true}},/不支持的 Git 字段/],
+    [{projectId:123},/项目 ID/]
+  ])expect(()=>metadataPatch({threadId:'x',...invalid})).toThrow(reason);
   const result=await nativeProjects(async()=>({data:[{id:'example',name:'Demo',metadata:{token:'secret'}}]}));
   expect(result.data).toEqual([{id:'example',name:'Demo'}]);
   for(const m of ['thread/queue/add','thread/queue/start','project/list'])expect(isAllowedBrowserRpcMethod(m)).toBe(false);

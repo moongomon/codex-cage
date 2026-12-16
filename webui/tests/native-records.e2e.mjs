@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 const thread={id:'one',name:'Demo',cwd:'/workspace',status:{type:'idle'},turns:[]};
@@ -21,13 +22,17 @@ await workbench({thread,handle(method,p){
   accepted=true;await click('确认入队');await dialog.locator('summary').filter({hasText:'sample message'}).click();
   notify('thread/queue/changed',{threadId:'one'});await dialog.getByText(/原生队列已变化/).waitFor();
   await click('启动此条');await dialog.getByText('已启动回合').waitFor();
-  assert.deepEqual(calls.filter(c=>c.method==='host/nativeQueue').map(c=>c.params.action),['add','start']);
+  expectRequests(calls,'host/nativeQueue',[
+    {threadId:'one',action:'add',text:'sample message'},
+    {threadId:'one',action:'start',queuedSubmissionId:'demo',confirmed:true}
+  ]);
+  assert.deepEqual(queue,[]);
   await page.keyboard.press('Escape');
   await command('metadata');await click('修改 Git 记录');
   await dialog.getByLabel('记录字段').selectOption('sha');await dialog.getByLabel('记录值').fill('a'.repeat(40));
   await click('更新记录');await click('原生项目关联');await click('列出已有项目');
   await dialog.getByLabel('原生项目',{exact:true}).selectOption('project');await click('更新项目关联');
   await dialog.getByText('已刷新').waitFor();
-  assert.deepEqual(calls.filter(c=>c.method==='thread/metadata/update').map(c=>c.params),[
+  expectRequests(calls,'thread/metadata/update',[
     {threadId:'one',gitInfo:{sha:'a'.repeat(40)}},{threadId:'one',projectId:'project'}]);
 });

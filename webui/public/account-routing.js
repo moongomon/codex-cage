@@ -2,6 +2,13 @@
 export const remoteHost=globalThis.__cageRemote||null;
 export const accounts = globalThis.__cageAccounts || null;
 
+export function threadWriter(thread,directory=accounts){
+  if(!directory)return null;
+  const id=thread.cageLastWriter||thread.cageOwner||directory.current.id;
+  const profile=id===directory.current.id?directory.current:directory.profiles.find(p=>p.id===id);
+  return profile?.name||id;
+}
+
 export function accountPath(path, id = accounts?.current.id) {
   if(remoteHost)return '/_remote/'+remoteHost.id+path;
   if (!id) return path;

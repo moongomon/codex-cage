@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import assert from 'node:assert/strict';
 import {workbench} from './offline-workbench.mjs';
 const thread={id:'t',cwd:'/workspace',status:{type:'idle'},turns:[]};
@@ -25,7 +26,7 @@ await workbench({thread,handle(method,p){
   if(!await page.locator('.prepare-plan').isVisible())await page.locator('[data-item-id=p]').click();
   await page.locator('.prepare-plan').click();
   await page.waitForFunction(()=>document.querySelector('#prompt').value==='Prepared draft');
-  assert.equal(calls.find(c=>c.method==='thread/prepareApprovedPlan').params.markdown,'Final plan');
+  expectRequests(calls,'thread/prepareApprovedPlan',[{threadId:'new',markdown:'Final plan'}]);
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('draft:thread:t')).text),'original');
   assert(!calls.some(c=>c.method==='turn/start'));
   await page.setViewportSize({width:390,height:800});

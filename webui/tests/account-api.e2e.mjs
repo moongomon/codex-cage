@@ -4,7 +4,7 @@ const base=process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899';
 const response=await fetch(`${base}/api/account`,{cache:'no-store'});
 const account=await response.json();
 const keys=Object.keys(account).sort();
-const expected=['avatarUrl','displayName','initials','planType','type'];
+const expected=['avatarUrl','displayName','initials','planType','subscriptionEnd','type'];
 const result={status:response.status,keys,hasDisplayName:Boolean(account.displayName),avatarUrl:account.avatarUrl||null};
 if(response.ok&&account.avatarUrl){
   const avatar=await fetch(`${base}${account.avatarUrl}`,{cache:'no-store',redirect:'error'});

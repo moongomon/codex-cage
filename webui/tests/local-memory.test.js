@@ -30,12 +30,12 @@ test('workers use one database and preserve logical sessions across handoff',()=
 }));
 test('atomic imports, duplicate prevention, optimistic edits and deletion',()=>fixture(async(a,b)=>{
   const note={scope:'global',text:'偏好'};
-  expect(()=>a.store.change({action:'import',items:[note,{...note,text:'password=123'}]})).toThrow();
+  expect(()=>a.store.change({action:'import',items:[note,{...note,text:'password=123'}]})).toThrow(/含敏感信息/);
   expect(b.store.change({action:'list'}).items).toEqual([]);
   const {items}=a.store.change({action:'import',items:[note,note]});
   expect(items.length).toBe(1);
   const [updated]=b.store.change({...items[0],action:'edit',enabled:false}).items;
-  expect(()=>a.store.change({...items[0],action:'delete'})).toThrow();
+  expect(()=>a.store.change({...items[0],action:'delete'})).toThrow(/记忆已变化/);
   expect((await a.attach({threadId:'t'})).additionalContext).toBeUndefined();
   expect(a.store.change({...updated,action:'delete'}).items).toEqual([]);
 }));
@@ -68,7 +68,7 @@ test('only completed user preferences and project decisions are captured, once',
   expect(items[0].target).toBe('/demo');
   await a.change({action:'provider',provider:'off'});
   expect((await b.attach({threadId:'b'})).additionalContext).toBeUndefined();
-  await expect(b.change({action:'provider',provider:'https://example.org'})).rejects.toThrow();
+  await expect(b.change({action:'provider',provider:'https://example.org'})).rejects.toThrow(/不支持该记忆服务/);
   expect((await b.change({action:'provider',provider:'builtin'})).items).toHaveLength(2);
 }));
 
@@ -124,7 +124,7 @@ test('Unix MCP replaces storage for every worker without copying or falling back
     expect(await pending).toEqual([]);
     await b.change({action:'provider',provider:'socket'});
   }finally{release.resolve();server.stop(true)}
-  await expect(b.recall({threadId:'t',query:''})).rejects.toThrow();
+  await expect(b.recall({threadId:'t',query:''})).rejects.toThrow(/本地 MCP 不可用/);
   expect((await a.change({action:'provider',provider:'builtin'})).items.map(r=>r.text)).toEqual(['old']);
 }),15000);
 

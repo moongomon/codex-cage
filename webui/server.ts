@@ -8,8 +8,9 @@ import {appInfo,changePlugin,extensionCatalog} from './extension-catalog.js';
 import {SkillRoots,McpStreams,mcpInspect,inventory} from './mcp-workbench.js';
 import {safeNotification,StartupWarnings} from './public/protocol-ui.js';
 import {pluginView} from './settings-catalog.js';
-import {StationAccount} from './station-account.js';
+import {StationAccount,subscriptionEnd} from './station-account.js';
 import {workspaceConfig} from "./workspace-config.js";
+import {ThreadTitles,generateTitle} from './thread-titles.js';
 import {TemporaryThreads} from './temporary-threads.js';
 import {stationService} from "./station-mcp.js";
 import {recentThread,alreadySent} from './turn-pages.js';
@@ -27,6 +28,7 @@ import {QuotaHistory} from './quota-history.js';
 import {AccountHealth} from './account-health.js';
 import {MemoryService} from './memory-mcp.js';
 import {Conversations} from "./shared-conversations.js";
+import {editRollouts,currentRows,indexedPaths,matchingRows} from './edit-rollouts.js';
 import {createMessageEditor} from './edit-service.js';
 import {sharedRpcLimit,workerRpc,readProfiles,publicProfiles,policyDates,profileRoute,forwardHttp,forwardSocket} from "./account-hub.js";
 import { addModelLimits, contextConfigFromCache } from "./model-limits.js";
@@ -190,6 +192,7 @@ function startCodex() {
   child.on("exit", (code, signal) => {
     connected = false;
     startupWarnings.clear();
+    titles.reset();
     temporary.reset();
     voiceSessions.reset();fileStreams.reset();nativeRemote.reset();migration.reset();
     skillRoots.reset();mcpStreams.entries.clear();
@@ -326,10 +329,13 @@ const turnQueue = new TurnQueue(
   storage?.queue
 );
 const queueGuard=new QueueGuard(request,turnQueue);
-const editMessage = createMessageEditor(request,turnQueue);
+const editStorage=editRollouts(request,()=>codexSessionsRoot);
+const editMessage = createMessageEditor(request,turnQueue,editStorage);
 const temporary=new TemporaryThreads(request);
+const titles=new ThreadTitles(request,(source:string,model:string,signal:AbortSignal)=>generateTitle(temporary,source,model,signal));
 setInterval(()=>temporary.sweep(),60000).unref();
 function handleCodex(message: any) {
+  if(['thread/archived','thread/unarchived'].includes(message.method)&&editStorage.busy.has(message.params?.threadId))return;
   nativeRemote.observe(message);
   if(migration.observe(message)||fileStreams.observe(message)||voiceSessions.observe(message))return;
   if(message.method==='app/list/updated'){
@@ -352,6 +358,10 @@ function handleCodex(message: any) {
     const key=searches.get(message.params.requestId)?.key;
     if(!key)return;
     message.params.requestId=key;
+    // Only publish verified snippets. The final result can wait for RPC
+    // fallback if the local index is temporarily unavailable.
+    const rows=message.params.data;
+    if(Array.isArray(rows))message.params.data=matchingRows(rows,indexedPaths(rows,codexSessionsRoot));
   }
   accountHealth?.observe(message);
   attention.observe(message);
@@ -360,7 +370,7 @@ function handleCodex(message: any) {
     const item = pending.get(Number(message.id));
     if (item) {
       pending.delete(Number(message.id));
-      if (message.error) item.reject(new Error(message.error.message || JSON.stringify(message.error)));
+      if (message.error) item.reject(Object.assign(new Error(message.error.message || JSON.stringify(message.error)),{rejected:true}));
       else item.resolve(message.result);
       return;
     }
@@ -375,6 +385,8 @@ function handleCodex(message: any) {
       if(message.method==="account/updated"||message.params?.success)localAccount.reset();
       else if(localAccount.login?.id===message.params?.loginId)localAccount.login=null;
     }
+    if(['thread/name/updated','thread/deleted','thread/archived'].includes(message.method))titles.cancel(message.params?.threadId);
+    if(message.method==='account/updated')titles.reset();
     if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
     if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
@@ -463,6 +475,14 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.method==='thread/metadata/update'?metadataPatch(message.params||{}):message.params || {};
+      const autoTitle=message.method==='thread/start'&&params.cageAutoTitle===true;
+      if(editStorage.busy.has(params.threadId)&&!['thread/read','thread/turns/list','thread/items/list','thread/queue/list'].includes(message.method))
+        throw Error('消息正在重发，请稍后操作。');
+      const stationActivity=message.method==='thread/list'&&params.cageStationActivity===true;
+      if(stationActivity)delete params.cageStationActivity;
+      if(autoTitle)delete params.cageAutoTitle;
+      if(['thread/name/set','thread/delete','thread/archive'].includes(message.method))titles.cancel(params.threadId);
+      if(message.method==='account/logout')titles.reset();
       if(['thread/start','thread/resume'].includes(message.method))checkThreadConfig(params.config);
       if(message.method==='turn/settings/update'){
         const allowed=['threadId','turnId','model','effort','serviceTier','summary'];
@@ -544,6 +564,18 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         ? await readLiveThread(params.threadId)
         : await request(message.method, ['turn/start','turn/steer'].includes(message.method)?{...params,cageCapture:true}:params);
       if (message.method === "model/list") await addModelLimits(result.data, resolve(codexSessionsRoot, "../models_cache.json"));
+      if(['thread/list','thread/search','thread/search/stream'].includes(message.method)&&Array.isArray(result.data))
+        result.data=await currentRows(result.data,(threadId:string)=>request('thread/read',{threadId,includeTurns:false}),codexSessionsRoot);
+      if(stationActivity){
+        await turnQueue.includeRunning(result.data,request);
+        // Recency and modification order can differ beyond the first page.
+        if(result.nextCursor){
+          const latest=await request('thread/list',{limit:1,sortKey:'updated_at',sortDirection:'desc'}).catch(()=>null);
+          result.cageLatestUpdate=latest?.data?.[0]?.updatedAt;
+        }
+      }
+      if(autoTitle)titles.created(result.thread);
+      if(message.method==='turn/start')void titles.accepted(params,result);
       recordThreadPathsFromRpc(result);
       recordReviewDiffsFromRpc(message.method, params, result);
       return { type: "rpc/result", id, result };
@@ -831,7 +863,10 @@ const server = createServer(async (req, res) => {
     res.setHeader("content-type","application/json");
     try {
       const result=await request("account/read");
-      res.end(JSON.stringify({ready:result.account?.type==="chatgpt"}));
+      const ready=result.account?.type==="chatgpt";
+      const local=!req.headers['x-forwarded-for']&&!req.headers.forwarded&&!req.headers['x-real-ip']&&
+        isLocalAccountRequest(req.socket.remoteAddress,req.headers.host,req.headers['sec-fetch-site'] as string|undefined);
+      res.end(JSON.stringify({ready,...(ready&&local?{email:result.account.email}:{})}));
     }catch{res.writeHead(503);res.end("{}");}
     return;
   }
@@ -1027,7 +1062,7 @@ const server = createServer(async (req, res) => {
       const account = await accountLoader.get(url.searchParams.get("refresh") === "1");
       if (url.pathname === "/api/account") {
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        res.end(JSON.stringify(toPublicAccountIdentity(account)));
+        res.end(JSON.stringify({...toPublicAccountIdentity(account),subscriptionEnd:subscriptionEnd(codexHome,account,process.env.CODEX_AUTH_PATH)}));
         return;
       }
       if (!account.imageUrl) {
@@ -1051,7 +1086,7 @@ const server = createServer(async (req, res) => {
         return;
       }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true }))));
+      res.end(JSON.stringify({...toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true })),subscriptionEnd:null}));
     }
     return;
   }

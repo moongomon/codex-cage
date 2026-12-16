@@ -5,8 +5,8 @@ import {isAllowedBrowserRpcMethod} from '../server-security.js';
 test('goal requests require an objective and a positive integer budget or no limit',()=>{
   expect(goalParams('thread','  验证目标  ','500')).toEqual({threadId:'thread',origin:'user',objective:'验证目标',tokenBudget:500});
   expect(goalParams('thread','example','').tokenBudget).toBeNull();
-  expect(()=>goalParams('thread','  ','')).toThrow();
-  for(const value of ['0','-1','1.5','NaN','9007199254740992'])expect(()=>goalParams('thread','x',value)).toThrow();
+  expect(()=>goalParams('thread','  ','')).toThrow(/填写目标/);
+  for(const value of ['0','-1','1.5','NaN','9007199254740992'])expect(()=>goalParams('thread','x',value)).toThrow(/预算须为正整数/);
   for(const action of ['get','set','clear'])expect(isAllowedBrowserRpcMethod('thread/goal/'+action)).toBe(true);
   expect(isAllowedBrowserRpcMethod('thread/goal/unknown')).toBe(false);
 });

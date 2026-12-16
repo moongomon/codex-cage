@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -7,6 +8,7 @@ const thread={id:'one',name:'Demo',cwd:'/workspace',status:{type:'idle'},turns:[
 let accept=false;
 const handle=(m,p)=>{
   if(m==='host/project'&&p.action==='overview')return {root:'/workspace',branch:'main',files:[],refs:['refs/heads/main'],identities:[],stashes:[],conflicts:[],history:[],trees:[],scripts:[],remote:{}};
+  if(m==='thread/name/set'&&p.threadId===thread.id){thread.name=p.name;return {}}
   if(m==='thread/fork')return {thread:{...thread,id:'copy'}};
   if(m==='thread/read'||m==='thread/resume')return {thread:{...thread,id:p.threadId}};
   if(m==='thread/turns/list')return p.cursor?{data:[{id:'0',items:[{type:'userMessage',content:[{type:'text',text:'older question'}]}]}]}:{data:thread.turns,nextCursor:'two'};
@@ -68,7 +70,9 @@ await workbench({thread,handle},async({page,command,calls})=>{
   for(const id of ['rename','archive','delete'])await command(id);
   assert(!calls.some(c=>['thread/name/set','thread/archive','thread/delete'].includes(c.method)));
   accept=true;await command('rename');accept=false;
-  assert(calls.some(c=>c.method==='thread/name/set'&&c.params.name==='Renamed'));
+  expectRequests(calls,'thread/name/set',[{threadId:'one',name:'Renamed'}]);
+  await page.locator('#threadTitle').filter({hasText:/^Renamed$/}).waitFor();
+  assert.equal(thread.name,'Renamed');
   await command('side');await page.waitForFunction(()=>window.popup.url?.includes('thread=copy'));
   for(const [cmd,selector] of Object.entries({goal:'#goalDialog[open]',project:'#folderDialog[open]',cd:'#folderDialog[open]',agents:'#taskCenter[open]',subagents:'#taskCenter[open]',btw:'dialog[aria-label="临时插问"]',recap:'dialog[aria-label="近期回顾"]',import:'dialog[aria-label="导入 Claude Code"]',usage:'dialog[aria-label="当前工作站用量"]',warnings:'dialog[open] h3',ps:'dialog[open] h3',stop:'dialog[open] h3'})){
     await visible(cmd,selector);

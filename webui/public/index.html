@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <script>
 {
+  // Decide before first paint, including while account discovery is pending.
+  if(new URLSearchParams(location.search).get('thread'))
+    document.documentElement.classList.add('opening-thread');
   const compact=matchMedia('(pointer:coarse), (max-width:640px)');
   function updateLayout(){
     const mobile=compact.matches||navigator.maxTouchPoints>0;
@@ -105,6 +108,11 @@
   </aside>
   <main class="conversation-shell">
     <section class="conversation" id="conversation">
+      <span id="initialThreadLoading" class="skeleton skeleton-conversation conversation-loading" role="status">
+        <span class="sr-only"></span>
+        <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
+        <span aria-hidden="true"></span><span aria-hidden="true"></span>
+      </span>
       <div class="empty-state" id="emptyState">
         <span id="emptyCodexMark"></span>
         <h1>What can I help?</h1>
@@ -249,6 +257,7 @@
         <h2 class="summary-section-title">Environment</h2>
         <div class="summary-row"><span class="icon-slot" data-icon="folderOpen"></span><span id="summaryWorkspace">codex-webui</span></div>
         <div class="summary-row"><span class="icon-slot" data-icon="gitBranch"></span><span id="summaryBranch">Local workspace</span></div>
+        <div class="summary-row summary-thread" hidden><span>Thread ID</span><code id="summaryThreadId" translate="no" dir="ltr"></code></div>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Scheduled</h2>

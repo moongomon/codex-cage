@@ -83,7 +83,7 @@ test('a delayed provider probe cannot undo another worker disabling memory',()=>
     const switching=api.change({action:'provider',provider:'socket'});
     await other.change({action:'provider',provider:'off'});
     gate.resolve();
-    await expect(switching).rejects.toThrow();
+    await expect(switching).rejects.toThrow(/记忆设置已变化/);
     expect(other.prefs().provider).toBe('off');
   }finally{other.store.db.close()}
 }));

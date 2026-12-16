@@ -18,7 +18,7 @@ fault('worker outage and truncated response followed by a healthy response',asyn
   try{
     const read=()=>workerRpc({host:'127.0.0.1',port:server.port,secret:'fixture'},'thread/list',{});
     await check.rejects(read(),/工作站/);
-    await check.rejects(read());
+    await check.rejects(read(),SyntaxError);
     check.deepEqual(await read(),{ok:true});
   }finally{server.stop(true)}
 });
@@ -109,10 +109,10 @@ fault('slow snapshots cannot replace a refresh or survive logout',async()=>{
 fault('cancel disconnect permits retry, overlapping starts are refused',async()=>{
   const station=new StationAccount(),hold=Promise.withResolvers();
   const first=station.start(m=>m==='account/read'?{}:hold.promise);
-  await check.rejects(station.start(()=>{}));
+  await check.rejects(station.start(()=>{}),/登录操作进行中/);
   hold.resolve({type:'chatgpt',loginId:'one',authUrl:'https://example.org'});
   const {token}=await first;
-  await check.rejects(station.cancel(async()=>{throw Error('disconnect')},token));
+  await check.rejects(station.cancel(async()=>{throw Error('disconnect')},token),/disconnect/);
   check.deepEqual(await station.cancel(async()=>({status:'notFound'}),token),{status:'notFound'});
   check.equal(station.login,null);
 });
@@ -145,17 +145,17 @@ rules('remote control needs consent and policy; turning off remains possible und
     });
     const op=api.change({readyState:1},{action,confirmed,environmentId:'a'});
     if(confirmed&&(action==='disable'||allowed!==false&&(action==='enable'?['disabled','errored'].includes(status):status==='connected')))await op;
-    else await check.rejects(op);
+    else await check.rejects(op,confirmed?/远程操作未完成/:/请核对目标/);
   }
 });
 fault('reset during pairing drops the late code; duplicate mutation is refused',async()=>{
   const wait=Promise.withResolvers(),client={readyState:1};
   const api=new NativeRemote(async m=>m.endsWith('status/read')?{status:'connected',environmentId:'a'}:m.endsWith('pairing/start')?wait.promise:{});
   const pair=()=>api.change(client,{action:'pair',environmentId:'a',confirmed:true});
-  const request=pair();await check.rejects(pair());
+  const request=pair();await check.rejects(pair(),/请核对目标/);
   api.reset();
   wait.resolve({manualPairingCode:'late',environmentId:'a',expiresAt:Date.now()+10000});
-  await check.rejects(request);check.equal(api.pairing.get(client),undefined);
+  await check.rejects(request,/远程操作未完成/);check.equal(api.pairing.get(client),undefined);
 });
 
 import {enrollmentStatus} from '../../public/account-switcher.js';
@@ -223,10 +223,24 @@ rules('remote pairing graph: failure, claim, other window, revocation and restar
         const op=api.change(action==='other'?{...client}:client,{action:action==='pair'?'pair':'check',environmentId:'env',confirmed:true,key});
         if(action==='pair'){key=(await op).key;state=true}
         else if(action==='claim'&&state){check.ok((await op).claimed);state=false}
-        else await check.rejects(op);
+        else await check.rejects(op,/远程操作未完成/);
       }
       check.equal(api.pairing.has(client),state);
       edge({from,action,to:state});
     }
   }
 ));
+
+import {stationActivity} from '../../public/account-switcher.js';
+generated('station time is independent of list ordering',fc.array(fc.integer({min:1,max:2000000000})),times=>{
+  const rows=times.map(updatedAt=>({updatedAt}));
+  check.equal(stationActivity(rows,2000000001).last,2000000001);
+  check.equal(stationActivity(rows.reverse()).last,Math.max(0,...times));
+});
+rules('station activity handles missing dates, shared roots and status',()=>{
+  for(const [type,cageRoot,updatedAt] of matrix(['active','idle',undefined],['root',null],[undefined,0,NaN,Infinity,100,200])){
+    const result=stationActivity([{id:'a',cageRoot,status:{type},name:'title',updatedAt,recencyAt:150}]);
+    check.equal(result.last,updatedAt===200?200:150);
+    check.deepEqual(result.running,type==='active'?[{id:cageRoot||'a',title:'title'}]:[]);
+  }
+});

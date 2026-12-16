@@ -1,10 +1,11 @@
+import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 import assert from 'node:assert/strict';
 import {withPanel} from './panel-fixture.mjs';
 
 let offline=false,historyFailed=false;
 const slow=Promise.withResolvers();
 await withPanel((method,params)=>{
-  if(method==='thread/read'&&historyFailed)throw Error('offline');
+  if(method==='thread/read'&&historyFailed)throw new ExpectedRejection('offline');
   if(method==='skills/list')return {data:[{skills:[]}]};
   if(method==='thread/list'&&params.archived)return {data:[{id:'old',name:'归档示例'}]};
 },async(page,calls)=>{
@@ -185,11 +186,17 @@ await withPanel(()=>undefined,async page=>{
   return {json:{path:cwd,folders:[],missing:cwd.includes('新项目')}};
 });
 
+let editMessages=['first','last'],project='/workspace/demo',rejectEdit=true;
 const moved='/workspace/new-project';
 await withPanel((method,params,thread)=>{
-  thread.turns=[{id:'last-turn',status:'completed',items:['first','last'].map((text,i)=>({type:'userMessage',id:'msg'+i,content:[{type:'text',text}]}))}];
-  if(method==='host/thread/project'){thread.cwd=params.cwd;return {cwd:params.cwd}}
-  if(method==='host/edit')throw Error('test retry');
+  thread.cwd=project;
+  thread.turns=[{id:editMessages.length===2?'last-turn':'replacement',status:'completed',items:editMessages.map((text,i)=>({type:'userMessage',id:'msg'+i,content:[{type:'text',text}]}))}];
+  if(method==='host/thread/project'){project=thread.cwd=params.cwd;return {cwd:params.cwd}}
+  if(method==='host/edit'){
+    if(rejectEdit)throw new ExpectedRejection('test retry');
+    editMessages=[params.text];
+    return {threadId:params.threadId,forked:false,turn:{id:'replacement'}};
+  }
 },async(page,calls)=>{
   await page.fill('#prompt','unsent');
   await page.locator('[aria-label^="会话选项"]').first().click();
@@ -206,9 +213,27 @@ await withPanel((method,params,thread)=>{
   await page.fill('.user-message-input','updated');
   await page.click('.user-edit-save');
   await page.waitForFunction(()=>!document.querySelector('.user-edit-save').disabled);
-  assert.equal(calls.find(c=>c.method==='host/edit').params.messageId,'msg1');
+  const target={threadId:'one',beforeTurnId:'last-turn',messageId:'msg1',originalText:'last',text:'updated'};
+  expectRequests(calls,'host/edit',[target]);
+  await page.locator('#toast').filter({hasText:'test retry'}).waitFor();
+  assert.deepEqual(editMessages,['first','last']);
+  assert.equal(await page.inputValue('.user-message-input'),'updated');
   assert.equal(await page.inputValue('#prompt'),'unsent');
-  console.log('PASS change active project, keep draft, edit most recent user message');
+  console.log('PASS expected edit rejection keeps original, unsent draft and retry text');
+  rejectEdit=false;
+  await page.click('.user-edit-save');
+  await page.locator('.user-edit-save').waitFor({state:'detached'});
+  const verify=async()=>{
+    await page.locator('.user-message').filter({hasText:'updated'}).waitFor();
+    assert.deepEqual(await page.locator('.user-message').allTextContents(),['updated']);
+    assert.equal(new URL(page.url()).searchParams.get('thread'),'one');
+    assert.equal(await page.textContent('#threadPath'),moved);
+    assert.equal(await page.inputValue('#prompt'),'unsent');
+    expectRequests(calls,'host/edit',[target,target]);
+    expectRequests(calls,'thread/fork',[]);
+  };
+  await verify();await page.reload();await verify();
+  console.log('PASS successful retry edits the same conversation and preserves project and draft after reload');
 },(path,req)=>path==='/api/folders'?{json:{path:new URL(req.url()).searchParams.get('path'),folders:[]}}:undefined);
 
 {
@@ -219,7 +244,7 @@ await withPanel((method,params,thread)=>{
     if(method!=='thread/read'||!p.includeTurns)return;
     const one=p.threadId==='one';
     if(one&&block)await block.promise;
-    if(one&&fail)throw Error('offline');
+    if(one&&fail)throw new ExpectedRejection('offline');
     return {thread:{...threads[one?0:1],turns:[{id:'turn-'+p.threadId,status:'completed',items:[
       {id:'msg-'+p.threadId,type:'agentMessage',text:one?version:'第二条记录'}
     ]}]}};

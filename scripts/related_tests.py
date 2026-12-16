@@ -21,7 +21,7 @@ UNITS = {
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
     "accounts": "account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
-    "history": "thread-import shared-conversations shared-activity history-mcp turn-working",
+    "history": "protocol-ui thread-import shared-conversations shared-activity history-mcp turn-working",
     "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
     "files": "file-streams file-search file-service folders image-service",
@@ -82,6 +82,7 @@ EXTRA = {
     "native-records": "queue bridge",
     "thread-records": "bridge history queue tasks",
     "aside": "bridge history",
+    "thread-titles": "bridge history",
     "temporary-threads": "bridge history",
     "station-mcp": "schedules accounts",
     "station-account": "accounts",
@@ -123,7 +124,8 @@ EXTRA = {
     "attention": "queue",
     "account-state": "queue schedules",
     "turn-queue": "queue",
-    "edit-service": "drafts history extensions",
+    "edit-service": "drafts history extensions queue",
+    "edit-rollouts": "drafts history queue",
     "shared-conversations": "history",
     "history-format": "history",
     "shared-activity": "history",
@@ -181,10 +183,10 @@ HINTS = {
         "activeturnid",
         "turn-clock",
     ),
-    "accounts": ("nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "showusage", "station-account"),
+    "accounts": ("profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
     "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
-    "history": ("historypages", "threadsearch", "cage/", "openthread", "thread/list"),
-    "queue": ("queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
+    "history": ("summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "cage/", "openthread", "thread/list"),
+    "queue": ("stationactivity", "queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),
     "files": ("host/files", "filestreams", "/api/files", "uploadroot", "filetree"),
     "schedules": ("schedules",),
@@ -317,10 +319,19 @@ def plan(paths, scopes, level="related", *, ci=False):
                     if "../state-graph.js" in suite.read_text():
                         resilience.add("./tests/resilience/" + suite.name)
                 continue
-            if file == "offline-workbench.mjs":
-                browser.update(("command-tools", "execution-events", "extension-catalog",
-                                "file-streams", "migration", "model-options", "native-records",
-                                "native-remote", "realtime", "settings-catalog", "mcp-workbench"))
+            if file == "assertion-audit.e2e.mjs":
+                browser.add("assertion-audit")
+                continue
+            if file in ("offline-workbench.mjs", "panel-fixture.mjs", "fixture-outcomes.mjs"):
+                # Follow both shared browser harnesses, including indirect users.
+                harnesses = ("panel-fixture.mjs", "offline-workbench.mjs")
+                dependencies = (*harnesses, file) if file == "fixture-outcomes.mjs" else (file,)
+                for suite in (WEB / "tests").glob("*.e2e.mjs"):
+                    source = suite.read_text()
+                    if any("./" + dep in source for dep in dependencies):
+                        browser.add(suite.name.removesuffix(".e2e.mjs"))
+                if file == "fixture-outcomes.mjs":
+                    resilience.add("./tests/resilience/drafts.test.js")
                 continue
             if file in ("native-workbench.mjs", "fixture-elicitation.mjs"):
                 scopes.update(("bridge", "queue", "session", "files", "accounts", "models",
@@ -365,6 +376,16 @@ def plan(paths, scopes, level="related", *, ci=False):
             resilience.add("./tests/resilience/" + scope + ".test.js")
         units.update(UNITS[scope].split())
         browser.update(BROWSERS.get(scope, "").split())
+    if ci and any(
+        path.startswith("webui/tests/") and Path(path).name in {
+            "fixture-outcomes.mjs", "offline-workbench.mjs", "panel-fixture.mjs",
+            *(name + ".e2e.mjs" for name in (
+                "extensions", "git-panel", "schedules", "usability", "model-options",
+                "native-records", "session-tools", "command-tools",
+            )),
+        } for path in paths
+    ):
+        browser.add("assertion-audit")
     browser_commands = []
     if level == "browser" or (ci and browser):
         if not browser:

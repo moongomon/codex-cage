@@ -5,7 +5,7 @@ import {launchOptions} from './browser-runtime.mjs';
 
 const browser=await chromium.launch(launchOptions());
 try{
-  const page=await browser.newPage({viewport:{width:1360,height:820}});
+  const page=await browser.newPage({timezoneId:'Asia/Shanghai',viewport:{width:1360,height:820}});
   page.setDefaultTimeout(10000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -14,9 +14,11 @@ try{
   const summary=(id,owner='default')=>({id,cageRoot:id,cageOwner:owner,cageShared:true,cwd:'/workspace/demo',
     name:'任务 '+id,updatedAt:1700000000,gitInfo:{branch:'feat/'+id},status:{type:'notLoaded'}});
   const first=summary('first'),older=summary('older'),matched=summary('match','two');
+  first.updatedAt=Date.parse('2025-12-31T15:59:59Z')/1000;
+  matched.updatedAt=first.updatedAt+1;
   let offline=true,partial=false;
   const retries=[],fileRequests=[];
-  let delayRead;
+  let delayRead,delayAuth,failInitialList=false;
   async function startRetry(){
     const ready=Promise.withResolvers();
     retries.push(ready);
@@ -30,6 +32,11 @@ try{
       if(method==='host/thread/import'){assert.equal(params.threadId,'first');result={thread:older}}
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
       if(method==='cage/list'){
+        if(failInitialList){
+          failInitialList=false;
+          ws.send(JSON.stringify({type:'rpc/error',id,error:'fixture list unavailable'}));
+          return;
+        }
         if(params.searchTerm)result={data:params.searchTerm==='needle'?[{...matched,searchSnippet:'the needle'}]:[]};
         else if(params.cursor)result={data:[first,older],nextCursor:null};
         else result={data:[first],nextCursor:{default:'next'}};
@@ -93,6 +100,7 @@ try{
       if(url.searchParams.get('path')==='/tmp/old.txt')return route.fulfill({status:404});
       return route.fulfill({body:path+' '+url.searchParams.get('cwd'),contentType:'text/plain'});
     }
+    if(path==='/api/auth/status'&&delayAuth)await delayAuth.promise;
     if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
     if(path==='/api/profiles')return json(profiles);
     if(path.endsWith('/api/attention')){
@@ -116,6 +124,19 @@ try{
   const address=()=>new URL(page.url()).searchParams;
   await page.goto(base+'/?keep=1');
   await row('first').waitFor();
+  assert(await page.locator('#emptyState').isVisible());
+  assert(!await page.locator('.conversation-loading').isVisible());
+  assert.equal(await row('first').locator('.thread-writer').innerText(),'主账号');
+  const stamp=id=>row(id).locator('.thread-meta time');
+  assert.equal(await stamp('first').innerText(),'2025-12-31 23:59');
+  assert.equal(await stamp('first').getAttribute('datetime'),'2025-12-31T15:59:59.000Z');
+  // Delivery confirmation may change the writer without a new timestamp.
+  first.cageLastWriter='two';
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await row('first').locator('.thread-writer').filter({hasText:'第二账号'}).waitFor();
+  delete first.cageLastWriter;
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await row('first').locator('.thread-writer').filter({hasText:'主账号'}).waitFor();
   await prompt.fill('项目草稿');
   await page.locator('.history-more').click();
   await row('older').waitFor();
@@ -131,17 +152,42 @@ try{
   assert.equal(address().get('keep'),'1');
   await prompt.fill('会话草稿');
   await page.evaluate(()=>localStorage.setItem('cage:default:codex-webui-active-thread','first'));
-  await page.reload();
+  const opening=delayRead={started:Promise.withResolvers(),release:Promise.withResolvers()};
+  delayAuth=Promise.withResolvers();
+  await page.reload({waitUntil:'commit'});
+  const assertOpening=async()=>{
+    await page.locator('#conversation .skeleton-conversation.conversation-loading').waitFor();
+    assert(!await page.locator('#emptyState').isVisible());
+    assert(!await page.locator('#threadTitle').isVisible());
+    assert.equal(address().get('thread'),'older');
+  };
+  await assertOpening();
+  delayAuth.resolve();delayAuth=null;
+  await opening.started.promise;
+  await assertOpening();
+  assert(await page.locator('#composer').evaluate(el=>el.inert));
+  opening.release.resolve();
   await page.locator('.user-message').waitFor();
+  assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
+  assert(!await page.locator('.conversation-loading').isVisible());
+  assert(!await page.locator('#composer').evaluate(el=>el.inert));
   assert.equal(await prompt.inputValue(),'会话草稿');
+  console.log('PASS direct link shows conversation loading before auth and while waiting for the requested history');
   await page.locator('.cage-questions').waitFor();
   assert.equal(await page.locator('.cage-questions').count(),1);
+  await page.click('#toggleSummaryPanel');
+  const summaryId=page.locator('#summaryThreadId');
+  await summaryId.waitFor();
+  assert.equal(await summaryId.innerText(),address().get('thread'));
+  assert.equal(await summaryId.getAttribute('translate'),'no');
   await page.locator('#newTask').click();
+  assert.equal(await summaryId.textContent(),'');
   assert.equal(await prompt.inputValue(),'项目草稿');
   assert.equal(address().has('thread'),false);
   await page.goBack();
   await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='older');
   assert.equal(await prompt.inputValue(),'会话草稿');
+  assert.equal(await summaryId.textContent(),'older');
   await page.goForward();
   await page.waitForFunction(()=>!window.__codexWebuiDebug.state.active);
   assert.equal(await prompt.inputValue(),'项目草稿');
@@ -155,12 +201,17 @@ try{
   assert.equal(address().has('thread'),false);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
   assert.equal(await prompt.inputValue(),'项目草稿');
+  assert.equal(await summaryId.textContent(),'');
+  assert.equal(await summaryId.isVisible(),false);
+  if(await page.locator('#summaryPanel').isVisible())await page.click('#closeSummaryPanel');
   console.log('PASS stale thread read cannot replace a newer navigation');
   console.log('PASS direct thread URL overrides last thread, back and forward restore drafts');
   await page.click('#sidebarSearchButton');
   await page.fill('#threadSearch','feat/first');
   await row('first').waitFor();
   await page.fill('#threadSearch','needle');
+  assert.equal(await row('match').locator('.thread-writer').innerText(),'第二账号');
+  assert.equal(await stamp('match').innerText(),'2026-01-01 00:00');
   await row('match').click();
   await page.locator('.history-match').waitFor();
   for(const [name,owner,project] of [['旧报告','default','original'],['新报告','two','demo']]){
@@ -272,6 +323,19 @@ try{
   await page.evaluate(()=>window.__codexWebuiDebug.notify('thread/deleted',{threadId:'first'}));
   await row('first').waitFor({state:'detached'});
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
+  failInitialList=true;
+  await page.goto(base+'/?account=default&thread=older');
+  await page.locator('.history-load-error').waitFor();
+  assert.equal(address().get('thread'),'older');
+  assert(!await page.locator('#emptyState').isVisible());
+  assert(await page.locator('#composer').evaluate(el=>el.inert));
+  console.log('PASS expected initial list failure keeps requested thread and blocks new sends');
+  await page.locator('.history-load-error button').click();
+  await page.locator('.user-message').waitFor();
+  assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
+  assert.equal(address().get('thread'),'older');
+  assert(!await page.locator('#composer').evaluate(el=>el.inert));
+  console.log('PASS retry opens requested conversation and releases composer');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}

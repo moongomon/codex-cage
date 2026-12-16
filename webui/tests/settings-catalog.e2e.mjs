@@ -1,3 +1,4 @@
+import {ExpectedRejection} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 let down=true,value=null;
@@ -5,7 +6,7 @@ const name='image_resize_notice';
 await workbench({handle(method,p){
   if(method!=='host/preferences')return;
   if(p.action==='hooks'){
-    if(down)throw Error('offline');
+    if(down)throw new ExpectedRejection('offline');
     return {hooks:[{event:'preToolUse',kind:'command',source:'user',enabled:false,trust:'modified',timeout:10}],errors:1,warnings:0};
   }
   if(p.action==='features')return {version:'v1',rows:[{name,label:'提示图片尺寸调整',stage:'underDevelopment',enabled:false,value}]};

@@ -56,7 +56,7 @@ rules('audio and text require same socket, call token and thread; no HTTP fallba
     await api.change(client,{...base,action:'start'});
     const change=api.change(socket==='same'?client:socket==='other'?{...client}:null,{
       action,threadId:thread?'a':'b',key:key?base.key:'x',text:'test',data:'AAA='});
-    if(socket==='same'&&key&&thread)await change;else await check.rejects(change);
+    if(socket==='same'&&key&&thread)await change;else await check.rejects(change,socket==='http'?/需要 WebSocket/:/通话已结束或属于其他窗口/);
   }
 });
 fault('disconnect while starting stops once and a restart invalidates old owners',async()=>{
@@ -70,7 +70,7 @@ fault('disconnect while starting stops once and a restart invalidates old owners
   check.deepEqual(calls,['thread/realtime/start','thread/realtime/stop']);
   check.equal(api.sessions.size,0);
   await api.change(client,p);api.reset();
-  await check.rejects(api.change(client,{...p,action:'stop'}));
+  await check.rejects(api.change(client,{...p,action:'stop'}),/通话已结束/);
 });
 
 import {storage} from './support.js';
@@ -90,13 +90,13 @@ rules('empty and oversized values are refused independently, null is deletion on
     const store=presetStore(storage());
     const run=()=>store.update(name,text);
     if(name.trim()&&name.length<=80&&(text===null||text.trim()&&text.length<=12000))run();
-    else check.throws(run);
+    else check.throws(run,/名称和提示词/);
     check.ok(store.rows.every(r=>r.name.trim()&&r.text.trim()));
   }
 });
 fault('storage quota failure leaves last durable preset and export cancellation prevents further reads',async()=>{
   const local=storage(),store=presetStore(local);store.update('one','saved');
-  local.setItem=()=>{throw Error('quota')};check.throws(()=>store.update('one','lost'));
+  local.setItem=()=>{throw Error('quota')};check.throws(()=>store.update('one','lost'),/quota/);
   check.equal(store.rows[0].text,'saved');
   let calls=0;
   await check.rejects(readConversation({id:'t'},async()=>{calls++;return {data:[],nextCursor:'next'}},null,()=>false),/取消/);
@@ -115,7 +115,7 @@ rules('voice graph: failed stop, other window, retry, duplicate start and reset'
       if(action==='restart'){api.reset();state=false}
       else{
         const op=api.change(action==='other'?{...owner}:owner,{...base,action:fail||action==='other'?'stop':action});
-        if(action==='other'||fail||(action==='start'?state:!state))await check.rejects(op);
+        if(action==='other'||fail||(action==='start'?state:!state))await check.rejects(op,state&&fail?/停止未确认/:action==='start'?/已有通话/:/通话已结束或属于其他窗口/);
         else{await op;state=action!=='stop'}
       }
       const {rows}=await api.change(owner,{action:'sessions'});

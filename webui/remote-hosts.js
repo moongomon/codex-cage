@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
-import {profileRoute,readProfiles} from './account-hub.js';
+import {profileRoute,readProfiles,validAccountId} from './account-hub.js';
 
 // The web client can select a configured ID, never a destination or SSH option.
 export class RemoteHosts {
@@ -14,7 +14,7 @@ export class RemoteHosts {
     const ports=new Set();
     for(const {id,name,ssh,localPort,port=8899,url,secret,mode='cage',account} of rows){
       if(!['ssh','cage'].includes(mode)||(mode==='cage'&&(typeof secret!=='string'||!secret||/[\r\n]/.test(secret)))||
-        (account!==undefined&&(mode!=='cage'||!(/^[a-z][a-z0-9-]{0,30}$/).test(account))))throw Error('Invalid remote project mode');
+        (account!==undefined&&(mode!=='cage'||!validAccountId(account))))throw Error('Invalid remote project mode');
       if(this.hosts.has(id))throw Error('Duplicate remote project ID');
       let host='127.0.0.1',listener=localPort;
       if(url!==undefined){

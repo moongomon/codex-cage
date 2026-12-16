@@ -16,6 +16,17 @@ class Accounts(unittest.TestCase):
                            'CAGE_HOME':'/fixture/user','CAGE_WORKSPACE':'/fixture/project','CAGE_BROWSER':'/fixture/chromium'}))
         self.rows=[dict(id='default',name='Default',secret='a'*64),dict(id='work',name='Work',secret='b'*64,port=4002)]
 
+    def test_email_is_a_route_only(self):
+        email='8.Work+tag@example.test'
+        self.rows[1].update(id=email)
+        with self.assertRaises(ValueError):validate(self.rows)
+        self.rows[1]['slot']='warm-'+'1'*16
+        doc=build(self.base,self.rows)
+        routes=json.loads(doc['services']['account-hub']['environment'].pop('CAGE_PROFILES'))
+        self.assertEqual(routes[1]['id'],email)
+        self.assertEqual(routes[1]['host'],'worker-'+self.rows[1]['slot'])
+        self.assertNotIn(email,json.dumps(doc))
+
     def test_isolated_workers(self):
         doc=build(self.base,self.rows)
         s=doc['services']

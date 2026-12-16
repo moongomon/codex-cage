@@ -40,14 +40,19 @@ rules('stream actions require a valid key, open socket, allowed root and support
     const api=new FileStreams(async()=>({}),[root]);
     const op=api.change({readyState},{action,path,key});
     if(['watch','search'].includes(action)&&key&&readyState===1&&path===root)await op;
-    else await check.rejects(op);
+    else{
+      const reason=!key||readyState!==1?/需要 WebSocket/:action==='query'?/重新打开搜索/:
+        action==='invalid'?/先关闭其他文件监听/:/路径超出范围/;
+      await check.rejects(op,reason);
+      check.equal(api.entries.size,0);
+    }
   }
 }));
 fault('failed search setup and late events after restart cannot leak streams',()=>temporary(async root=>{
   let fail=true;
   const api=new FileStreams(async()=>{if(fail)throw Error('timeout')},[root]);
   const client={readyState:1,send(){throw Error('stale')}},params={action:'watch',path:root,key:crypto.randomUUID()};
-  await check.rejects(api.change(client,params));
+  await check.rejects(api.change(client,params),/无法开启文件监听/);
   check.equal(api.entries.size,0);fail=false;
   await api.change(client,params);
   const watchId=[...api.entries.keys()][0];
@@ -75,7 +80,8 @@ rules('watch/search graph: timeout, query replacement, late event, release and r
       }else{
         const query=action==='a'||action==='b';
         const op=api.change(client,{action:query?'query':fail?'watch':action,key,path:process.cwd(),query:action});
-        if(fail||(query?['off','watch'].includes(state):action!=='stop'&&state!=='off'))await check.rejects(op);
+        if(fail||(query?['off','watch'].includes(state):action!=='stop'&&state!=='off'))
+          await check.rejects(op,query?/重新打开搜索/:state==='off'?/无法开启文件监听/:/先关闭其他文件监听/);
         else{await op;state=action==='stop'?'off':action}
       }
       check.equal(api.entries.size,Number(state!=='off'));

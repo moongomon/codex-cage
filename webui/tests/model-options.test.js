@@ -33,7 +33,7 @@ test('structured output rejects broken, oversized and ambiguous forms',()=>{
   expect(parseOutputSchema(JSON.stringify(schema))).toEqual(schema);
   expect(parseOutputSchema('')).toBeUndefined();
   for(const raw of ['{','false','{}','[]',JSON.stringify({...schema,required:['missing']}),JSON.stringify({...schema,properties:{x:{$ref:'https://example.invalid'}}}),JSON.stringify({...schema,title:'汉'.repeat(11000)})])
-    expect(()=>parseOutputSchema(raw)).toThrow();
+    expect(()=>parseOutputSchema(raw)).toThrow(/JSON Schema|顶层必须为 object|required 只能/);
 });
 function fixture(){
   const data=new Map();
@@ -93,11 +93,11 @@ test('config field rules cover all paths, clears and bounds; nested secret field
     expect(configValue(path,null)).toBeNull();
     const valid=Array.isArray(kind)?kind:kind==='boolean'?[true,false]:kind==='number'?[1,max||Number.MAX_SAFE_INTEGER]:['abc'];
     for(const value of valid)expect(configValue(path,value)).toBe(value);
-    for(const bad of [[],{},0,-1,1.5,Number.MAX_SAFE_INTEGER+1])expect(()=>configValue(path,bad)).toThrow();
+    for(const bad of [[],{},0,-1,1.5,Number.MAX_SAFE_INTEGER+1])expect(()=>configValue(path,bad)).toThrow(/请检查「.+」的值/);
     expect(section).toBeTruthy();
   }
   for(const path of ['analytics.enabled','otel','memories','mcp_servers','hooks','__proto__','constructor','agents.foo'])
-    expect(()=>configValue(path,null)).toThrow();
+    expect(()=>configValue(path,null)).toThrow(/配置项未开放/);
   const request=async()=>({layers:[{name:{type:'user'},config:{model:'one',auth:'secret'},version:'1'}],config:{model:'two',auth:'secret'},origins:{model:{name:{type:'project'}}}});
   const result=await workspaceConfig(request,{action:'read'});
   expect(result.rows.model).toEqual({value:'one',effective:'two',source:{type:'project'}});
@@ -112,7 +112,7 @@ test('stale or missing config versions and invalid batches cannot partially save
     calls.push([method,p]);return {status:'ok',version:'v3'};
   };
   for(const [version,changes] of [['v1',{model:'m'}],['v2',{model:'m','memories.enabled':true}],['v2',{}],[null,{compact_prompt:'x'}]])
-    await expect(workspaceConfig(request,{action:'write',version,changes})).rejects.toThrow();
+    await expect(workspaceConfig(request,{action:'write',version,changes})).rejects.toThrow(version==='v1'?/其他窗口变更/:changes.model?/配置项未开放/:/缺少配置版本或修改内容/);
   expect(calls).toHaveLength(0);
   await workspaceConfig(request,{action:'write',version:'v2',changes:{'agents.max_concurrent_threads_per_session':5,review_model:null}});
   expect(calls[0][1]).toEqual({expectedVersion:'v2',edits:[{keyPath:'agents.max_threads',value:5,mergeStrategy:'replace'},{keyPath:'review_model',value:null,mergeStrategy:'replace'}]});
@@ -121,8 +121,8 @@ test('provider settings reject embedded credentials, secrets, read-only or unkno
   const patch={type:'customGateway',name:'Test',baseUrl:'https://example.invalid/v1',envKey:'EXAMPLE_API_KEY'};
   expect(providerPatch(patch,[])).toEqual(patch);
   for(const extra of [{baseUrl:'https://u:p@example.invalid'},{baseUrl:'http://example.invalid'},{baseUrl:'https://example.invalid?key=secret'},{envKey:'never paste a token'},{apiKey:'secret'},{providerId:'openai'}])
-    expect(()=>providerPatch({...patch,...extra},[])).toThrow();
+    expect(()=>providerPatch({...patch,...extra},[])).toThrow(extra.baseUrl?/HTTPS 地址/:extra.envKey?/envKey/:extra.apiKey?/不支持的提供商字段/:/提供商不可编辑/);
   const request=async()=>({data:[{id:'openai',canEdit:false,name:'OpenAI',baseUrl:'https://example.invalid/?secret',settings:{type:'openai',credentialFile:'secret'}}],canChangeDefault:false});
   expect(JSON.stringify(await workspaceConfig(request,{action:'providers'}))).not.toContain('secret');
-  await expect(workspaceConfig(request,{action:'setProvider',providerId:'openai'})).rejects.toThrow();
+  await expect(workspaceConfig(request,{action:'setProvider',providerId:'openai'})).rejects.toThrow(/无法选择该提供商/);
 });

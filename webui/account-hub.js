@@ -3,6 +3,11 @@ import { request } from 'node:http';
 import { request as secureRequest } from 'node:https';
 import { WebSocket } from 'ws';
 
+export function validAccountId(id){
+  return typeof id==='string'&&id.length<=254&&(/^[a-z][a-z0-9-]{0,30}$/.test(id)||
+    /^[A-Za-z0-9_+-]+(?:[.][A-Za-z0-9_+-]+)*@[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+$/.test(id));
+}
+
 // Only the gateway receives this operator-provided list. Never take a destination
 // or an internal service password from the browser.
 export function readProfiles(raw) {
@@ -10,7 +15,7 @@ export function readProfiles(raw) {
   if (!Array.isArray(entries) || !entries.length) throw Error('Missing account profiles');
   const profiles = new Map();
   for (const {id, name, host, port = 8899, secret, shared = false, browserPort} of entries) {
-    if (!/^[a-z][a-z0-9-]{0,30}$/.test(id) || typeof id !== 'string' || profiles.has(id)
+    if (!validAccountId(id) || profiles.has(id)
         || typeof name !== 'string' || !name.trim() || name.length > 60
         || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host)
         || !Number.isInteger(port) || port < 1 || port > 65535
@@ -28,7 +33,7 @@ export function publicProfiles(profiles) {
 }
 
 export function profileRoute(profiles, url, socket = false) {
-  const match = /^\/_profiles\/([a-z][a-z0-9-]{0,30})(\/.*)$/.exec(url.pathname);
+  const match = /^\/_profiles\/([A-Za-z0-9_+@.-]{1,254})(\/.*)$/.exec(url.pathname);
   if (!match) return;
   const profile = profiles.get(match[1]);
   const path = match[2];
@@ -72,7 +77,7 @@ export function forwardHttp(req, res, {profile,path}) {
 export const sharedRpcLimit=256000+2*historyLimit;
 export async function workerRpc(profile, method, params, signal) {
   const body=JSON.stringify({id:1,method,params});
-  const shared=method==='turn/start'&&params?.additionalContext?.sharedConversation;
+  const shared=method==='turn/start'&&params?.additionalContext?.sharedConversation||method==='host/edit'&&params?.editBinding;
   const headers={...internalHeaders(profile),'content-type':'application/json'};
   if(shared)headers['x-cage-history']='1';
   if(Buffer.byteLength(body)>(shared?sharedRpcLimit:256000))throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});

@@ -19,13 +19,13 @@ test('executor addresses, credentials and directory are exclusively chosen on th
   await change('connect');
   expect(calls.at(-1)[1].execServerUrl).toBe('wss://example.invalid/');
   status='ready';
-  await expect(change('attach')).rejects.toThrow();
+  await expect(change('attach')).rejects.toThrow(/远程操作未完成/);
   turn='t';await change('attach');
   expect(calls.at(-1)).toEqual(['thread/environment/attach',{threadId:'test',turnId:'t',environmentId:'one',cwd:'/work'}]);
-  chmodSync(file,0o644);expect(()=>executionTargets(file)).toThrow();
+  chmodSync(file,0o644);expect(()=>executionTargets(file)).toThrow(/执行环境文件权限无效/);
   chmodSync(file,0o600);
   for(const url of ['ws://example.invalid/','wss://user:pass@example.invalid','wss://example.invalid/?secret','https://example.invalid']){
-    writeFileSync(file,JSON.stringify([{...target,url}]));expect(()=>executionTargets(file)).toThrow();
+    writeFileSync(file,JSON.stringify([{...target,url}]));expect(()=>executionTargets(file)).toThrow(/执行环境配置无效/);
   }
 }));
 test('pairing and grants stay in their window and revoke is single use',async()=>{
@@ -43,15 +43,15 @@ test('pairing and grants stay in their window and revoke is single use',async()=
   expect(await run(a,'status')).toEqual({environmentId:'a',status:'connected'});
   const pair=await run(a,'pair');
   expect(pair.code).toBe('123');
-  await expect(run(b,'check',pair.key)).rejects.toThrow();
+  await expect(run(b,'check',pair.key)).rejects.toThrow(/远程操作未完成/);
   expect((await run(a,'check',pair.key)).claimed).toBe(true);
-  await expect(run(a,'check',pair.key)).rejects.toThrow();
+  await expect(run(a,'check',pair.key)).rejects.toThrow(/远程操作未完成/);
   const {rows}=await run(a,'clients');
   expect(rows[0].clientId).toBeUndefined();
   const {key}=rows[0];
-  await expect(run(b,'revoke',key)).rejects.toThrow();
-  env='b';await expect(run(a,'revoke',key)).rejects.toThrow();
+  await expect(run(b,'revoke',key)).rejects.toThrow(/远程操作未完成/);
+  env='b';await expect(run(a,'revoke',key)).rejects.toThrow(/远程操作未完成/);
   env='a';await run(a,'revoke',key);
-  await expect(run(a,'revoke',key)).rejects.toThrow();
+  await expect(run(a,'revoke',key)).rejects.toThrow(/远程操作未完成/);
   for(const method of ['environment/add','thread/environment/attach','remoteControl/enable','remoteControl/client/revoke'])expect(isAllowedBrowserRpcMethod(method)).toBe(false);
 });

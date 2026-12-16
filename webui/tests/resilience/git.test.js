@@ -42,7 +42,7 @@ rules('repository and worktree defaults do not overlap',()=>{
     const storage={getItem:key=>key.endsWith('["a",true]')?'test/':null};
     check.equal(prefixFor(repo,tree,storage),repo==='a'&&tree?'test/':'');
   }
-  for(const s of ['-bad','a//','../','x'.repeat(65),'@{','space here'])check.throws(()=>branchPrefix(s));
+  for(const s of ['-bad','a//','../','x'.repeat(65),'@{','space here'])check.throws(()=>branchPrefix(s),/分支前缀/);
 });
 fault('storage outage and malformed defaults fall back to an empty prompt',()=>{
   for(const getItem of [()=>{throw Error('blocked')},()=>'-invalid'])check.equal(prefixFor('a',false,{getItem}),'');

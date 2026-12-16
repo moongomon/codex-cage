@@ -21,7 +21,7 @@ test('search ignores stale notifications, escapes and symlinks out of root',()=>
   writeFileSync(root+'/safe','ok');symlinkSync('/',root+'/outside');
   const key=crypto.randomUUID(),events=[],client={readyState:1,send:s=>events.push(JSON.parse(s).payload.params)};
   const api=new FileStreams(async()=>({}),[root]);
-  await expect(api.change(client,{action:'search',key,path:root+'/outside'})).rejects.toThrow();
+  await expect(api.change(client,{action:'search',key,path:root+'/outside'})).rejects.toThrow(/路径超出范围/);
   await api.change(client,{action:'search',key,path:root});
   const sessionId=[...api.entries.keys()][0];
   for(const query of ['s','sa'])await api.change(client,{action:'query',key,query});

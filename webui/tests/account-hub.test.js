@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {workerRpc,sharedRpcLimit,effectiveDate,readProfiles,publicProfiles,profileRoute} from '../account-hub.js';
 import fc from 'fast-check';
-import {threadAddress,accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
+import {threadWriter,threadAddress,accountPath,preferenceKey,sharedDirectory} from '../public/account-routing.js';
 import {usageText} from '../public/account-switcher.js';
 const profiles=readProfiles(JSON.stringify(['personal','work'].map((id,i)=>({
   id, name:id, host:'worker-'+id, secret:String(i).repeat(64)
@@ -10,7 +10,7 @@ test('gateway lists labels but no upstream addresses or keys',()=>{
   expect(publicProfiles(profiles)).toEqual([
     {id:'personal',name:'personal',shared:false},{id:'work',name:'work',shared:false}
   ]);
-  expect(()=>readProfiles(JSON.stringify([...profiles.values(),profiles.get('personal')]))).toThrow();
+  expect(()=>readProfiles(JSON.stringify([...profiles.values(),profiles.get('personal')]))).toThrow(/Invalid account profile/);
 });
 test('scope HTTP, SSE and terminal destinations to registered profiles',()=>{
   const route=(path,ws=false)=>profileRoute(profiles,new URL(path,'http://test'),ws);
@@ -126,7 +126,7 @@ test('a complete controller snapshot retires stale startup routes, even after la
       await manager.refresh();
       expect([...registry.keys()]).toEqual(['default','third']);
       rows=[primary,primary];
-      await expect(manager.refresh()).rejects.toThrow();
+      await expect(manager.refresh()).rejects.toThrow(/Invalid account profile/);
       expect([...registry.keys()]).toEqual(['default','third']);
       rows=[primary,work];
       await manager.refresh();
@@ -198,7 +198,7 @@ test('registered SSH projects share one tunnel and never expose internal destina
     children[1].emit('exit',1);
     await expect(offline).rejects.toThrow('连接失败');
     writeFileSync(file,JSON.stringify([{...host,ssh:'-invalid'}]));
-    expect(()=>new RemoteHosts(file)).toThrow();
+    expect(()=>new RemoteHosts(file)).toThrow(/Invalid remote project host/);
   }finally{rmSync(root,{recursive:true})}
 });
 
@@ -214,7 +214,7 @@ test('existing HTTPS workstations can target one named account without an SSH tu
     expect(route.path).toBe('/_profiles/work/terminal?cwd=/workspace');
     expect(route.profile).toMatchObject({tls:true,port:9443,host:'desk.example.org'});
     writeFileSync(file,JSON.stringify([{...host,url:'http://desk.example.org'}]));
-    expect(()=>new RemoteHosts(file)).toThrow();
+    expect(()=>new RemoteHosts(file)).toThrow(/Expected HTTPS origin/);
   }finally{rmSync(root,{recursive:true})}
 });
 
@@ -275,4 +275,38 @@ test('generated navigation never lets an ID modify other URL fields',()=>{
       expect(url.hash).toBe('#part');
     }
   }),{seed:9127,numRuns:100});
+});
+
+test('sidebar writer follows confirmed work independently of the viewer and profile order',()=>{
+  const profiles=Array.from({length:12},(_,i)=>({id:'p'+i,name:'账号 '+i}));
+  expect(threadWriter({},null)).toBeNull();
+  for(const current of profiles){
+    const directory={current,profiles:[...profiles].reverse()};
+    expect(threadWriter({},directory)).toBe(current.name);
+    expect(threadWriter({cageOwner:'offline'},directory)).toBe('offline');
+    for(const owner of profiles){
+      const row={cageOwner:owner.id};
+      expect(threadWriter(row,directory)).toBe(owner.name);
+      for(const previous of profiles)
+        expect(threadWriter({...row,cageLastWriter:previous.id},directory)).toBe(previous.name);
+    }
+  }
+});
+
+test('email profile IDs round trip through query, HTTP and socket routes',()=>{
+  fc.assert(fc.property(fc.integer({min:1,max:9999}),n=>{
+    const id=n+'.User+tag@example.test';
+    const registry=readProfiles(JSON.stringify([{id,name:'Work',host:'worker-slot',secret:'a'.repeat(64)}]));
+    const url=new URL('http://fixture/');
+    url.searchParams.set('account',id);
+    expect(new URL(url.href).searchParams.get('account')).toBe(id);
+    for(const path of ['/api/rpc','/ws','/terminal']){
+      const route=profileRoute(registry,new URL(accountPath(path,id),url),path!=='/api/rpc');
+      expect(route.profile.id).toBe(id);
+      expect(route.path).toBe(path);
+    }
+  }));
+  for(const id of ['a/b@example.test','a?b@example.test','a%2fb@example.test','a@b@c.test','x'.repeat(255)+'@example.test']){
+    expect(()=>readProfiles(JSON.stringify([{id,name:'Work',host:'worker-slot',secret:'b'.repeat(64)}]))).toThrow(/Invalid account profile/);
+  }
 });

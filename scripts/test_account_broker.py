@@ -34,6 +34,36 @@ class TestEnrollment(unittest.TestCase):
         self.enterContext(patch('account_broker.socket.socket'))
         self.data=dict(name='工作',id='work',shared=True,port=None)
 
+    def test_email_default_survives_failed_publication_and_restart(self):
+        self.b.action('start',dict(self.data,id=''))
+        self.b.process()
+        slot=self.b.job['entry']['slot']
+        self.driver.authorized='8.Work+test@example.test'
+        with patch.object(self.driver,'publish',side_effect=RuntimeError('offline')):
+            self.b.process()
+        self.assertEqual(self.b.job['phase'],'publishing')
+        self.driver.authorized='different@example.test'
+        reopened=Broker(self.driver,self.path,(3002,3030),clock=lambda:self.clock)
+        reopened.process()
+        self.assertEqual(reopened.status()['job']['id'],'8.Work+test@example.test')
+        self.assertEqual(self.driver.rows[-1]['slot'],slot)
+
+    def test_email_selection_rules(self):
+        for index,(custom,identity,expected) in enumerate([
+                ('manual','a@example.test','manual'),('',True,None),('','invalid/path@example.test',None),
+                ('','Used@example.test',None),('','new@example.test','new@example.test')]):
+            with self.subTest(index=index):
+                driver=Fixture()
+                driver.rows.append(dict(id='used@example.test',name='other',port=3011))
+                b=Broker(driver,self.path.with_name(f'mail{index}.json'),(3002,3030),clock=lambda:self.clock)
+                b.action('start',dict(self.data,id=custom))
+                original=b.job['entry']['id']
+                b.process()
+                driver.authorized=identity
+                b.process()
+                self.assertEqual(driver.rows[-1]['id'],expected or original)
+                self.assertEqual(b.job['phase'],'done')
+
     def test_increment_skip_and_manual(self):
         self.assertEqual(choose_port(None,{3001,3003},(3002,3010),lambda p:p!=3004),3005)
         self.assertEqual(choose_port(None,{3004},(3002,3004),lambda p:True),3002)

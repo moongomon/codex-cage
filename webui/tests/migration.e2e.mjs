@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import assert from 'node:assert/strict';
 import {workbench} from './offline-workbench.mjs';
 import {readFile} from 'node:fs/promises';
@@ -21,7 +22,7 @@ await workbench({handle(method,p){
   assert.equal(calls.filter(c=>c.method==='host/migration').length,1);
   consent=true;await dialog.getByText('导入选中内容').click();
   await dialog.getByText('导入完成').waitFor();
-  assert.deepEqual(calls.find(c=>c.method==='host/migration'&&c.params.action==='import').params.keys,['one']);
+  expectRequests(calls,'host/migration',[{action:'preview',includeHome:true},{action:'import',keys:['one'],confirmed:true}]);
   await page.keyboard.press('Escape');
   await command('feedback');
   const box=page.getByRole('dialog',{name:'本地问题反馈'});

@@ -18,7 +18,7 @@ test('local MCP commands, isolation, rejected writes and socket loss',async()=>{
     expect(tools.length).toBe(7);
     for(const name of ['account_usage','account_announcements']){
       expect(tools.find(t=>t.name===name).annotations.readOnlyHint).toBe(true);
-      await expect(call(name,{owner:'b'})).rejects.toThrow();
+      await expect(call(name,{owner:'b'})).rejects.toThrow(/Local operation rejected/);
     }
     expect(await call('account_usage')).toEqual({status:'observed'});
     expect(await stationCall(b.socket,'account_usage',{})).toEqual({status:'unknown'});
@@ -28,17 +28,17 @@ test('local MCP commands, isolation, rejected writes and socket loss',async()=>{
     const {id}=await call('schedule_create',{cwd:dir,text:'test',time:'00:00',frequency:'daily'});
     expect((await stationCall(b.socket,'schedule_list',{})).jobs).toEqual([]);
     for(const [name,args] of [['schedule_remove',{id:'unknown'}],['schedule_list',{owner:'b'}],['schedule_run',{id}],['schedule_create',{}]])
-      await expect(call(name,args)).rejects.toThrow();
+      await expect(call(name,args)).rejects.toThrow(/Local operation rejected/);
     for(let bits=0;bits<8;bits++)for(let i=0;i<3;i++){
       const enabled=!!(bits&(1<<i));
       await call('schedule_enabled',{id,enabled});
       expect(jobs.jobs[0].enabled).toBe(enabled);
     }
     jobs.jobs[0].needsOwner=true;
-    await expect(call('schedule_remove',{id})).rejects.toThrow();
+    await expect(call('schedule_remove',{id})).rejects.toThrow(/Local operation rejected/);
     jobs.jobs[0].needsOwner=false;
     await call('schedule_remove',{id});
     expect(jobs.jobs).toEqual([]);
   }finally{await client.close();a.close();b.close();rmSync(dir,{recursive:true,force:true})}
-  await expect(call('schedule_list')).rejects.toThrow();
+  await expect(call('schedule_list')).rejects.toThrow(/ENOENT|ECONNREFUSED|closed|connect/);
 },180000);

@@ -44,6 +44,22 @@ class Selection(unittest.TestCase):
         self.assertIn("bun tests/command-tools.e2e.mjs", browser)
         self.assertNotIn("bun tests/native-workbench.mjs", browser)
 
+    def test_browser_assertion_audit_runs_in_ci(self):
+        path = "webui/tests/assertion-audit.e2e.mjs"
+        expected = ("bun", "tests/assertion-audit.e2e.mjs")
+        for changed in (path, "webui/tests/fixture-outcomes.mjs", "webui/tests/usability.e2e.mjs"):
+            with self.subTest(changed=changed):
+                self.assertIn((selector.WEB, expected), selector.plan([changed], [], ci=True))
+
+    def test_browser_fixtures_select_consumers(self):
+        panel = set(self.commands("webui/tests/panel-fixture.mjs", level="browser"))
+        offline = set(self.commands("webui/tests/offline-workbench.mjs", level="browser"))
+        shared = set(self.commands("webui/tests/fixture-outcomes.mjs", level="browser"))
+        self.assertIn("bun tests/usability.e2e.mjs", panel)
+        self.assertIn("bun tests/model-options.e2e.mjs", offline)
+        self.assertEqual(panel | offline, shared)
+        self.assertNotIn("bun tests/shared-conversations.e2e.mjs", shared)
+
     def test_isolated_workbench_scripts(self):
         scripts = json.loads((selector.WEB / "package.json").read_text())["scripts"]
         for scope, files in selector.UNITS.items():

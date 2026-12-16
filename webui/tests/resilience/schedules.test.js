@@ -5,7 +5,7 @@ generated('daily schedule accepts only valid times',fc.tuple(fc.integer({min:0,m
   const s=new Schedules(root+'/jobs.json',[root],check.fail);
   const create=()=>s.change({...base,cwd:root,time:[hh,mm].map(v=>String(v).padStart(2,'0')).join(':')});
   if(hh<24&&mm<60)check.equal(create().jobs.length,1);
-  else check.throws(create);
+  else check.throws(create,/时间/);
 }));
 rules('frequency, weekday and duplicate ticks',()=>temporary(async root=>{
   for(const [frequency,minute,weekday] of matrix(['daily','weekly','once'],[29,30,31],[0,1])){
@@ -36,7 +36,7 @@ fault('restart during unresolved run pauses future executions',()=>temporary(asy
 fault('a rejected add cannot become a runnable job when storage comes back',()=>temporary(async root=>{
   const file=root+'/daily.json',calls=[];
   const s=new Schedules(file,[root],async method=>{calls.push(method);return {thread:{id:'t'}}});
-  blockCommit(file,()=>check.throws(()=>s.change({...base,cwd:root})));
+  blockCommit(file,()=>check.throws(()=>s.change({...base,cwd:root}),/EISDIR|ENOTDIR/));
   await s.tick(new Date(2026,1,1,8,30));
   check.deepEqual(calls,[]);
   s.change({...base,cwd:root});
@@ -50,7 +50,7 @@ fault('a failed dispatch checkpoint leaves one-shot work retryable',()=>temporar
   const now=new Date(2026,1,1,8,30);
   let failed;
   blockCommit(file,()=>{failed=s.tick(now)});
-  await check.rejects(failed);
+  await check.rejects(failed,/EISDIR|ENOTDIR/);
   check.deepEqual(calls,[]);
   await s.tick(now);
   check.deepEqual(calls,['thread/start','turn/start']);

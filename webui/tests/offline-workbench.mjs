@@ -1,4 +1,5 @@
 // The whole browser runs on a fake origin. No requests go to the installed worker.
+import {recordFailure,injectFault} from './fixture-outcomes.mjs';
 import {chromium} from 'playwright';
 import {readFile} from 'node:fs/promises';
 import {launchOptions} from './browser-runtime.mjs';
@@ -23,6 +24,7 @@ export async function workbench({handle,thread,models,viewport,profiles,profileA
       send=payload=>ws.send(JSON.stringify(payload));
       ws.onMessage(async raw=>{
         const message=JSON.parse(raw),{id,method,params}=message;
+        injectFault(method,params);
         calls.push(message);
         if(!method)return;
         const data={
@@ -37,7 +39,7 @@ export async function workbench({handle,thread,models,viewport,profiles,profileA
         try{
           const response=await handle?.(method,params,message);
           send({id,type:'rpc/result',result:response===undefined?data[method]||{data:[]}:response});
-        }catch(e){send({id,type:'rpc/error',error:e.message})}
+        }catch(e){send({id,type:'rpc/error',error:recordFailure(errors,method,e)})}
       });
       send({type:'bridge/status',status:'connected'});
     });

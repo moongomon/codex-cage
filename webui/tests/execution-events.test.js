@@ -12,5 +12,5 @@ test('approved plan prepares another thread without sending',async()=>{
   const rpc=async(m,p)=>{calls.push([m,p]);return {thread:{id:'new'},prompt:'ready'}};
   expect((await preparePlan(rpc,{},'plan')).prompt).toBe('ready');
   expect(calls).toEqual([['thread/start',{}],['thread/prepareApprovedPlan',{threadId:'new',markdown:'plan'}]]);
-  await expect(preparePlan(rpc,{},' ')).rejects.toThrow();
+  await expect(preparePlan(rpc,{},' ')).rejects.toThrow(/计划为空/);
 });

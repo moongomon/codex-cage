@@ -69,7 +69,7 @@ fault('failed queue commit followed by retry and restart cannot duplicate a mess
   const q=load();
   q.started({threadId:'x',turn:{id:'a'}});
   add(q,'first');
-  blockCommit(file,()=>check.throws(()=>add(q,'retry')));
+  blockCommit(file,()=>check.throws(()=>add(q,'retry'),/EISDIR|ENOTDIR/));
   add(q,'retry');
   check.deepEqual(load().list('x').items.map(m=>m.text),['first','retry']);
 }));
@@ -102,7 +102,7 @@ fault('failed edits, removal and reordering match the durable queue after restar
   add(q,'first');
   const {items}=add(q,'last');
   for(const action of ['edit','up','remove']){
-    blockCommit(file,()=>check.throws(()=>q.change({action,id:items[1].id,threadId:'x',text:'changed'})));
+    blockCommit(file,()=>check.throws(()=>q.change({action,id:items[1].id,threadId:'x',text:'changed'}),/EISDIR|ENOTDIR/));
     check.deepEqual(q.list('x').items,items);
     check.deepEqual(load().list('x').items,items);
   }
@@ -155,7 +155,7 @@ fault('disk outage during acceptance plus late timeout pauses the tail without r
 
 import {QueueGuard,metadataPatch} from '../../native-records.js';
 generated('unknown metadata keys cannot override settings',fc.string(),key=>{
-  if(!['projectId','threadId','gitInfo'].includes(key))check.throws(()=>metadataPatch({threadId:'x',projectId:'',[key]:null}));
+  if(!['projectId','threadId','gitInfo'].includes(key))check.throws(()=>metadataPatch({threadId:'x',projectId:'',[key]:null}),/无效的元数据/);
 });
 rules('native queuing requires consent, an empty WebUI queue and a matching thread',async()=>{
   for(const [action,active,local,confirmed,matching] of matrix(['add','start','invalid'],[true,false],['busy','waiting','empty'],[true,false],[true,false])){
@@ -166,7 +166,8 @@ rules('native queuing requires consent, an empty WebUI queue and a matching thre
     },{list:()=>({items:local==='waiting'?[{}]:[],busy:local==='busy'})});
     const result=api.change('host/nativeQueue',{threadId:'t',action,confirmed,text:'msg',queuedSubmissionId:'i',clientId:crypto.randomUUID()});
     const allowed=confirmed&&matching&&local==='empty'&&(action==='add'||action==='start'&&!active);
-    if(allowed)await result;else await check.rejects(result);
+    if(allowed)await result;else await check.rejects(result,!confirmed||action==='invalid'?/请确认队列操作/:
+      local!=='empty'?/处理 WebUI 待发消息/:!matching?/核对会话/:/当前回合尚未结束/);
     check.equal(writes,Number(allowed));
   }
 });
@@ -180,7 +181,7 @@ fault('simultaneous native and WebUI submits, then a lost receipt and an explici
   const p={action:'add',threadId:'t',text:'test',clientId:crypto.randomUUID(),confirmed:true};
   const first=api.change('host/nativeQueue',p);
   await check.rejects(api.change('host/queue',p),/正在更新/);
-  wait.reject(Error('timeout'));await check.rejects(first);
+  wait.reject(Error('timeout'));await check.rejects(first,/timeout/);
   await check.rejects(api.change('host/nativeQueue',p),/尝试提交/);
   await check.rejects(api.change('host/queue',p),/原生队列/);
   check.equal(writes,1);
@@ -206,11 +207,11 @@ rules('queue ownership graph: lost receipt, repeated client id and competing Web
         state=['empty','local'].includes(from)?'empty':'spent';
       }else if(action==='web'){
         const op=api.change('host/queue',p);
-        if(state==='native')await check.rejects(op);
+        if(state==='native')await check.rejects(op,/原生队列/);
         else{await op;state=['empty','local'].includes(from)?'local':'localSpent'}
       }else{
         const op=api.change('host/nativeQueue',p);
-        if(action==='native'&&state==='empty')await op;else await check.rejects(op);
+        if(action==='native'&&state==='empty')await op;else await check.rejects(op,local?/WebUI 待发消息/:action==='readLoss'?/offline/:state==='empty'?/lost/:/已尝试提交/);
         if(state==='empty'&&action!=='readLoss')state='native';
       }
       check.equal(writes,Number(!['empty','local'].includes(state)));

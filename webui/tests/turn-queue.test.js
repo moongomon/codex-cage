@@ -130,3 +130,21 @@ test('pending requests are scoped to the active thread and clear on resolution o
   state.observe({method:'turn/started',params:{threadId:'b'}});
   expect(state.snapshot(null).finished).toEqual([]);
 });
+
+test('station activity includes jobs outside the recent page and drops late replies',async()=>{
+  const q=new TurnQueue(()=>{},()=>{});
+  for(const threadId of ['active','missing','failed','late'])q.started({threadId,turn:{id:threadId}});
+  const rows=Array.from({length:50},(_,i)=>({id:i?String(i):'active',status:{type:'active'}}));
+  const gate=Promise.withResolvers();
+  const pending=q.includeRunning(rows,async(method,{threadId,includeTurns})=>{
+    if(threadId==='failed')throw Error('offline');
+    if(threadId==='late')await gate.promise;
+    return {thread:{name:method+String(includeTurns),turns:['private']}};
+  });
+  await q.completed({threadId:'late',turn:{id:'late',status:'completed'}});
+  gate.resolve();
+  await pending;
+  expect(rows.slice(50).map(t=>t.id)).toEqual(['missing','failed']);
+  expect(rows[50].name).toBe('thread/readfalse');
+  expect(rows[50].turns).toBeUndefined();
+});

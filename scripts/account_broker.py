@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 import card_login
+from accounts import email_id
 
 ID = re.compile(r'[a-z][a-z0-9-]{0,30}')
 TTL = 15 * 60
@@ -184,6 +185,9 @@ class Broker:
                 if match:
                     entry.update(secret=slot['secret'],slot=slot['slot'])
                 self.job=dict(jobId=secrets.token_hex(16),entry=entry,phase='creating',expires=self.clock()+TTL)
+                if not data.get('id'):
+                    self.job['autoId']=True
+                    entry.setdefault('slot','warm-'+secrets.token_hex(8))
                 if match:
                     self.job['reserved']=True
                     self.job['preparing']=not self.ready
@@ -243,6 +247,7 @@ class Broker:
                     used.add(entry['port'])
                 status=dict(jobId=job['jobId'],phase=job['phase'],expires=job['expires'],
                             **{k:entry[k] for k in ('id','name','shared','port')})
+                if job.get('autoId') and job['phase'] in ('creating','waiting','failed'):status['autoId']=True
                 if self.operation_pending:status['operationPending']=True
                 if self.card_signing:status['cardSigning']=self.card_signing
                 if job.get('reserved') and not job.get('preparing'):status['reserved']=True
@@ -308,10 +313,15 @@ class Broker:
                 if phase=='cancelling':
                     self.driver.cancel(entry)
                     result='cancelled'
-                elif phase=='publishing' or self.driver.signed_in(entry):
+                elif phase=='publishing' or (identity:=self.driver.signed_in(entry)):
+                    email=None
+                    if phase!='publishing' and job.get('autoId') and email_id(identity):
+                        if not any(row['id'].casefold()==identity.casefold() for row in self.driver.entries()):
+                            email=identity
                     with self.lock:
                         if job['phase']=='cancelling':
                             return
+                        if email:entry['id']=email
                         job['phase']='publishing'
                         self.persist()
                         self.url=None
@@ -499,7 +509,9 @@ class ComposeDriver:
         return f"https://localhost:{entry['port']}/"
 
     def signed_in(self,entry):
-        return local_api(self.container(self.a.service(self.a.resource(entry))),'profile/signed-in')['ready'] is True
+        data=local_api(self.container(self.a.service(self.a.resource(entry))),'profile/signed-in')
+        if data.get('ready') is not True:return False
+        return data.get('email') or True
 
     def login(self,entry):
         return local_api(self.container(self.a.service(self.a.resource(entry))),'profile/login',True)['url']

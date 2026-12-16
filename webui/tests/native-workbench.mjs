@@ -20,7 +20,7 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const body=await req.json();
   calls.push(body);
   const id='resp_'+calls.length;
-  const text=body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
+  const text=body.text?.format?.schema?.properties?.title?JSON.stringify({title:'Shared fixture title'}):body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
   const executing=launchTerminal;
   launchTerminal=false;
   const item=executing?{type:'function_call',id:'fc_'+calls.length,call_id:'call_'+calls.length,
@@ -172,11 +172,16 @@ async function profilesTest(){
           PLAYWRIGHT_EXECUTABLE_PATH:process.env.PLAYWRIGHT_EXECUTABLE_PATH},stdio:'inherit'});
       assert.equal((await once(child,'exit'))[0],0,name);
     }
-    assert.equal(calls.length,4);
+    const naming=calls.filter(c=>c.text?.format?.schema?.properties?.title);
+    assert.equal(naming.length,1);
+    assert.equal(naming[0].tools?.length||0,0);
+    assert(!JSON.stringify(naming[0].input).includes(note));
+    assert(!JSON.stringify(naming[0].input).includes('Attached file:'));
+    assert.equal(calls.length,5);
     const edited=JSON.stringify(calls.at(-1).input);
     assert(edited.includes('shared-text-proof')&&edited.includes('second question')&&edited.includes('continue after editing'));
     assert(!edited.includes('reply from first account'));
-    for(const call of calls)assert(JSON.stringify(call.input).includes(note));
+    for(const call of calls)if(call!==naming[0])assert(JSON.stringify(call.input).includes(note));
     const [{id,version}]=created;
     await memory(profiles[1],{action:'delete',id,version});
     assert.deepEqual(await memory(profiles[0],{action:'list'}),[]);
@@ -335,6 +340,10 @@ async function singleTest(){
   await run('thread/unarchive');await event('thread/unarchived',p=>p.threadId===threadId);
   await run('thread/delete');await event('thread/deleted',p=>p.threadId===threadId);
   console.log('PASS archive, restore and deletion events');
+  const named=(await rpc('thread/start',{cwd,cageAutoTitle:true})).thread.id;
+  const message=await rpc('turn/start',{threadId:named,input:input('请整理项目文档')});
+  await event('turn/completed',p=>p.turn.id===message.turn.id);
+  await event('thread/name/updated',p=>p.threadId===named&&p.threadName==='Shared fixture title');
   const name='step_model_switching';
   const initial=await pref('features',{cwd});
   assert.equal(initial.rows.find(r=>r.name===name)?.enabled,true);
@@ -342,12 +351,72 @@ async function singleTest(){
   ws.terminate();
   await stop(app);
   await startWorker();
+  const restored=await rpc('thread/read',{threadId:named,includeTurns:true});
+  assert.equal(restored.thread.name,'Shared fixture title');
+  assert.equal(restored.thread.turns.length,1);
+  console.log('PASS automatic title persists across restart with one user turn');
   const changed=await pref('features',{cwd});
   assert.equal(changed.rows.find(r=>r.name===name)?.enabled,false);
   await pref('featureSet',{cwd,name,version:changed.version,value:true});
   assert.equal((await pref('features',{cwd})).rows.find(r=>r.name===name)?.value,true);
   assert.equal((await pref('read',{cwd})).rows.model_verbosity.effective,'high');
   console.log('PASS experimental change survives restart and preference can be restored');
+}
+async function editRestartTest(){
+  const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
+  const run=(method,params={})=>rpc(method,{threadId,...params});
+  for(const text of ['first','later']){
+    const {turn}=await run('turn/start',{input:[{type:'text',text,text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id);
+  }
+  await run('thread/name/set',{name:'Edit fixture'});
+  const read=async()=>(await run('thread/read',{includeTurns:true})).thread;
+  const rows=async()=>(await rpc('thread/list',{limit:50})).data.map(t=>t.id).sort();
+  const before=await rows();
+  for(const rejected of [true,false]){
+    const target=(await read()).turns[1];
+    const send=()=>run('host/edit',{beforeTurnId:target.id,originalText:'later',text:'edited',
+      settings:{model:'gpt-5.5',permissions:rejected?'missing-profile':undefined}});
+    if(rejected)await assert.rejects(send,/permission/i);
+    else{
+      const result=await send();
+      assert.equal(result.threadId,threadId);
+      await event('turn/completed',p=>p.turn.id===result.turn.id);
+    }
+    ws.terminate();
+    await stop(app);
+    await startWorker();
+    const after=await read();
+    assert.equal(after.name,'Edit fixture');
+    assert.equal(after.cwd,cwd);
+    assert.deepEqual(after.turns.map(t=>t.items.find(i=>i.type==='userMessage').content[0].text),
+      ['first',rejected?'later':'edited']);
+    assert.deepEqual(await rows(),before);
+  }
+  console.log('PASS rejected and accepted edits across restart preserve identity and sidebar');
+  await run('thread/resume',{excludeTurns:true});
+  const input=text=>[{type:'text',text,text_elements:[]}];
+  const offset=calls.length;
+  hold=Promise.withResolvers();
+  const {turn}=await run('turn/start',{input:input('keep-earlier-instruction')});
+  await until(()=>calls.length>offset,'turn ready for steering');
+  await run('turn/steer',{expectedTurnId:turn.id,input:input('replace-steering')});
+  hold.resolve();hold=null;
+  await event('turn/completed',p=>p.turn.id===turn.id);
+  const last=(await read()).turns.at(-1);
+  const messages=last.items.filter(i=>i.type==='userMessage');
+  assert.deepEqual(messages.map(m=>m.content[0].text),['keep-earlier-instruction','replace-steering']);
+  const result=await run('host/edit',{beforeTurnId:last.id,messageId:messages[1].id,
+    originalText:'replace-steering',text:'replacement-text',settings:{model:'gpt-5.5'}});
+  await event('turn/completed',p=>p.turn.id===result.turn.id);
+  const delivered=JSON.stringify(calls.at(-1).input);
+  assert(delivered.includes('keep-earlier-instruction')&&delivered.includes('replacement-text'));
+  assert(!delivered.includes('replace-steering'));
+  ws.terminate();await stop(app);await startWorker();
+  const saved=(await read()).turns.at(-1).items.filter(i=>i.type==='userMessage');
+  assert.deepEqual(saved.map(m=>m.content[0].text),['replacement-text']);
+  assert.deepEqual(await rows(),before);
+  console.log('PASS steering edit retains earlier instructions as model context and replaces the saved turn');
 }
 // The real CLI cannot be asked to emit a future request or a reroute.
 // Use a deterministic stdio peer for these transport-only cases.
@@ -399,7 +468,7 @@ for await(const line of createInterface({input:process.stdin})){
 try{
   await start();
   if(profilesMode)await profilesTest();
-  else {await singleTest();await notificationTest()}
+  else {await singleTest();await editRestartTest();await notificationTest()}
 }finally{
   hold?.resolve();ws?.terminate();model.stop(true);
   await stop(app);

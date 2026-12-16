@@ -11,7 +11,7 @@ rules('goal states and time boundaries',()=>{
   }
 });
 fault('partial counters and damaged budget input',()=>{
-  for(const value of ['NaN','-2','0','2.5','1e400'])check.throws(()=>goalParams('t','go',value));
+  for(const value of ['NaN','-2','0','2.5','1e400'])check.throws(()=>goalParams('t','go',value),/预算须为正整数/);
   check.equal(goalSummary({status:'paused',timeUsedSeconds:NaN,tokensUsed:Infinity}),'已暂停 耗时未知 — tokens');
   check.equal(goalParams('t','go','').tokenBudget,null);
 });

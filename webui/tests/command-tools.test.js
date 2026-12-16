@@ -21,7 +21,7 @@ test('full export walks pages, refuses duplicate cursors and respects the shared
     expect(m).toBe('cage/read');expect(p.owner).toBe('owner');
     return {thread};
   },'owner')).toEqual(thread);
-  await expect(readConversation(thread,async()=>({thread:{id:'changed'}}),'owner')).rejects.toThrow();
+  await expect(readConversation(thread,async()=>({thread:{id:'changed'}}),'owner')).rejects.toThrow(/会话已变更/);
 });
 test('empty replies do not touch clipboard or trigger a model call',async()=>{
   let note;

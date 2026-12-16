@@ -1,3 +1,4 @@
+import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 const plugin={name:'Example',id:'demo',version:'1',availability:'AVAILABLE'};
@@ -16,7 +17,7 @@ await workbench({handle:async(m,p)=>{
   if(p.action==='upgrade')return {updated:1,failed:1};
   if(p.action==='search'){
     if(p.query==='slow')return slow.promise;
-    if(p.query==='offline')throw Error('offline');
+    if(p.query==='offline')throw new ExpectedRejection('offline');
     return {...catalog([plugin]),nextCursor:p.cursor?null:'next'};
   }
   if(p.action==='sync')return {changed:2,failed:1};
@@ -58,7 +59,7 @@ await workbench({handle:async(m,p)=>{
   await click('详情');await box.getByText('Inspect').click();
   await box.getByText(/声明只读/).waitFor();
   await click('停用');await box.getByText(/已停用 不可调用/).waitFor();
-  assert.equal(count('setApp'),1);
+  expectRequests(calls,'host/catalog',[{id:'demo',version:'v',value:false,confirmed:true}],'setApp');
   await click('应用目录');
   await box.getByText('读取中…').waitFor();
   notify('app/list/updated',{data:[{id:'recent',name:'Latest app'}]});

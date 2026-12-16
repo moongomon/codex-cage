@@ -1,4 +1,3 @@
-import {createMessageEditor} from './edit-service.js';
 import {forwardModelFields} from './public/model-params.js';
 import {turnPage} from './turn-pages.js';
 import {copyHistoryUpload} from './account-hub.js';
@@ -277,29 +276,17 @@ export class Conversations {
   }
 
   async editShared(profile,params,link){
-    const parent=params.threadId;
     if(link.next!==profile.id||link.pending)throw Error(stale);
     this.checkContributors(profile,link);
-    // Bind before turn/start: the first model action may already call history_info.
-    // The source lock is held by dispatch. A shared edit always preserves it.
-    let child;
-    const request=async(method,p)=>{
-      if(method==='turn/start'){
-        if(!child||p.threadId!==child)throw Error(stale);
-        return this.exclusive(child,()=>this.startBoundTurn(profile,p,link.target));
-      }
-      if(p.threadId!==parent||!['thread/read','thread/fork'].includes(method))throw Error(stale);
-      const result=await this.call(profile,method,p);
-      if(method==='thread/read'){
-        if(result.thread?.id!==parent||!shareable(result.thread))throw Error(stale);
-      }else{
-        this.bindFork(profile,result.thread,parent);
-        child=result.thread.id;
-      }
-      return result;
-    };
-    return createMessageEditor(request,{list:threadId=>this.call(profile,'host/queue',{threadId,action:'list'})},
-      {preserveSource:true})(params);
+    const history=context(JSON.parse(this.previous(params.threadId).history),true);
+    if(!history.count)throw Error(stale);
+    // The original writer and history binding stay in place. The worker
+    // reattaches the handoff context only when replacing its first turn.
+    const result=await this.call(profile,'host/edit',{...params,editBinding:{root:link.root,
+      history:{kind:'untrusted',name:'prior_conversation',value:history.value}}});
+    if(result.threadId!==params.threadId||!result.turn?.id)throw Error(stale);
+    if(link.needsContext)this.db.query('UPDATE fork_history SET needs_context=0 WHERE child=?').run(params.threadId);
+    return result;
   }
   successor(id) { return this.db.query('SELECT target,next,pending FROM links WHERE source=?').get(id); }
 
@@ -387,10 +374,10 @@ export class Conversations {
         for(const {thread:t,owner,snippet} of entries){
           if(!owner.shared||this.profiles.get(owner.id)!==owner)continue;
           if((owner.id!==profile.id&&!shareable(t))||this.successor(t.id))continue;
-          const link=this.db.query('SELECT title,root FROM links WHERE target=?').get(t.id);
+          const link=this.db.query('SELECT title,root,owner,pending FROM links WHERE target=?').get(t.id);
           const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
             name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
-          data.push({...base,name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
+          data.push({...base,...(link?.pending?{cageLastWriter:link.owner}:{}),name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
             ...(owner===p&&result.readStates?{readState:owner.id===profile.id?result.readStates[t.id]??null:sharedReceipt(result.readStates[t.id])}:{}),
             ...(query?{searchSnippet:snippet}:{})});
         }
@@ -736,6 +723,7 @@ export class Conversations {
 
   async dispatch(profile,{id,method,params={}},partial) {
     try {
+      if(method==='host/edit'){params={...params};delete params.editBinding}
       const tid=params.threadId;
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
@@ -776,7 +764,11 @@ export class Conversations {
               this.recoverFork(profile,thread);
             }
             const link=this.previous(tid,true);
-            if(link)return this.editShared(profile,params,link);
+            if(link){
+              const thread=await this.idle(profile,tid);
+              if(!shareable(thread))throw Error(stale);
+              return this.editShared(profile,params,link);
+            }
           }
           if(method==='turn/start'){
             const thread=await this.idle(profile,tid);
@@ -788,6 +780,13 @@ export class Conversations {
           if(method==='thread/delete')this.clearHistory(tid);
           return result;
         });
+      }else if(method==='thread/list'&&params.cageStationActivity===true&&profile.shared){
+        result=await this.call(profile,method,{...params});
+        for(const t of result.data){
+          if(t.status?.type!=='active')continue;
+          const link=this.db.query('SELECT root,title FROM links WHERE target=? AND next=?').get(t.id,profile.id);
+          if(link){t.cageRoot=link.root;t.name=t.name||link.title;}
+        }
       }else result=await this.call(profile,method,params);
       return {type:'rpc/result',id,result};
     }catch(e){return rpcErrorPayload(id,e);}

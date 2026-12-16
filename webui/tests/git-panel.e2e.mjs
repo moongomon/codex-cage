@@ -1,12 +1,18 @@
+import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 import {artifact} from './browser-runtime.mjs';
 
-let staged=false;
+let staged=false,commit=null;
 const patch='@@ -1 +1 @@\n-old\n+new';
 await withPanel((method,p,thread,send)=>{
   if(method==='host/project'){
-    if(p.action==='overview')return {root:'/workspace/demo',branch:'feature',files:[staged?'M  README.md':' M README.md'],refs:['refs/heads/main','refs/heads/feature'],identities:['dev'],stashes:[],conflicts:[],history:[{sha:'a'.repeat(40),title:'示例提交',author:'dev',time:1760000000}],trees:[{path:'/workspace/demo',branch:'feature'}],scripts:['test'],remote:{provider:'github',web:'https://github.com/example/demo'}};
+    if(p.action==='overview')return {root:'/workspace/demo',branch:'feature',files:commit?[]:[staged?'M  README.md':' M README.md'],refs:['refs/heads/main','refs/heads/feature'],identities:['dev'],stashes:[],conflicts:[],history:[...(commit?[commit]:[]),{sha:'a'.repeat(40),title:'示例提交',author:'dev',time:1760000000}],trees:[{path:'/workspace/demo',branch:'feature'}],scripts:['test'],remote:{provider:'github',web:'https://github.com/example/demo'}};
+    if(p.action==='commit'){
+      assert.equal(staged,true);
+      commit={sha:'b'.repeat(40),title:p.message,author:'dev',time:1760000001};
+      staged=false;
+    }
     if(p.action==='stage')staged=true;
     if(p.action==='diff')return {patch,hunks:[patch],revision:'v1'};
     if(p.action==='stagedPatch'||p.action==='commitDiff'||p.action==='compare')return {patch};
@@ -35,6 +41,8 @@ await withPanel((method,p,thread,send)=>{
   await panel.screenshot({path:artifact('git-changes.png')});
   await click('提交暂存区');
   await click('历史');
+  expectRequests(calls,'host/project',[{cwd:'/workspace/demo',message:'docs: update README'}],'commit');
+  await panel.getByText(/docs: update README/).first().waitFor();
   await click('比较至 HEAD');
   await panel.getByText('+new').waitFor();
   await panel.getByText(/示例提交/).click();
@@ -47,8 +55,10 @@ await withPanel((method,p,thread,send)=>{
   assert.match(await page.inputValue('#prompt'),/运行脚本 test/);
   await click('PR');await click('读取 PR 状态');
   await panel.getByText(/Update docs/).waitFor();
-  assert(calls.some(c=>c.params.action==='commit'&&c.params.message==='docs: update README'));
-  assert.deepEqual(calls.filter(c=>c.method==='review/start').map(c=>c.params.target.type),['commit','uncommittedChanges']);
+  expectRequests(calls,'review/start',[
+    {threadId:'one',delivery:'inline',target:{type:'commit',sha:'a'.repeat(40),title:null}},
+    {threadId:'one',delivery:'inline',target:{type:'uncommittedChanges'}}
+  ]);
   console.log('Git panel passed');
 });
 
@@ -56,7 +66,7 @@ await withPanel((method,p,thread)=>{
   thread.cwd='/home/dev';
   if(method!=='host/project')return;
   if(p.action==='repositories')return {root:'/workspace',paths:['/workspace/demo','/workspace/other']};
-  if(p.cwd==='/home/dev')throw Error('outside allowed roots');
+  if(p.cwd==='/home/dev')throw new ExpectedRejection('outside allowed roots');
   if(p.action==='status')return {branch:'main',files:[],worktrees:p.cwd+' [main]'};
   if(p.action==='overview')return {root:p.cwd,branch:'main',files:[],refs:[],conflicts:[],history:[],trees:[],stashes:[],identities:[]};
 },async(page,calls)=>{

@@ -19,6 +19,12 @@ BROWSER = 'codex-browser'
 HUB = 'account-hub'
 
 
+def email_id(value):
+    # Only accept addresses that round-trip as a single URL path segment.
+    return (isinstance(value,str) and len(value)<=254 and
+            re.fullmatch(r'[A-Za-z0-9_+-]+(?:[.][A-Za-z0-9_+-]+)*@[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+',value) is not None)
+
+
 def resource(row):
     # Pre-created services and volumes keep their physical name after enrollment.
     return row.get('slot',row['id'])
@@ -34,7 +40,7 @@ def validate(entries):
         raise ValueError('The first profile must be default')
     for row in entries:
         key, title, token = row['id'], row['name'], row['secret']
-        if not re.fullmatch('[a-z][a-z0-9-]{0,30}', key) or key in ids:
+        if not (re.fullmatch('[a-z][a-z0-9-]{0,30}', key) or ('slot' in row and email_id(key))) or key.casefold() in ids:
             raise ValueError('Choose a unique lowercase account ID')
         if not title.strip() or len(title) > 60 or not re.fullmatch('[a-f0-9]{64}', token) or token in tokens:
             raise ValueError('Invalid account name or service key')
@@ -43,7 +49,7 @@ def validate(entries):
         if resource(row) in resources:
             raise ValueError('Duplicate workspace')
         resources.add(resource(row))
-        ids.add(key)
+        ids.add(key.casefold())
         tokens.add(token)
         if type(row.get('shared',False)) is not bool or type(row.get('disabled',False)) is not bool:
             raise ValueError('shared and disabled must be booleans')

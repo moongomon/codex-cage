@@ -45,7 +45,7 @@ test('foreign projection retains the revision while bounding raw activity pages'
 test('preview never returns a partial or stale revision',async()=>{
   for(const fault of ['cycle','revoke','change','disconnect']){
     const {service,b,params}=fixture(fault);
-    await expect(service.read(b,params)).rejects.toThrow();
+    await expect(service.read(b,params)).rejects.toThrow(fault==='disconnect'?/^offline$/:fault==='revoke'?/未启用共享/:/会话已更新/);
     service.db.close();
   }
 });
@@ -93,7 +93,7 @@ test('item RPC rules cover scope, deferred output, ambiguity and mismatched iden
     expect(await reader.detail(entry)).toEqual(entry.item);
   }
   for(const data of [[],[entry,entry],[{...entry,outputDeferred:true}],[{...entry,turnId:'other'}],[{...entry,item:{id:'other'}}]]){
-    await expect(itemReader('thread',async()=>({data})).detail(entry)).rejects.toThrow();
+    await expect(itemReader('thread',async()=>({data})).detail(entry)).rejects.toThrow(/未能读取对应消息/);
   }
 });
 
@@ -154,7 +154,7 @@ test('group changes persist across handoffs without changing project identity, s
   const store=groupStore(storage,'workspace');
   const id=store.change('create',{name:'Example'});
   const second=store.change('create',{name:'Next'});
-  expect(()=>store.change('rename',{id,name:'Next'})).toThrow();
+  expect(()=>store.change('rename',{id,name:'Next'})).toThrow(/不重复的分组名称/);
   store.change('order',{id:second,delta:-1});
   expect(store.rank(second)).toBe(0);
   store.change('move',{id,threadId:'root'});
@@ -233,7 +233,7 @@ test('shared partials use the display projection, cancellation targets only pend
 
 import {attachmentInput,editable,recordPage,reorder} from '../public/thread-records.js';
 test('record rules validate attachment JSON, exclude rich edits and scope owner lookups',async()=>{
-  for(const args of [['','x','{}'],['x',' ','{}'],['x','y','{']])expect(()=>attachmentInput(...args)).toThrow();
+  for(const args of [['','x','{}'],['x',' ','{}'],['x','y','{']])expect(()=>attachmentInput(...args)).toThrow(args[2]==='{'?/有效的 JSON/:/类型和标识/);
   const attachment=attachmentInput(' note ',' key ','{"n":1}');
   expect(attachment).toEqual({attachmentType:'note',identityKey:'key',payload:{n:1}});
   for(const [input,allowed] of [[[],false],[[{type:'text',text:'ok'}],true],[[{type:'text',text_elements:[{}]}],false],[[{type:'image'}],false],[[{type:'text'},{type:'image'}],false]]){
@@ -267,7 +267,7 @@ test('generated queue moves preserve full membership across page boundaries',asy
       if(method!=='thread/queue/list')writes++;
       if(mode==='offline'&&p.cursor)throw Error('offline');
       return {data:[{id:mode==='cycle'&&p.cursor?'2':'1'}],nextCursor:'c'};
-    },'thread','1',1)).rejects.toThrow();
+    },'thread','1',1)).rejects.toThrow({offline:/^offline$/,duplicate:/队列已变化/,cycle:/分页游标重复/}[mode]);
     expect(writes).toBe(0);
   }
 });
@@ -302,7 +302,7 @@ test('temporary sessions isolate replies and approvals and close on expiry',asyn
   const other=await service.change({action:'open'});
   expect(calls.map(c=>c[0])).toEqual(['thread/fork','thread/start']);
   await service.change({key,action:'send',text:'a'});
-  await expect(service.change({key,action:'send',text:'b'})).rejects.toThrow();
+  await expect(service.change({key,action:'send',text:'b'})).rejects.toThrow(/等待回答结束/);
   expect(service.observe({method:'turn/started',params:{threadId:'main'}})).toBe(false);
   let denied=0;
   expect(service.observe({method:'unknown',params:{threadId:'1'}},()=>denied++)).toBe(true);
@@ -314,7 +314,7 @@ test('temporary sessions isolate replies and approvals and close on expiry',asyn
   expect(await service.change({key,action:'read'})).toEqual({busy:false,text:'done',error:''});
   await service.change({key,action:'close'});
   expect(service.observe({method:'turn/completed',params:{threadId:'1'}})).toBe(true);
-  await expect(service.change({key,action:'read'})).rejects.toThrow();
+  await expect(service.change({key,action:'read'})).rejects.toThrow(/临时会话不存在或已过期/);
   now=16*60000;service.sweep();await Bun.sleep(1);
   expect(service.sessions.size).toBe(0);
   expect(calls.filter(c=>c[0]==='thread/unsubscribe').length).toBe(2);
@@ -325,10 +325,10 @@ test('uncertain send stays locked until native completion and restart discards h
     throw Error('timed out');
   });
   const {key}=await service.change({action:'open'});
-  await expect(service.change({key,action:'send',text:'hi'})).rejects.toThrow();
+  await expect(service.change({key,action:'send',text:'hi'})).rejects.toThrow(/timed out/);
   expect((await service.change({key,action:'read'})).busy).toBe(true);
   service.reset();
-  await expect(service.change({key,action:'read'})).rejects.toThrow();
+  await expect(service.change({key,action:'read'})).rejects.toThrow(/临时会话不存在或已过期/);
 });
 test('generated recaps use only eight recent turns and exclude raw tool results',()=>{
   fc.assert(fc.property(fc.integer({min:0,max:24}),n=>{

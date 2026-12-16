@@ -34,6 +34,9 @@ try {
   await page.click('#sendButton');
   await wait(()=>document.querySelector('#conversation .message-text')?.textContent.includes('history verified'));
   await wait(()=>!document.querySelector('#sendButton').dataset.turnId);
+  await wait(()=>document.querySelector('#threadTitle').textContent==='Shared fixture title');
+  await page.locator('.thread-item.active .thread-name').filter({hasText:'Shared fixture title'}).waitFor();
+  console.log('PASS automatic title after the first message');
   async function verifyCommand(){
     if(!process.env.CAGE_TEST_COMMAND)return;
     const row=page.locator('#conversation .command-shell-command code').filter({hasText:process.env.CAGE_TEST_COMMAND});
@@ -148,23 +151,30 @@ try {
   await verifyCommand();
   await wait(()=>!document.querySelector('#sendButton').dataset.turnId);
   const writer=await page.evaluate(()=>window.__codexWebuiDebug.state.active.id);
+  const identity=()=>page.evaluate(()=>{
+    const {active,threads}=window.__codexWebuiDebug.state;
+    return {id:active.id,root:active.cageRoot,url:location.href,title:document.querySelector('#threadTitle').textContent,
+      project:active.cwd,ids:threads.map(t=>t.cageRoot||t.id).sort()};
+  });
+  const original=await identity();
   const latest=page.locator('.user-turn').filter({hasText:'reply from first account'}).last();
   await latest.hover();
   await latest.locator('.user-edit').click();
   await latest.locator('textarea').fill('continue after editing');
   await latest.locator('.user-edit-save').click();
-  await page.waitForFunction(id=>window.__codexWebuiDebug.state.active?.id!==id&&
-    document.querySelectorAll('#conversation .message-text').length>=3,writer);
+  await wait(()=>!document.querySelector('.user-message-edit')&&
+    document.querySelector('#conversation').innerText.includes('continue after editing')&&
+    document.querySelectorAll('#conversation .message-text').length>=3);
+  assert.deepEqual(await identity(),original);
   await page.reload();
   await wait(()=>document.querySelectorAll('#conversation .message-text').length>=3);
-  const branch=await page.innerText('#conversation');
-  assert(branch.includes(sample)&&branch.includes('second question')&&branch.includes('continue after editing'));
-  assert(!branch.includes('reply from first account'));
-  assert.notEqual(address().get('thread'),before);
-  await page.locator('.thread-item[data-id="'+writer+'"]').locator('.thread-name').click();
-  await wait(()=>document.querySelector('#conversation')?.innerText.includes('reply from first account'));
-  assert(!(await page.innerText('#conversation')).includes('continue after editing'));
-  console.log('PASS editing first handoff turn, isolated branch history after reload and unchanged original');
+  await page.locator('.thread-item[data-id="'+writer+'"]').waitFor();
+  assert.deepEqual(await identity(),original);
+  const edited=await page.innerText('#conversation');
+  assert(edited.includes(sample)&&edited.includes('second question')&&edited.includes('continue after editing'));
+  assert(!edited.includes('reply from first account'));
+  assert.equal(address().get('thread'),before);
+  console.log('PASS editing after handoff preserves the conversation, URL, title and sidebar after reload');
   assert.deepEqual(errors,[]);
   console.log('PASS: shared view, stable conversation, target send, persisted history');
 } finally { await browser.close(); }

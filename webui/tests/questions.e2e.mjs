@@ -1,3 +1,4 @@
+import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 
@@ -14,7 +15,7 @@ let reject=true;
 await withPanel((method,params,thread)=>{
   Object.assign(thread,{canAcceptDirectInput:true,status:{type:'active'},turns:[turn]});
   if(method==='thread/turns/list')return {data:[turn]};
-  if(method==='turn/steer'&&reject)throw Error('请重试');
+  if(method==='turn/steer'&&reject)throw new ExpectedRejection('请重试');
 },async (page,calls,send)=>{
   const card=page.locator('.cage-questions');
   const submit=card.locator('button');
@@ -31,11 +32,16 @@ await withPanel((method,params,thread)=>{
   await submit.click();
   await card.getByText('请重试').waitFor();
   assert.equal(await page.locator('.user-message').count(),1);
+  assert.equal(await page.inputValue('#prompt'),'保留草稿');
+  assert.equal(await card.locator('input[type=text]').last().inputValue(),'14px');
+  console.log('PASS expected steering rejection preserves answer and draft');
   reject=false;
   await submit.click();
   await card.waitFor({state:'detached'});
   assert(await page.locator('#jumpQuestion').isHidden());
   const answer='回答「颜色」：绿色\n回答「字号」：14px';
+  expectRequests(calls,'turn/steer',Array(2).fill({threadId:'one',expectedTurnId:'run'}));
+  for(const c of calls.filter(c=>c.method==='turn/steer'))assert.equal(c.params.input[0].text,answer);
   const request=calls.filter(c=>c.method==='turn/steer').at(-1);
   assert.equal(request.params.expectedTurnId,turn.id);
   assert.equal(request.params.input[0].text,answer);

@@ -3,6 +3,31 @@ import {openSync,readSync,closeSync,constants} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 
+// Display-only snapshot. Never use unsigned local claims for authorization.
+export function subscriptionEnd(home,identity,authPath){
+  if(identity?.type!=='chatgpt'||!identity.email||!identity.planType||identity.planType==='free')return null;
+  let fd;
+  try{
+    fd=openSync(authPath||join(home,'auth.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const bytes=Buffer.alloc(65537);
+    const size=readSync(fd,bytes,0,bytes.length,0);
+    if(size===bytes.length)return null;
+    const {tokens}=JSON.parse(bytes.toString('utf8',0,size));
+    const parts=tokens.id_token.split('.');
+    if(parts.length!==3||!/^[\w-]+$/.test(parts[1]))return null;
+    const payload=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8'));
+    const auth=payload['https://api.openai.com/auth'];
+    if(typeof tokens.account_id!=='string'||!tokens.account_id||tokens.account_id!==auth.chatgpt_account_id||
+      payload.email?.toLowerCase()!==identity.email.toLowerCase()||auth.chatgpt_plan_type!==identity.planType)return null;
+    const end=auth.chatgpt_subscription_active_until;
+    if(typeof end!=='string'||!/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(end))return null;
+    const day=end.slice(0,10);
+    if(new Date(day).toISOString().slice(0,10)!==day)return null;
+    return new Date(end).toISOString();
+  }catch{return null}
+  finally{if(fd!==undefined)closeSync(fd)}
+}
+
 export function readBulletins(home,now=Date.now()){
   let fd;
   try{
@@ -85,7 +110,9 @@ export class StationAccount{
     this.busy=true;
     const version=this.version;
     try{
-      if((await request('account/read')).account||version!==this.version)throw Error();
+      const {account}=await request('account/read');
+      if(version!==this.version)throw Error('工作站身份已变化，请刷新');
+      if(account)throw Error('工作站已登录，请刷新');
       if(this.login)return {token:this.login.token,url:this.login.url};
       const r=await request('account/login/start',{type:'chatgpt'});
       if(version!==this.version||r.type!=='chatgpt'||!r.loginId||new URL(r.authUrl).protocol!=='https:')throw Error();

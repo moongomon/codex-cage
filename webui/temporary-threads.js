@@ -32,7 +32,7 @@ export class TemporaryThreads{
       }
     }
   }
-  async change({action,key,source,text,model}){
+  async change({action,key,source,text,model},titleOptions){
     if(action==='open'){
       if(this.sessions.size+this.opening>=8)throw Error('请先关闭不用的临时会话');
       const generation=this.generation;
@@ -42,6 +42,11 @@ export class TemporaryThreads{
           config:{'features.hooks':false,'features.apps':false,mcp_servers:{
             cage_station:{enabled:false,command:'false'},cage_memory:{enabled:false,command:'false'}
           }}};
+        if(titleOptions?.baseInstructions){
+          settings.baseInstructions=titleOptions.baseInstructions;
+          Object.assign(settings.config,{project_doc_max_bytes:0,web_search:'disabled',
+            'features.multi_agent':false,'features.shell_tool':false,'features.skills':false});
+        }
         const {thread}=source
           ?await this.request('thread/fork',{...settings,threadId:source,excludeTurns:true})
           :await this.request('thread/start',settings);
@@ -63,7 +68,7 @@ export class TemporaryThreads{
       const attempt=Symbol();
       Object.assign(s,{busy:true,text:'',error:'',attempt,turn:null});
       try{
-        const {turn}=await this.request('turn/start',{threadId:s.id,cwd:s.cwd,model,
+        const {turn}=await this.request('turn/start',{threadId:s.id,cwd:s.cwd,model,...titleOptions,
           input:[{type:'text',text,text_elements:[]}]});
         if(s.busy&&s.attempt===attempt)s.turn=turn.id;
         if(s.closing&&s.generation===this.generation)await this.request('turn/interrupt',{threadId:s.id,turnId:turn.id}).catch(()=>{});

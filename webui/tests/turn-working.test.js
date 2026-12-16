@@ -128,7 +128,7 @@ test('saved preferences survive delayed account data and Save and resend uses th
 },15000);
 
 import {createMessageEditor} from '../edit-service.js';
-test('edit resumes unloaded conversations, forks legacy history, and rejects busy queues before mutation',async()=>{
+test('edit resumes unloaded conversations, keeps legacy identity, and rejects busy queues before mutation',async()=>{
   const thread={cwd:'/tmp',id:'t',status:{type:'notLoaded'},historyMode:'paginated',
     turns:[{id:'first',items:[{type:'userMessage',content:[{type:'text',text:'before'}]}]}]};
   const calls=[];
@@ -147,9 +147,9 @@ test('edit resumes unloaded conversations, forks legacy history, and rejects bus
   expect(calls.map(c=>c.method)).toEqual(['thread/read','thread/resume','thread/revert','turn/start']);
   expect(calls.at(-1).params.input[0].text).toBe('after');
   thread.historyMode='legacy';calls.length=0;
-  expect((await edit(args)).threadId).toBe('branch');
-  expect(calls.map(c=>c.method)).toEqual(['thread/read','thread/fork','turn/start']);
-  expect(calls.at(-1).params.threadId).toBe('branch');
+  expect((await edit(args)).threadId).toBe('t');
+  expect(calls.map(c=>c.method)).toEqual(['thread/read','thread/revert','turn/start']);
+  expect(calls.at(-1).params.threadId).toBe('t');
 });
 
 test('streaming respects a scroll up even before the pending animation frame runs',async()=>{
@@ -295,7 +295,7 @@ test('project changes survive reload and failed starts, and attach once to the n
   }finally{rmSync(root,{recursive:true})}
 });
 
-test('edit the last steering item without reverting the original turn or using the first image',async()=>{
+test('edit the last steering item in place without using the first image',async()=>{
   const messages=['first','last'].map((text,i)=>({type:'userMessage',id:'m'+i,content:[{type:'text',text},{type:'localImage',path:'/img'+i}]}));
   const calls=[];
   const edit=createMessageEditor(async(method,p)=>{
@@ -306,9 +306,9 @@ test('edit the last steering item without reverting the original turn or using t
   },{list:()=>({items:[]})});
   const args={threadId:'chat',beforeTurnId:'t',messageId:'m1',originalText:'last',text:'corrected',settings:{model:'m'}};
   await expect(edit({...args,originalText:'stale'})).rejects.toThrow('刷新');
-  expect((await edit(args)).threadId).toBe('copy');
-  expect(calls.some(c=>c.method==='thread/revert')).toBe(false);
+  expect((await edit(args)).threadId).toBe('chat');
+  expect(calls.map(c=>c.method)).toEqual(['thread/read','thread/read','thread/revert','turn/start']);
   expect(calls.at(-1).p.input).toEqual([{type:'text',text:'corrected'},{type:'localImage',path:'/img1'}]);
-  expect(JSON.parse(calls.at(-1).p.additionalContext.projectChange.value).previousProject.path).toBe('/old');
+  expect(JSON.parse(calls.at(-1).p.additionalContext.priorRequests.value)).toEqual(['first']);
   expect(calls.at(-1).p.additionalContext.priorRequests.value).toBe('["first"]');
 });

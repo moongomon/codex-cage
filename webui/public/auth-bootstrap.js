@@ -8,6 +8,8 @@ const i18n=globalThis.__codexWebuiI18n||createI18n();
 globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
 const t=message=>i18n.t(message);
+const initialStatus=$('#initialThreadLoading .sr-only');
+if(initialStatus)initialStatus.textContent=t('Loading conversation…');
 for(const el of document.querySelectorAll('[data-skeleton]')){
   el.replaceChildren(skeleton(t(el.textContent.trim()),el.dataset.skeleton));
   delete el.dataset.skeleton;
@@ -39,7 +41,7 @@ async function loadApp(multiAccount,remoteProjects){
     if(!current)throw Error('没有可用的工作站');
     if(requested&&current.id!==requested){
       // Never silently attach a requested thread or draft to a different account.
-      location.replace('/?account='+profiles[0].id);
+      location.replace('/?account='+encodeURIComponent(profiles[0].id));
       return;
     }
     sessionStorage.setItem('cage:tab',current.id);

@@ -7,6 +7,24 @@ import {saveState} from './account-state.js';
 export class TurnQueue {
   #threads=new Map();
   #lastFinished=null;
+  async includeRunning(rows,request){
+    const known=new Set(rows.filter(t=>t.status?.type==='active').map(t=>t.id));
+    const extra=await Promise.all([...this.#threads].map(async ([id,q])=>{
+      const turn=q.turn;
+      if(!turn||known.has(id))return;
+      let t=rows.find(row=>row.id===id);
+      if(!t){
+        try{t=(await request('thread/read',{threadId:id,includeTurns:false})).thread}catch{}
+      }
+      if(this.#threads.get(id)?.turn!==turn)return;
+      return {id,name:t?.name,preview:t?.preview,updatedAt:t?.updatedAt,recencyAt:t?.recencyAt,status:{type:'active'}};
+    }));
+    for(const entry of extra.filter(Boolean)){
+      const row=rows.find(t=>t.id===entry.id);
+      if(row)row.status=entry.status;
+      else rows.push(entry);
+    }
+  }
   activity(){
     return {running:[...this.#threads.values()].filter(q=>q.turn).length, lastFinished:this.#lastFinished};
   }

@@ -1,17 +1,28 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 
-let supported=true;
+let supported=true,installed=true,content='技能正文';
+const servers=[];
 const skill={name:'example',enabled:true,path:'/tmp/example/SKILL.md',scope:'user',description:'示例技能'};
 await withPanel((method,params)=>{
   if(method==='model/list')return {data:[{id:'model',model:'model',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'medium'},...(supported?[{reasoningEffort:'persistent'}]:[])]}]};
   if(method==='turn/start')return {turn:{id:'turn'}};
   if(method==='skills/list')return {data:[{skills:[skill]}]};
-  if(method==='host/skill')return {content:'技能正文',editable:true,version:'v1'};
-  if(method==='host/mcp')return [];
+  if(method==='host/skill'){
+    if(params.action==='save')content=params.content;
+    return {content,editable:true,version:'v1'};
+  }
+  if(method==='skills/config/write')skill.enabled=params.enabled;
+  if(method==='plugin/install')installed=true;
+  if(method==='plugin/uninstall')installed=false;
+  if(method==='host/mcp'){
+    if(params.action==='add')servers.push(params);
+    return servers;
+  }
   if(method==='mcpServerStatus/list')return {data:[{name:'demo',authStatus:'notLoggedIn',tools:{sample:{description:'工具说明',inputSchema:{type:'object'}}}}]};
   if(method==='mcpServer/oauth/login')return {authorizationUrl:'https://example.org/oauth'};
-  if(method==='plugin/installed'||method==='plugin/list')return {marketplaces:[{name:'example',plugins:[{name:'sample',installed:method==='plugin/installed',id:'sample@example'}]}]};
+  if(method==='plugin/installed'||method==='plugin/list')return {marketplaces:[{name:'example',plugins:!installed&&method==='plugin/installed'?[]:[{name:'sample',installed,id:'sample@example'}]}]};
   if(method==='plugin/read')return {plugin:{description:'插件说明',mcpServers:['demo']}};
 },async(page,calls)=>{
   page.on('dialog',d=>d.accept());
@@ -40,16 +51,33 @@ await withPanel((method,params)=>{
   const settings=key=>page.click('[data-settings-page="'+key+'"]');
   await settings('skills-settings');await click('查看文档');
   assert.equal(await page.inputValue('.extension-list textarea'),'技能正文');
-  await click('保存技能');await click('停用');
+  await page.fill('.extension-list textarea','修改后正文');
+  await click('保存技能');
+  await page.locator('.extension-list textarea').waitFor({state:'detached'});
+  expectRequests(calls,'host/skill',[{path:skill.path,content:'修改后正文',version:'v1'}],'save');
+  await click('查看文档');
+  await page.waitForFunction(()=>document.querySelector('.extension-list textarea')?.value==='修改后正文');
+  await click('停用');
+  await page.locator('.extension-list textarea').waitFor({state:'detached'});
+  expectRequests(calls,'skills/config/write',[{path:skill.path,enabled:false}]);
+  await page.getByRole('button',{name:'启用',exact:true}).waitFor();
+  assert.equal(skill.enabled,false);
   await settings('connections');await click('OAuth 授权');
   await page.locator('a[href="https://example.org/oauth"]').waitFor();
   await page.locator('.extension-list summary').first().click();
   await page.getByText('sample',{exact:true}).click();await page.getByText('工具说明').waitFor();
   await click('添加 MCP 服务');await page.fill('[aria-label="服务名称"]','service');await page.fill('[aria-label="MCP 地址"]','https://example.org/mcp');await click('保存配置');
+  await page.locator('[aria-label="服务名称"]').waitFor({state:'detached'});
+  expectRequests(calls,'host/mcp',[{name:'service',url:'https://example.org/mcp'}],'add');
+  await page.locator('.extension-list strong').filter({hasText:/^service$/}).waitFor();
   await settings('plugins-settings');await click('详情');await page.getByText('插件说明').waitFor();
-  await click('卸载');await click('浏览市场');await click('安装');
-  await page.waitForTimeout(150);
-  for(const method of ['host/skill','skills/config/write','mcpServer/oauth/login','plugin/install','plugin/uninstall'])assert(calls.some(c=>c.method===method),method);
-  assert(calls.some(c=>c.method==='host/mcp'&&c.params.action==='add'));
+  await click('卸载');
+  await page.getByText(/已卸载.*sample/).first().waitFor();
+  await page.getByRole('button',{name:'卸载',exact:true}).waitFor({state:'detached'});
+  await click('浏览市场');await click('安装');
+  await page.getByRole('button',{name:'卸载',exact:true}).waitFor();
+  expectRequests(calls,'mcpServer/oauth/login',[{name:'demo'}]);
+  expectRequests(calls,'plugin/uninstall',[{pluginId:'sample@example',confirmed:true,cwd:'/workspace/demo'}]);
+  expectRequests(calls,'plugin/install',[{id:'sample@example',pluginName:'sample',remoteMarketplaceName:'example',confirmed:true}]);
   console.log('Extensions and model capability checks passed');
 });

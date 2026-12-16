@@ -37,6 +37,20 @@ async function profileData(profile, path, body) {
 const rpc = async (profile,method,params = {}) =>
   (await profileData(profile,'/api/rpc',{id:1,method,params})).result;
 
+export function stationActivity(rows,latestUpdate){
+  let last=0;
+  const running=[];
+  for(const t of [...rows,{updatedAt:latestUpdate}]){
+    for(const stamp of [t.updatedAt,t.recencyAt]){
+      if(Number.isFinite(stamp)&&stamp>last&&stamp<=8640000000000)last=stamp;
+    }
+    if(t.status?.type==='active'&&t.id)running.push({
+      id:t.cageRoot||t.id,title:t.name?.trim()||attachmentSummary(t.preview||'').slice(0,100)
+    });
+  }
+  return {last,running};
+}
+
 export function orderedAccounts(cards,mode){
   if(mode==='default')return cards;
   return [...cards].sort((a,b)=>Number(b.available)-Number(a.available));
@@ -205,30 +219,53 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       body.append(button('重新获取授权链接',login),button('返回',show));
     }
   }
+  const refreshCards=new Map();
   async function populate(profile, card) {
     const active = profile.id===current.id;
     const detail=node('p');
     detail.append(skeleton('正在读取账号…','inline'));
     const actions=node('footer');
-    card.append(detail,actions);
+    const work=node('div',null,'station-activity');
+    card.append(detail,work,actions);
+    let busy=false,running=[];
+    async function refresh(){
+      if(busy||!card.isConnected||!dialog.open)return;
+      busy=true;
+      try{
+        const threads=await rpc(profile,'thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc',cageStationActivity:true});
+        const info=stationActivity(threads.data,threads.cageLatestUpdate);
+        running=info.running;
+        work.replaceChildren(node('small',ui`Last activity ${info.last?new Date(info.last*1000):null}`));
+        if(!info.last)work.firstChild.replaceChildren(t('Last activity')+' '+t('No activity recorded'));
+        if(running.length)work.append(node('strong',ui`Running tasks ${running.length}`));
+        for(const task of running){
+          const item=node('div',null,'station-task');
+          item.append(task.title?uiValue(task.title):t('Untitled task'),node('small',ui`Thread ID ${task.id}`));
+          work.append(item);
+        }
+        return threads;
+      }catch{
+        work.replaceChildren(node('small',t('Activity unavailable')));
+      }finally{busy=false}
+    }
+    refreshCards.set(profile.id,refresh);
     if (!active) actions.append(button('Switch',()=>visit(profile)));
     try {
       const [identity,threads]=await Promise.all([
         profileData(profile,'/api/account'),
-        rpc(profile,'thread/list',{limit:50,sortKey:'recency_at',sortDirection:'desc'}),
+        refresh(),
       ]);
       const loggedIn=identity.type && identity.type!=='unknown';
-      const running=threads.data.filter(t=>t.status?.type==='active');
       const name=['Profile','ChatGPT'].includes(identity.displayName)?profile.name:identity.displayName;
       detail.replaceChildren(loggedIn?ui`${name} ${identity.planType}`:'未登录或授权已失效');
-      if(running.length)detail.append(ui` ${running.length} 个任务运行中`);
+
       if (active && !loggedIn) actions.append(button('登录 Codex',login));
       if (active && loggedIn) actions.append(button('Sign out',async()=>{
         if(running.length)return toast('请先完成当前账号的任务');
         if(!confirm('退出 '+current.name+' 的 Codex 登录？本地项目和会话仍保留。'))return;
         try{await rpc(current,'account/logout'); location.reload();}catch{toast('退出失败，请稍后重试');}
       }));
-      if(threads.data.length && !(current.shared && profile.shared)) {
+      if(threads?.data.length && !(current.shared && profile.shared)) {
         const recent=node('details');
         recent.append(node('summary',ui`最近会话 ${threads.data.length}`));
         for (const t of threads.data) {
@@ -242,6 +279,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         card.append(recent);
       }
       if (identity.type==='chatgpt') {
+        const end=typeof identity.subscriptionEnd==='string'?new Date(identity.subscriptionEnd):null;
+        const subscription=identity.planType==='free'?'No paid subscription':
+          end&&Number.isFinite(end.getTime())?ui`Subscription period ends ${uiValue(end,end.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}))}`:
+          'Subscription end unavailable';
+        card.insertBefore(node('small',subscription,'subscription-end'),actions);
         const quota=node('small');
         quota.append(skeleton('正在读取额度…','inline'));
         card.insertBefore(quota,actions);
@@ -295,6 +337,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   async function checkActivity(){
     if(checking || document.hidden)return;
     checking=true;
+    if(dialog.open)for(const refresh of refreshCards.values())void refresh();
     const watched=profiles.filter(row=>row.id!==current.id||dialog.open);
     const completed=[];
     let running=0,conflict=false;
@@ -376,7 +419,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     };
     const name=field('账号名称',{required:true,maxLength:60,placeholder:'例如：个人账号',name:'name'});
     const id=field('账号标识（可选）',{pattern:'[a-z][a-z0-9\\-]{0,30}',maxLength:31,
-      placeholder:'留空自动生成，或填写小写英文标识',name:'id'});
+      placeholder:'留空默认使用登录邮箱',name:'id'});
+    form.append(node('small','默认标识会出现在会话链接中。邮箱不可用或已被占用时自动生成独立标识。'));
     const port=field('浏览器端口（可选）',{type:'number',name:'port',min:limits[0],max:limits[1],
       placeholder:nextPort?'自动分配 预计 '+nextPort:'暂无空闲端口'});
     const sharing=node('label','', 'enroll-check');
@@ -415,7 +459,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     let job=initial;
     const card=node('section'),content=node('div'),status=node('p'),deadline=node('small');
     status.setAttribute('role','status');
-    card.append(node('strong',ui`${job.name}`),node('small',ui`${job.id} ${job.port} ${job.shared?'共享项目':'独立项目'}`),status,deadline,content);
+    card.append(node('strong',ui`${job.name}`),node('small',ui`${job.autoId?'授权后使用登录邮箱':job.id} ${job.port} ${job.shared?'共享项目':'独立项目'}`),status,deadline,content);
     body.append(card);
     let drawn,pending=Promise.resolve();
     const canRetry=()=>['waiting','failed'].includes(job.phase);
@@ -438,7 +482,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           await updateProfiles();
           if(version!==generation)return;
           if(!profiles.some(p=>p.id===job.id))throw Error('正在同步账号…');
-          show();toast(ui`${job.name} 已添加，当前任务不受影响。`);return;
+          show();toast(ui`${job.name} 已添加，账号标识 ${job.id}`);return;
         }
         if(job.phase==='cancelled'){addForm(result);return;}
         draw();
@@ -510,6 +554,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     const hint=node('small','Accounts with quota in both windows or a reset credit come first. Ties follow the order added.','sort-hint');
     const toolbar=row(node('span','Sort'),sort);
     body.append(toolbar,hint);
+    refreshCards.clear();
     const cards=[];
     function reorder(){
       if(!body.contains(toolbar))return;

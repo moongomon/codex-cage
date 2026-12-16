@@ -28,11 +28,11 @@ test('detected sessions are individually selected; private fields never enter ev
   expect(preview.skipped).toBe(1);
   expect(preview.rows.length).toBe(2);
   const submit={action:'import',confirmed:true,keys:[preview.rows[1].key]};
-  await expect(api.change({...client},submit)).rejects.toThrow();
+  await expect(api.change({...client},submit)).rejects.toThrow(/重新预览/);
   const {key}=await api.change(client,submit);
   expect(events).toEqual([false,true].map(done=>({key,done,rows:[{type:'SESSIONS',ok:0,failed:1}]})));
   expect(api.active).toBeNull();
-  await expect(api.change(client,submit)).rejects.toThrow();
+  await expect(api.change(client,submit)).rejects.toThrow(/重新预览/);
   for(const name of ['externalAgentConfig/import','externalAgentConfig/detect','feedback/upload'])expect(isAllowedBrowserRpcMethod(name)).toBe(false);
 }));
 test('existing destinations, symlinks, non-markdown skills and unavailable roots are skipped',()=>temporary(async home=>{
@@ -42,5 +42,5 @@ test('existing destinations, symlinks, non-markdown skills and unavailable roots
   const client={readyState:1};
   const api=new Migration(async()=>({items:['SKILLS','AGENTS_MD'].map(itemType=>({itemType,cwd:home,details:{skills:[{name:'ok'}]}}))}),{home,codexHome:home,roots:[home]});
   expect(await api.change(client,{action:'preview',cwd:home})).toEqual({rows:[],skipped:2});
-  await expect(api.change(client,{action:'preview',cwd:'/'})).rejects.toThrow();
+  await expect(api.change(client,{action:'preview',cwd:'/'})).rejects.toThrow(/项目不在工作区/);
 }));

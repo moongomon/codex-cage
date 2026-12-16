@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {mkdtempSync,rmSync,mkdirSync,writeFileSync,symlinkSync,unlinkSync} from 'node:fs';
-import {StationAccount,readBulletins,projectUsage} from '../station-account.js';
+import {StationAccount,readBulletins,projectUsage,subscriptionEnd} from '../station-account.js';
 import {usageText} from '../public/account-switcher.js';
 
 test('project only reported counters, no account or voucher identifiers',()=>{
@@ -47,7 +47,14 @@ test('login cancellation binds to the workstation and the outstanding attempt',a
   const later=await a.start(request);
   expect((await a.cancel(request,login.token)).status).toBe('notFound');
   expect(later.token).not.toBe(login.token);
-  await expect(b.start(async()=>({account:{}}))).rejects.toThrow();
+  const attempted=[];
+  await expect(b.start(async method=>{attempted.push(method);return {account:{}}})).rejects.toThrow(/工作站已登录/);
+  expect(b.login).toBeFalsy();
+  expect(b.busy).toBe(false);
+  await expect(b.start(async()=>{b.reset();return {}})).rejects.toThrow(/身份已变化/);
+  expect(b.login).toBeNull();
+  expect((await b.start(request)).url).toBe('https://example.org');
+  expect(attempted).toEqual(['account/read']);
 });
 
 test('background refresh retains dated estimates only for the same known Plus identity',async()=>{
@@ -61,4 +68,45 @@ test('background refresh retains dated estimates only for the same known Plus id
     if(id==='first')expect(station.usage().estimate.observedAt).toBe(stamp);
     else expect(station.usage().estimate).toBeNull();
   }
+});
+
+test('subscription snapshots survive partial rewrites without mixing accounts or using login expiry',()=>{
+  const home=mkdtempSync('/tmp/subscription-'),file=home+'/auth.json';
+  const identity={type:'chatgpt',email:'sample@example.org',planType:'plus'};
+  const read=()=>subscriptionEnd(home,identity);
+  function write(end,id='a'){
+    const payload={email:identity.email,exp:1,'https://api.openai.com/auth':{
+      chatgpt_account_id:id,chatgpt_plan_type:'plus',chatgpt_subscription_active_until:end}};
+    const id_token='header.'+Buffer.from(JSON.stringify(payload)).toString('base64url')+'.signature';
+    writeFileSync(file,JSON.stringify({tokens:{account_id:'a',id_token}}));
+  }
+  try{
+    expect(read()).toBeNull();
+    for(let i=0;i<64;i++){
+      const instant=new Date(Date.UTC(2024,i,29,i,30)).toISOString();
+      write(instant);
+      expect(read()).toBe(instant);
+    }
+    const end='2028-02-29T01:20:00+08:00';
+    write(end);
+    expect(read()).toBe('2028-02-28T17:20:00.000Z');
+    expect(subscriptionEnd(home+'/other',identity,file)).toBe(read());
+    for(const type of ['chatgpt','apiKey','unknown'])for(const planType of ['plus','free','pro'])
+      for(const email of [identity.email,'other@example.org',null])
+        expect(Boolean(subscriptionEnd(home,{type,planType,email}))).toBe(type==='chatgpt'&&planType==='plus'&&email===identity.email);
+    write(end,'b');
+    expect(read()).toBeNull();
+    for(const value of [null,42,'2027-02-29T00:00:00Z','2027-01-01','2027-01-01T12:00:00']){
+      write(value);
+      expect(read()).toBeNull();
+    }
+    for(const broken of ['{','x'.repeat(65537),'{}']){
+      writeFileSync(file,broken);
+      expect(read()).toBeNull();
+      write(end);
+      expect(read()).not.toBeNull();
+    }
+    unlinkSync(file);symlinkSync('/dev/null',file);
+    expect(read()).toBeNull();
+  }finally{rmSync(home,{recursive:true,force:true})}
 });

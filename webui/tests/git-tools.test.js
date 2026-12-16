@@ -10,8 +10,8 @@ async function fixture(run){
   const root=mkdtempSync(join(tmpdir(),'git-panel-')),cwd=join(root,'demo');
   mkdirSync(cwd);
   const git=(...args)=>{
-    const result=Bun.spawnSync(['git',...args],{cwd,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null'}});
-    if(result.exitCode)throw Error(result.stderr.toString());
+    const result=Bun.spawnSync(['git',...args],{cwd,env:{...process.env,LC_ALL:'C',GIT_CONFIG_GLOBAL:'/dev/null'}});
+    if(result.exitCode)throw Error(result.stderr.toString() + result.stdout.toString());
     return result.stdout.toString().trim();
   };
   const action=(action,params={},busy=async()=>false)=>projectAction({action,cwd,...params},[root],busy);
@@ -38,9 +38,9 @@ test('new repositories, literal file paths, branch log and comparisons',()=>fixt
   expect(info.history.map(h=>h.title)).toEqual(['next','first']);
   expect((await action('compare',{branch:'refs/heads/main'})).patch).toContain('+next');
   expect((await action('commitDiff',{sha:info.head})).patch).toContain('+next');
-  await expect(action('diff',{path:'../oops'})).rejects.toThrow();
-  await expect(action('commitDiff',{sha:'--all'})).rejects.toThrow();
-  await expect(action('compare',{branch:'HEAD'})).rejects.toThrow();
+  await expect(action('diff',{path:'../oops'})).rejects.toThrow(/项目中的文件/);
+  await expect(action('commitDiff',{sha:'--all'})).rejects.toThrow(/提交无效/);
+  await expect(action('compare',{branch:'HEAD'})).rejects.toThrow(/找不到基准分支/);
 }));
 test('hunk operations recheck content and leave unrelated changes in place',()=>fixture(async({git,write,action})=>{
   const path='long.txt',lines=Array.from({length:28},(_,i)=>String(i)).join('\n')+'\n';
@@ -83,7 +83,7 @@ test('merge conflict flags identify affected file',()=>fixture(async({git,write,
   write('a','initial');git('add','.');git('commit','-m','base');
   git('switch','-c','side');write('a','left');git('commit','-am','left');
   git('switch','main');write('a','right');git('commit','-am','right');
-  expect(()=>git('merge','side')).toThrow();
+  expect(()=>git('merge','side')).toThrow(/CONFLICT|Automatic merge failed/);
   expect((await action('overview')).conflicts).toEqual(['UU a']);
 }));
 test('forge command, review target and line markers',()=>{

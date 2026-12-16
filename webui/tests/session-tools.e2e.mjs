@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 const turns=[{id:'t',status:'completed',items:[{id:'m',type:'userMessage',content:[{type:'text',text:'问题'}]},{id:'a',type:'agentMessage',text:'测试答案'}]}];
@@ -80,8 +81,9 @@ await withPanel(async(method,p,thread,send)=>{
   await panel.getByText('预测下一条输入').click();await panel.getByText('加入草稿').click();
   assert.match(await page.inputValue('#prompt'),/下一条建议/);
   await panel.getByText('从此轮分叉').click();
-  await page.waitForTimeout(150);
-  assert(calls.some(c=>c.method==='thread/fork'&&c.params.lastTurnId==='t'));
+  await page.waitForURL(url=>url.searchParams.get('thread')==='fork');
+  expectRequests(calls,'thread/fork',[{threadId:'one',lastTurnId:'t'}]);
+  await page.locator('#conversation').getByText('测试答案',{exact:true}).first().waitFor();
   await page.click('#newTab');await page.click('[data-side-panel-action=files]');
   await page.locator('.file-actions').getByText('预览').click();
   await page.locator('#filePreviewContent strong').waitFor();await page.keyboard.press('Escape');

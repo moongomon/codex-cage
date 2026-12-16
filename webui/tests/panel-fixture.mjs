@@ -1,3 +1,4 @@
+import {recordFailure,injectFault} from './fixture-outcomes.mjs';
 import {chromium} from 'playwright';
 import {readFile} from 'node:fs/promises';
 import {launchOptions} from './browser-runtime.mjs';
@@ -23,6 +24,7 @@ export async function withPanel(mock,run,api=()=>undefined){
       send=(method,params)=>ws.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
       ws.onMessage(async raw=>{
         const {id,method,params}=JSON.parse(raw);
+        injectFault(method,params);
         calls.push({method,params});
         try{
           let result=await mock(method,params,thread,send);
@@ -34,7 +36,7 @@ export async function withPanel(mock,run,api=()=>undefined){
             else result={data:[]};
           }
           ws.send(JSON.stringify({type:'rpc/result',id,result}));
-        }catch(e){ws.send(JSON.stringify({type:'rpc/error',id,error:e.message}))}
+        }catch(e){ws.send(JSON.stringify({type:'rpc/error',id,error:recordFailure(errors,method,e)}))}
       });
       ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
     });

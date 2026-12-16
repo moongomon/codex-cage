@@ -13,7 +13,7 @@ test('hook list is scoped and contains no raw handler, path, matcher or error',a
   expect(data.hooks[0].trust).toBe('modified');
   expect(data.errors).toBe(1);
   expect(JSON.stringify(data)).not.toContain('secret');
-  await expect(workspaceConfig(request,{action:'hooks'})).rejects.toThrow();
+  await expect(workspaceConfig(request,{action:'hooks'})).rejects.toThrow(/先选择工作目录/);
 });
 test('only offered experimental names can be saved with the latest receipt',async()=>{
   const calls=[];
@@ -25,7 +25,7 @@ test('only offered experimental names can be saved with the latest receipt',asyn
   };
   expect((await workspaceConfig(request,{action:'features'})).rows.map(r=>r.name)).toEqual([name]);
   const save=extra=>workspaceConfig(request,{action:'featureSet',name,value:true,version:'a',...extra});
-  for(const patch of [{version:'b'},{name:'telemetry'},{name:'memories'},{name:'image_resize_notice'},{value:'false'}])await expect(save(patch)).rejects.toThrow();
+  for(const patch of [{version:'b'},{name:'telemetry'},{name:'memories'},{name:'image_resize_notice'},{value:'false'}])await expect(save(patch)).rejects.toThrow(patch.version?/配置已变更/:/未开放该开关|功能已不可用/);
   await save({value:null});
   expect(calls).toEqual([['config/batchWrite',{expectedVersion:'a',edits:[{keyPath:'features.'+name,value:null,mergeStrategy:'replace'}]}]]);
 });
@@ -44,5 +44,5 @@ test('diagnostic history and repository prefixes',()=>{
   expect(rows[0]).toBe('20');
   expect(diagnosticText('password=private')).not.toContain('private');
   expect(branchPrefix('主题/')).toBe('主题/');
-  expect(()=>branchPrefix('../')).toThrow();
+  expect(()=>branchPrefix('../')).toThrow(/分支前缀/);
 });

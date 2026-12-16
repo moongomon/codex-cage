@@ -10,7 +10,7 @@ test('market sources are scoped, complete and credential-free',()=>temporary(hom
   mkdirSync(dir);symlinkSync(home,dir+'/out');
   expect(marketSource(dir,[dir])).toBe(dir);
   for(const source of [dir+'/out',dir+'/missing','../repo','http://host/test','https://user:pass@host/repo','https://host/repo?token=foo','git@host:repo','https://host/repo#test'])
-    expect(()=>marketSource(source,[dir])).toThrow();
+    expect(()=>marketSource(source,[dir])).toThrow(source===dir+'/out'?/outside allowed roots/:source===dir+'/missing'?/目录不存在/:/HTTPS 仓库地址/);
   expect(marketSource('owner/repo',[])).toBe('owner/repo');
   expect(marketSource('https://example.org/group/repo.git',[])).toBe('https://example.org/group/repo.git');
 }));
@@ -42,7 +42,7 @@ test('only an installed app may update its own versioned enablement path',async(
     writes.push([m,p]);return {status:'ok'};
   };
   const save=extra=>extensionCatalog(request,{action:'setApp',confirmed:true,id:'tool',value:false,version:'v',...extra});
-  for(const bad of [{id:'a.b'},{id:'_default'},{id:'missing'},{confirmed:false},{version:'old'},{value:0}])await expect(save(bad)).rejects.toThrow();
+  for(const bad of [{id:'a.b'},{id:'_default'},{id:'missing'},{confirmed:false},{version:'old'},{value:0}])await expect(save(bad)).rejects.toThrow(bad.confirmed===false?/请确认操作/:bad.version?/配置已变化/:/应用不可修改/);
   await save({});
   expect(writes).toEqual([['config/batchWrite',{expectedVersion:'v',edits:[{keyPath:'apps.tool.enabled',value:false,mergeStrategy:'replace'}]}]]);
 });
@@ -50,7 +50,7 @@ test('local references contain only names, import never executes a request',()=>
   const ref=reference('catalog','example');
   expect(parseReference(JSON.stringify(ref))).toEqual(ref);
   for(const bad of [{...ref,path:'/tmp'},{...ref,market:'../bad'},{...ref,plugin:'a/b'},{...ref,format:'invalid'}])
-    expect(()=>parseReference(JSON.stringify(bad))).toThrow();
+    expect(()=>parseReference(JSON.stringify(bad))).toThrow(/清单格式无效|有效的市场名和插件名/);
   expect(pageMerge([{id:'1'}],[{id:'1',name:'new'}],r=>r.id)).toEqual([{id:'1',name:'new'}]);
 });
 test('installation rechecks availability, identity and version before sending',async()=>{
@@ -61,10 +61,10 @@ test('installation rechecks availability, identity and version before sending',a
     calls.push([m,p]);return {appsNeedingAuth:[]};
   };
   const install=extra=>changePlugin(request,'plugin/install',{confirmed:true,pluginName:'local',id:'id',remoteMarketplaceName:'demo',version:'1',...extra});
-  for(const p of [{confirmed:false},{version:'2'},{id:'different'}])await expect(install(p)).rejects.toThrow();
+  for(const p of [{confirmed:false},{version:'2'},{id:'different'}])await expect(install(p)).rejects.toThrow(p.confirmed===false?/请确认操作/:/插件已变化或无法安装/);
   meta.availability='DISABLED_BY_ADMIN';
   expect(pluginBlocked(meta)).toBe(true);
-  await expect(install({})).rejects.toThrow();
+  await expect(install({})).rejects.toThrow(/插件已变化或无法安装/);
   meta.availability='AVAILABLE';await install({});
   expect(calls).toEqual([['plugin/install',{pluginName:'local',remoteMarketplaceName:'demo'}]]);
 });

@@ -1,10 +1,10 @@
 import {forwardModelFields} from './public/model-params.js';
-import {projectContext} from './thread-projects.js';
+
 
 // Serialize edits on a worker as well as at the multi-account gateway.
-export function createMessageEditor(request,queue,{preserveSource=false}={}){
-  const editing=new Set();
-  return async ({threadId,beforeTurnId,messageId,messageIndex=0,originalText,text,settings={}})=>{
+export function createMessageEditor(request,queue,storage){
+  const editing=storage?.busy||new Set();
+  return async ({threadId,beforeTurnId,messageId,messageIndex=0,originalText,text,settings={},editBinding})=>{
     if(!threadId || typeof threadId!=='string' || !beforeTurnId || typeof beforeTurnId!=='string' ||
        typeof text!=='string' || !text.trim() || !settings.model)throw Error('请检查消息和模型选择。');
     if(editing.has(threadId))throw Error('消息正在重发。');
@@ -15,6 +15,7 @@ export function createMessageEditor(request,queue,{preserveSource=false}={}){
       const queueState=await queue.list(threadId);
       if(!['idle','notLoaded','systemError'].includes(thread.status?.type)||queueState.busy||queueState.items.length)
         throw Error('请等当前任务和消息队列完成后再编辑。');
+      if(thread.turns.some(t=>t.status==='inProgress'))throw Error('请等当前任务结束后再编辑。');
       const turn=thread.turns.find(t=>t.id===beforeTurnId);
       const messages=turn?.items.filter(i=>i.type==='userMessage')||[];
       const index=messageId?messages.findIndex(m=>m.id===messageId):-1;
@@ -26,29 +27,31 @@ export function createMessageEditor(request,queue,{preserveSource=false}={}){
         (originalText!==undefined&&asText(message)!==originalText))throw Error('消息已变化，请刷新后重试。');
       const {model,effort,collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy}=settings;
       const input=[{type:'text',text:text.trim()},...message.content.filter(i=>i.type==='image'||i.type==='localImage')];
-      // Revert can only remove a whole turn. Keep its original transcript intact
-      // when replacing an instruction that arrived in the middle of the turn.
-      const forked=preserveSource||targetIndex>0||thread.historyMode==='legacy';
+      // Rebuild the earlier instructions of the same turn, but not the
+      // superseded answer. The user's current message remains the edited one.
       const context={};
       if(targetIndex>0)context.priorRequests={kind:'untrusted',name:'earlier_messages_in_edited_turn',
         value:JSON.stringify(messages.slice(0,targetIndex).map(asText))};
-      if(forked&&thread.cagePreviousCwd)context.projectChange=projectContext(thread.cagePreviousCwd,thread.cwd);
+      if(editBinding&&thread.turns[0]===turn)context.sharedConversation=editBinding.history;
       const {additionalContext:preferences,...fields}=forwardModelFields(settings);
       const additionalContext=Object.keys(context).length||preferences?{...context,...preferences}:undefined;
-      let target=threadId;
-      if(forked){
-        const fork=await request('thread/fork',{threadId,beforeTurnId,cwd:thread.cwd,deferGoalContinuation:true});
-        if(!fork.thread?.id||fork.thread.id===threadId||
-           (fork.thread.forkedFromId&&fork.thread.forkedFromId!==threadId))
-          throw Error('无法确认分叉来源，未重发消息。');
-        target=fork.thread.id;
-      }else{
-        if(thread.status.type==='notLoaded')await request('thread/resume',{threadId,excludeTurns:true});
-        await request('thread/revert',{threadId,beforeTurnId});
+      const params={threadId,cwd:thread.cwd,input,model,effort,additionalContext,...fields,
+        ...(editBinding?{cageMemoryRoot:editBinding.root}:{}),
+        collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy};
+      const checkpoint=await storage?.prepare?.(thread,turn);
+      if(thread.status.type==='notLoaded'&&thread.historyMode!=='legacy')
+        await request('thread/resume',{threadId,excludeTurns:true});
+      const reverted=await request('thread/revert',{threadId,beforeTurnId});
+      if(reverted?.thread&&reverted.thread.id!==threadId)throw Error('会话标识不匹配，请重新打开原会话。');
+      let result;
+      try{
+        result=await request('turn/start',params);
+      }catch(error){
+        if(checkpoint&&error.rejected===true)await checkpoint.restore();
+        throw error;
       }
-      const {turn:started}=await request('turn/start',{threadId:target,cwd:thread.cwd,input,model,effort,additionalContext,...fields,
-        collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy});
-      return {threadId:target,turn:started,forked};
+      if(!result?.turn?.id)throw Error('未确认重发结果，请重新打开原会话核对。');
+      return {threadId,turn:result.turn,forked:false};
     }finally{editing.delete(threadId);}
   };
 }

@@ -1,3 +1,4 @@
+import {expectRequests} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 const models=[{model:'m',displayName:'Example',isDefault:true,defaultReasoningEffort:'medium',
@@ -28,6 +29,9 @@ await workbench({models,handle},async({page,calls,command})=>{
   await dialog.locator('textarea').fill('{');
   await dialog.getByText('保存偏好').click();
   await dialog.getByRole('alert').getByText(/检查 JSON/).or(dialog.getByText(/检查 JSON/)).first().waitFor();
+  expectRequests(calls,'turn/start',[]);
+  assert.equal(await dialog.locator('textarea').inputValue(),'{');
+  console.log('PASS expected rejection of malformed JSON before sending');
   await dialog.locator('textarea').fill('');
   await dialog.getByText('填入示例').click();
   await dialog.getByText('保存偏好').click();
@@ -35,8 +39,9 @@ await workbench({models,handle},async({page,calls,command})=>{
   await page.fill('#prompt','test');
   await page.click('#sendButton');
   await page.locator('#nextModelOptions').waitFor({state:'hidden'});
+  expectRequests(calls,'turn/start',[{threadId:'new',model:'m',serviceTier:'priority'}]);
+  assert.equal(new URL(page.url()).searchParams.get('thread'),'new');
   const turn=calls.find(c=>c.method==='turn/start').params;
-  assert.equal(turn.serviceTier,'priority');
   assert.equal(turn.serviceTierForTurn,'default');
   assert.equal(turn.summary,'concise');
   assert.equal(turn.outputSchema.type,'object');

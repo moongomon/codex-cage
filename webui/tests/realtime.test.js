@@ -5,9 +5,9 @@ import {isAllowedBrowserRpcMethod} from '../server-security.js';
 test('audio conversion uses signed little endian PCM with clipping and duration checks',()=>{
   const audio=voiceInput(encodePcm([-2,0,0.5,1]));
   expect([...decodePcm(audio)[0]]).toEqual([-1,0,0.5,32767/32768]);
-  for(const value of ['','abc','!!','AAA','AA==','AAAA'.repeat(5000)])expect(()=>voiceInput(value)).toThrow();
+  for(const value of ['','abc','!!','AAA','AA==','AAAA'.repeat(5000)])expect(()=>voiceInput(value)).toThrow(/无效音频/);
   for(const extra of [{sampleRate:3},{numChannels:0},{samplesPerChannel:5},{data:''}])
-    expect(()=>decodePcm({...audio,...extra})).toThrow();
+    expect(()=>decodePcm({...audio,...extra})).toThrow(extra.sampleRate||extra.numChannels===0?/不支持的语音格式/:/音频长度无效/);
 });
 test('private audio, input role and projected history never expose unselected fields',async()=>{
   const calls=[],messages=[],client={readyState:1,send:s=>messages.push(JSON.parse(s).payload.params)};

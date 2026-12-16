@@ -29,7 +29,7 @@ fault('lost page and invalid continuation offset allow exact retry',()=>{
   check.ok(next);
   const read=()=>queryHistory(rows,'history_read',next);
   const first=read();
-  check.throws(()=>queryHistory(rows,'history_read',{start:1,offset:1}));
+  check.throws(()=>queryHistory(rows,'history_read',{start:1,offset:1}),/消息偏移/);
   check.deepEqual(read(),first);
   check.deepEqual(collect(rows,2),rows.map(m=>m.text));
 });
@@ -156,7 +156,7 @@ fault('truncated data, invalid encoding, uncertain import and readback mismatche
     if(fail==='truncated')writeFileSync(path,s.raw+'{');
     if(fail==='encoding')writeFileSync(path,Buffer.concat([Buffer.from(s.raw.split('text"}')[0]),Buffer.from([255]),Buffer.from('"}}\n')]));
     const before=readFileSync(path);
-    await check.rejects(s.run());
+    await check.rejects(s.run(),{truncated:SyntaxError,encoding:TypeError,resume:/lost receipt/,identity:/校验失败/,history:/校验失败/,rename:/disk full/}[fail]);
     check.deepEqual(readFileSync(path),before);
     check.equal(s.names,Number(fail==='rename'));
     check.equal(s.resumes,Number(!['encoding','truncated'].includes(fail)));
@@ -243,7 +243,7 @@ rules('source account × destination account × conversation type',async()=>{
       if(to==='isolated')s.b.shared=false;
       else if(to==='offline')s.offline.add('b');
       else s[to]=true;
-      if(!visible)await check.rejects(s.view(s.b));
+      if(!visible)await check.rejects(s.view(s.b),/共享工作区|offline/);
       const reply=await s.send(s.b,view);
       if(reply.type!==(ok?'rpc/result':'rpc/error')||Boolean(s.service.successor('root'))!==ok||
          s.sends.length!==Number(eligible&&['ready','quota'].includes(to))||
@@ -315,7 +315,7 @@ fault('revoking a contributor prevents forwarding its stored history to a third 
     check.equal((await s.send(s.b,await s.view(s.b))).type,'rpc/result');
     const view=await s.view(s.c);
     s.a.shared=false;
-    await check.rejects(s.view(s.c));
+    await check.rejects(s.view(s.c),/共享工作区/);
     check.equal((await s.send(s.c,view)).type,'rpc/error');
     check.equal(s.sends.length,1);
   }finally{s.service.db.close()}
@@ -409,11 +409,11 @@ rules('group graph: logical root stays put across storage failures and reload',(
         check.throws(()=>api.change('create',{name:'unused'}),/full/);db.setItem=save;
       }else if(action==='create'){
         if(state==='none'){id=api.change('create',{name:'g'});state='empty'}
-        else check.throws(()=>api.change('create',{name:'g'}));
+        else check.throws(()=>api.change('create',{name:'g'}),/不重复的分组名称/);
       }else if(action==='delete'){
-        if(state==='none')check.throws(()=>api.change('remove',{id}));
+        if(state==='none')check.throws(()=>api.change('remove',{id}),/分组已变化/);
         else{api.change('remove',{id});state='none'}
-      }else if(action==='join'&&state==='none')check.throws(()=>api.change('move',{id,threadId:'root'}));
+      }else if(action==='join'&&state==='none')check.throws(()=>api.change('move',{id,threadId:'root'}),/无效的会话或分组/);
       else{
         api.change('move',{id:action==='join'?id:null,threadId:'root'});
         if(state!=='none')state=action==='join'?'member':'empty';
@@ -521,3 +521,20 @@ generated('history codec preserves mixed snapshots, changed copies and fork inde
       }
     }finally{s.db.close()}
   });
+
+import {renderSummaryThreadId} from '../../public/thread-history.js';
+function verifySummary(sequence){
+  const node={parentElement:{}};
+  for(const [thread,expected] of sequence){
+    renderSummaryThreadId(node,thread);
+    check.equal(node.textContent,expected);
+    check.equal(node.parentElement.hidden,!expected);
+  }
+}
+rules('summary ID follows selection including shared roots and empty drafts',()=>{
+  const states=[[null,''],[{},''],[{id:'local'},'local'],[{id:'new',cageRoot:'original'},'original']];
+  for(const pair of matrix(states,states))verifySummary(pair);
+});
+generated('summary ID preserves raw values across repeated changes',fc.array(fc.string({minLength:1})),ids=>{
+  verifySummary(ids.flatMap(id=>[[{id},id],[{id:'other',cageRoot:id},id],[null,'']]));
+});

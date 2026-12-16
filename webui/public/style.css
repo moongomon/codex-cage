@@ -380,6 +380,9 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .summary-section:last-child{margin-bottom:0;border-bottom:0}
 .summary-section-title{min-height:28px;display:flex;align-items:center;padding:0 2px 7px;font-size:14px;line-height:20px;font-weight:500;color:var(--app-text)}
 .summary-row{min-height:32px;display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;color:var(--app-text-secondary);font-size:12px}
+.summary-thread[hidden]{display:none}
+.summary-thread>span{flex:none}
+#summaryThreadId{overflow-wrap:anywhere;user-select:all;color:var(--app-text)}
 .summary-row:hover{background:var(--app-hover);color:var(--app-text)}
 .summary-row .icon-slot{width:16px;height:16px;min-width:16px}
 .summary-row .icon-slot svg{width:15px;height:15px}
@@ -680,7 +683,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .sidebar-project-row:hover .sidebar-project-chevron,.sidebar-project-row:focus-visible .sidebar-project-chevron,.sidebar-project-row[aria-expanded=false] .sidebar-project-chevron{opacity:.65}
 .sidebar-project-row[aria-expanded=true] .sidebar-project-chevron{transform:rotate(90deg)}
 .sidebar-project-threads{max-height:0;overflow:hidden;opacity:0;transition:max-height .3s cubic-bezier(0,0,.2,1),opacity .15s cubic-bezier(0,0,.2,1)}
-.sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*30px);opacity:1}
+.sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*48px);opacity:1}
 .thread-item{height:30px;padding:0 8px 0 32px;border-radius:10px;color:var(--app-text-secondary)}
 .thread-item:hover{background:var(--app-hover);color:var(--app-text)}
 .thread-item.active{background:var(--app-selection);color:var(--app-text)}
@@ -692,7 +695,11 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .thread-options:is(:hover,:focus-visible){color:var(--app-text)}
 .thread-delete .icon-slot,.thread-delete svg{width:14px;height:14px}
 .thread-name{font-size:14px;line-height:20px}
-.thread-meta{display:none}
+.thread-item:has(.thread-meta){display:grid;height:48px;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:24px 18px;align-content:center;row-gap:0}
+.thread-meta{grid-row:2;grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--app-text-secondary)}
+.thread-meta time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.thread-meta .thread-writer{flex:0 1 auto;min-width:0;max-width:50%}
+.thread-writer{flex:none;max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 5px;border-radius:5px;background:var(--app-hover);color:var(--app-text-secondary);font-size:11px;line-height:18px}
 .sidebar-footer{padding:0 8px;border-top:.5px solid color-mix(in srgb,var(--app-border) 70%,transparent)}
 .sidebar-footer-row{height:46px;display:flex;align-items:center;gap:2px}
 .sidebar-usage{flex:none;padding:0 6px;font-size:11px;line-height:15px;color:var(--muted);white-space:nowrap}
@@ -1144,7 +1151,9 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 }
 @media(pointer:coarse),(max-width:640px){
   .thread-item,.sidebar-project-row,.sidebar-row{height:42px}
-  .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*42px)}
+  .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*54px)}
+  .thread-item:has(.thread-meta){height:54px;grid-template-rows:30px 18px}
+  .thread-item:has(.thread-meta) .thread-delete{height:30px}
   .thread-delete{opacity:1;flex-basis:36px;height:36px;width:36px}
   .sidebar-project-chevron{opacity:1}
   .cage-menu .cage-action,.tool-row .cage-action,.tool-stack :is(select,input:not([type=checkbox])){min-height:36px}
@@ -1380,6 +1389,8 @@ dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:h
     linear-gradient(var(--bone) 0 0) 14px 46px/70% 10px no-repeat,
     linear-gradient(var(--bone) 0 0) 14px 78px/64px 28px no-repeat;
 }
+html:not(.opening-thread) #initialThreadLoading,
+.opening-thread #emptyState,.opening-thread #threadTitle,.opening-thread #threadPath{display:none}
 .skeleton-conversation{max-width:760px;margin-inline:auto;gap:22px}
 .skeleton-conversation>[aria-hidden]:nth-child(3n+2){width:42%;height:44px;align-self:flex-end;border-radius:18px}
 .skeleton-media{width:75%;height:75%;color:white}
@@ -1482,6 +1493,8 @@ dialog.cage-menu.preference-dialog{height:auto;width:min(94vw,620px);max-width:9
 data.ui-value,time.ui-value{font-weight:550;font-variant-numeric:tabular-nums}
 :where(small,.health-metrics,.tool-stack p,.catalog-limits) .ui-value{color:var(--text-strong)}
 
+.station-task{border-inline-start:2px solid var(--app-border-default);padding-inline-start:10px;margin-top:6px}
+.station-task small .ui-value{user-select:all;font-family:monospace}
 .account-health time{white-space:nowrap}
 .account-health .health-metrics{display:flex;flex-wrap:wrap;gap:4px 16px}
 .account-switcher .sort-hint[hidden]{display:none}
