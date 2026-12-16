@@ -50,7 +50,7 @@ BROWSERS = {
     "working": "working-indicator",
     "accounts": "native-remote enroll",
     "history": "history-drafts questions",
-    "drafts": "history-drafts file-download",
+    "drafts": "history-drafts file-download composer-submit-state",
     "queue": "native-records history-drafts questions",
     "files": "file-streams file-download image-gestures",
 }
@@ -184,7 +184,7 @@ HINTS = {
         "turn-clock",
     ),
     "accounts": ("profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
-    "drafts": ("draft", "attachment", "submitprompt", "host/edit"),
+    "drafts": ("composerprogress", "draft", "attachment", "submitprompt", "host/edit"),
     "history": ("summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "cage/", "openthread", "thread/list"),
     "queue": ("stationactivity", "queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),

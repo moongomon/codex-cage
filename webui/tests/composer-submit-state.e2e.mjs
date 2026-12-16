@@ -32,6 +32,7 @@ try{
       if(url.pathname==='/api/files/upload'&&window.__composerUploadHold){
         window.__composerUploadStarted=(window.__composerUploadStarted||0)+1;
         return await new Promise((resolve,reject)=>{
+          window.__failUpload=()=>reject(new TypeError('Offline'));
           window.__composerResolveUpload=()=>resolve(new Response(JSON.stringify({path:'/tmp/codex-webui-upload/shot.png'}),{status:200,headers:{'content-type':'application/json'}}));
           options.signal?.addEventListener('abort',()=>reject(new DOMException('The user aborted a request.','AbortError')),{once:true});
         });
@@ -39,6 +40,7 @@ try{
       if(url.pathname==='/api/rpc'){
         const payload=JSON.parse(options.body||'{}');
         window.__composerRpcCalls.push(payload);
+        if(payload.method==='turn/start'&&window.__holdStart)await new Promise(resolve=>window.__acceptStart=resolve);
         if(window.__composerConflictMode&&payload.method==='thread/resume')return new Response(JSON.stringify({type:'rpc/error',id:payload.id,error:'thread external-thread already has an active writer',code:'thread_active_writer'}),{status:200,headers:{'content-type':'application/json'}});
         if(window.__composerStaleMode){
           if(payload.method==='turn/steer'&&window.__composerSteerGate){window.__composerSteerGate=false;window.__composerStaleSteerAttempted=true;return await new Promise(resolve=>{window.__composerRejectSteer=()=>resolve(new Response(JSON.stringify({type:'rpc/error',id:payload.id,error:'No active turn to steer',code:'no_active_turn'}),{status:200,headers:{'content-type':'application/json'}}))})}
@@ -53,6 +55,11 @@ try{
       return window.__composerOriginalFetch(resource,options);
     };
   });
+  const status=page.locator('#composerProgress');
+  const expectProgress=async text=>{
+    if(await status.isVisible()!==Boolean(text)||await status.textContent()!==text)
+      throw Error('Unexpected composer progress '+JSON.stringify(await status.textContent())+' expected '+text);
+  };
   const stop=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,turnId:document.querySelector('#sendButton')?.dataset.turnId,stopped:document.querySelector('#sendButton')?.classList.contains('stop'),square:Boolean(document.querySelector('#sendButton rect[fill="currentColor"]'))}));
   await page.screenshot({path:artifact('composer-submit-stop.png'),fullPage:false});
   await page.locator('#prompt').fill('Change direction while this task is running.');
@@ -101,8 +108,10 @@ try{
   await page.locator('#prompt').fill('This belongs to the origin thread.');
   await page.locator('#prompt').press('Enter');
   await page.waitForFunction(()=>window.__composerStaleSteerAttempted===true);
+  await expectProgress('Sending… Waiting for Codex confirmation');
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.state.active={id:'other-thread',name:'Other thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};api.state.composerMentions=[];api.syncTurnSnapshot({id:'other-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerRejectSteer()});
   await page.waitForTimeout(200);
+  await expectProgress('');
   const crossThread=await page.evaluate(()=>{const calls=window.__composerRpcCalls.slice(window.__composerOriginCallStart);return{originDraft:JSON.parse(localStorage.getItem('draft:thread:origin-thread'))?.text,input:document.querySelector('#prompt')?.value,turnId:document.querySelector('#sendButton')?.dataset.turnId,mode:document.querySelector('#sendButton')?.dataset.submitMode,turnCalls:calls.map(call=>call.method).filter(method=>method.startsWith('turn/')),steerThreadIds:calls.filter(call=>call.method==='turn/steer').map(call=>call.params?.threadId)}});
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.state.active={id:'sync-thread',name:'Sync thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};api.syncTurnSnapshot({id:'sync-old-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerStaleMode=true;window.__composerStaleTurnId='sync-old-turn';window.__composerStaleSteerAttempted=false;window.__composerSyncGate=true;window.__composerSyncStarted=false;window.__composerSyncCallStart=window.__composerRpcCalls.length;api.notify('turn/completed',{threadId:'sync-thread',turn:{id:'unrelated-turn',items:[]}})});
   await page.waitForFunction(()=>window.__composerSyncStarted===true);
@@ -115,6 +124,7 @@ try{
   await page.locator('#prompt').fill('');
   await pasteImage();
   await page.waitForFunction(()=>window.__composerUploadStarted===1);
+  await expectProgress('Uploading 1/1  shot.png');
   const uploadStop=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,sendDisabled:document.querySelector('#sendButton')?.disabled,attachDisabled:document.querySelector('[data-composer-control="add"]')?.disabled}));
   await page.locator('#prompt').fill('Steer after upload.');
   const uploadSteer=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,sendDisabled:document.querySelector('#sendButton')?.disabled}));
@@ -124,13 +134,45 @@ try{
   const uploadInterrupt=await page.evaluate(()=>({turnId:window.__composerRpcCalls.slice(window.__composerUploadCallStart).find(call=>call.method==='turn/interrupt')?.params?.turnId}));
   await page.evaluate(()=>{globalThis.__codexWebuiDebug.state.composerMentions=[];window.__composerResolveUpload()});
   await page.waitForFunction(()=>document.querySelector('#composerContextTray .attachment-card'));
+  await expectProgress('');
   const uploadDone=await page.evaluate(()=>({prompt:document.querySelector('#prompt')?.value,sendDisabled:document.querySelector('#sendButton')?.disabled,attachDisabled:document.querySelector('[data-composer-control="add"]')?.disabled}));
   await page.locator('#prompt').fill('');
   await pasteImage();
   await page.waitForFunction(()=>window.__composerUploadStarted===2);
+  await expectProgress('Uploading 1/1  shot.png');
   await page.evaluate(()=>globalThis.__codexWebuiDebug.startNewTask());
   await page.waitForFunction(()=>document.querySelector('[data-composer-control="add"]')?.disabled===false);
+  await expectProgress('');
   const uploadAborted=await page.evaluate(()=>({prompt:document.querySelector('#prompt')?.value,mode:document.querySelector('#sendButton')?.dataset.submitMode,sendDisabled:document.querySelector('#sendButton')?.disabled}));
+  await page.evaluate(()=>{
+    const api=globalThis.__codexWebuiDebug;
+    api.state.active={id:'slow',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};
+    window.__holdStart=true;
+    window.__composerStaleMode=false;
+    window.__composerRpcCalls=[];
+  });
+  await page.locator('#prompt').fill('Wait for receipt');
+  await page.locator('#prompt').press('Enter');
+  await page.waitForFunction(()=>Boolean(window.__acceptStart));
+  await expectProgress('Sending… Waiting for Codex confirmation');
+  await page.evaluate(()=>window.__acceptStart());
+  await status.waitFor({state:'hidden'});
+  const sent=await page.evaluate(()=>window.__composerRpcCalls.filter(c=>c.method==='turn/start'));
+  if(sent.length!==1||sent[0].params.input[0].text!=='Wait for receipt')throw Error('Incorrect delivery');
+  const files=['first.txt','中文 file.txt','x'.repeat(120)+'.txt'];
+  await page.setViewportSize({width:375,height:760});
+  await page.locator('#composerFileInput').setInputFiles(files.map(name=>({name,mimeType:'text/plain',buffer:Buffer.from('a')})));
+  for(const [i,name] of files.entries()){
+    await page.waitForFunction(n=>window.__composerUploadStarted===n,3+i);
+    await expectProgress('Uploading '+(i+1)+'/3  '+name);
+    const values=await status.locator('.ui-value').allTextContents();
+    if(JSON.stringify(values)!==JSON.stringify([String(i+1),'3',name]))throw Error('Upload data not isolated');
+    if(await status.evaluate(el=>el.getBoundingClientRect().right>innerWidth))throw Error('Upload status overflows');
+    await page.evaluate(last=>last?window.__composerResolveUpload():window.__failUpload(),i===2);
+  }
+  await status.waitFor({state:'hidden'});
+  if(await page.locator('#composerContextTray .attachment-card').count()!==1||await page.locator('#sendButton').isDisabled())
+    throw Error('Upload did not recover');
   const result={stop,steer,afterSteer,interrupt,send,conflict,staleSteer,staleStop,crossThread,syncRace,uploadStop,uploadSteer,uploadInterrupt,uploadDone,uploadAborted,errors};
   console.log(JSON.stringify(result,null,2));
   if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||steer.mode!=='steer'||steer.title!=='Steer'||steer.stopped||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.expectedTurnId!=='composer-turn'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='steer'||staleSteer.input!==''||staleSteer.mode!=='send'||staleSteer.turnId!==''||JSON.stringify(staleSteer.turnCalls)!==JSON.stringify(['turn/steer','turn/start'])||staleSteer.steerTurnId!=='stale-turn'||staleSteer.startText!=='Continue after the previous turn already finished.'||staleStop.mode!=='send'||staleStop.turnId!==''||staleStop.interruptTurnId!=='stale-stop-turn'||crossThread.input!==''||crossThread.originDraft!=='This belongs to the origin thread.'||crossThread.turnId!=='other-turn'||crossThread.mode!=='stop'||JSON.stringify(crossThread.turnCalls)!==JSON.stringify(['turn/steer'])||JSON.stringify(crossThread.steerThreadIds)!==JSON.stringify(['origin-thread'])||syncRace.input!==''||syncRace.turnId!=='sync-new-turn'||JSON.stringify(syncRace.steerIds)!==JSON.stringify(['sync-old-turn','sync-new-turn'])||syncRace.startCount!==0||uploadStop.mode!=='stop'||uploadStop.sendDisabled!==false||uploadStop.attachDisabled!==true||uploadSteer.mode!=='steer'||uploadSteer.sendDisabled!==true||uploadInterrupt.turnId!=='upload-turn'||uploadDone.prompt!==''||uploadDone.sendDisabled!==false||uploadDone.attachDisabled!==false||uploadAborted.prompt!==''||uploadAborted.mode!=='send'||uploadAborted.sendDisabled!==false)process.exitCode=1;
@@ -139,3 +181,27 @@ try{
   server.kill();
   await server.exited;
 }
+
+import {workbench} from './offline-workbench.mjs';
+const gate=Promise.withResolvers();
+const alpha={id:'a',name:'Alpha',cwd:'/workspace',status:{type:'idle'},turns:[]};
+const beta={...alpha,id:'b',name:'Beta'};
+await workbench({locale:'zh-CN',thread:alpha,handle:async(method,params)=>{
+  if(method==='thread/list')return {data:[alpha,beta]};
+  if(['thread/read','thread/resume'].includes(method))return {thread:params.threadId==='b'?beta:alpha};
+  if(method==='turn/start')await gate.promise;
+}},async({page,calls})=>{
+  const pending=page.locator('#composerProgress',{hasText:'等待 Codex 确认接收'});
+  await page.fill('#prompt','Wait through navigation');
+  await page.click('#sendButton');
+  try{
+    await pending.waitFor();
+    for(const name of ['Beta','Alpha']){
+      await page.locator('.thread-item').filter({hasText:name}).first().click();
+      await pending.waitFor({state:name==='Alpha'?'visible':'hidden'});
+    }
+  }finally{gate.resolve()}
+  await pending.waitFor({state:'hidden'});
+  const sent=calls.filter(call=>call.method==='turn/start');
+  if(sent.length!==1||sent[0].params.threadId!=='a')throw Error('Navigation changed delivery');
+});

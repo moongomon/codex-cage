@@ -422,6 +422,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 
 /* Codex Desktop 26.707 composer: the top tray only exists when context is attached. */
 .composer-dock{padding-top:8px;padding-bottom:8px}
+#composerProgress{padding:9px 15px 0;font-size:13px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .composer-context-tray{display:flex;min-height:0;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 11px 0}
 .composer-context-tray[hidden]{display:none}
 .composer-context-chip{height:28px;max-width:260px;display:inline-flex;align-items:center;gap:6px;padding:0 8px;border:1px solid var(--app-border-default);border-radius:8px;background:var(--app-fog);color:var(--app-text-secondary);font-size:12px}

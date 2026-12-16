@@ -1923,7 +1923,21 @@ async function resumeActiveThread(){
 const attachmentButton = document.querySelector('[data-composer-control="add"]');
 const attachmentInput = $('#composerFileInput');
 let attachmentUploadQueue = Promise.resolve();
-let pendingAttachmentUploads = 0;
+function composerProgress(){return {uploads:0,file:null}}
+let progress=composerProgress();
+const pendingSends=new Set();
+function renderComposerProgress(){
+  const status=$('#composerProgress'),labels=[];
+  if([...pendingSends].some(send=>send.draft===progress||(send.key&&send.key===draftKey)))labels.push(t('Sending… Waiting for Codex confirmation'));
+  if(progress.uploads)labels.push(t('Uploading'));
+  else if(checkingDraftFiles)labels.push(t('Checking attachments…'));
+  const {file}=progress;
+  const content=document.createDocumentFragment();
+  content.append(labels.join('  '));
+  if(file)content.append(ui` ${file.index}/${file.total}  ${file.name}`);
+  if(status.textContent!==content.textContent)status.replaceChildren(content);
+  status.hidden=!labels.length;
+}
 let composerDraftId = 0;
 let activeUploadController = null;
 
@@ -1938,6 +1952,7 @@ function saveDraft(){
 function restoreDraft(key,view){
   $('#composer').inert=openingThread();
   draftKey=key;
+  renderComposerProgress();
   let saved=drafts.read(key);
   if(view&&(view.draft||view.attachments?.length)){
     const incoming=normalizedDraft({...view,text:view.draft});
@@ -2000,7 +2015,7 @@ const clearAnnotations = installAnnotations({
   },
   async attach(blob,text,current){
     const draft=composerDraftId;
-    pendingAttachmentUploads++;
+    const batch=progress;batch.uploads++;
     syncAttachmentUploadControls();
     try{
       const res=await apiFetch('/api/files/upload?name=codex-preview.png',{
@@ -2019,7 +2034,7 @@ const clearAnnotations = installAnnotations({
       input.focus();
       return true;
     }finally{
-      pendingAttachmentUploads--;
+      batch.uploads--;
       syncAttachmentUploadControls();
     }
   }
@@ -2070,7 +2085,7 @@ function renderSharedAttachments(el,item){
     button.onclick=async()=>{
       const draft=composerDraftId;
       if(!confirm('把 '+name+' 从 '+accountName(owner)+' 复制到 '+accounts.current.name+' 的当前草稿？'))return;
-      button.disabled=true;pendingAttachmentUploads++;syncAttachmentUploadControls();
+      button.disabled=true;const batch=progress;batch.uploads++;syncAttachmentUploadControls();
       try{
         const data=await fetch(accountPath('/api/files/download?'+new URLSearchParams({path}),owner));
         if(!data.ok || Number(data.headers.get('content-length'))>25*1024*1024)throw Error('原附件已失效或过大。');
@@ -2084,7 +2099,7 @@ function renderSharedAttachments(el,item){
         addAttachment(result.path);
         $('#prompt').focus();
       }catch(error){toast(error.message);}
-      finally{button.disabled=false;pendingAttachmentUploads--;syncAttachmentUploadControls();}
+      finally{button.disabled=false;batch.uploads--;syncAttachmentUploadControls();}
     };
     row.append(button);
   }
@@ -2115,10 +2130,13 @@ function beginComposerDraft() {
   draftKey=null;checkingDraftFiles=false;$('#prompt').value='';
   state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
   composerDraftId++;
+  progress=composerProgress();
+  syncAttachmentUploadControls();
   activeUploadController?.abort();
 }
 function syncAttachmentUploadControls() {
-  const uploading = pendingAttachmentUploads > 0 || checkingDraftFiles;
+  renderComposerProgress();
+  const uploading = progress.uploads > 0 || checkingDraftFiles;
   attachmentButton.disabled = uploading;
   const stopAvailable = Boolean(activeTurnId()) && !draftText();
   $('#sendButton').disabled = uploading && !stopAvailable;
@@ -2198,7 +2216,7 @@ function queueAttachmentUploads(files) {
   if (!files.length) return;
   const draftId = composerDraftId;
   const draftIsCurrent = () => composerDraftId === draftId;
-  pendingAttachmentUploads++;
+  const batch=progress;batch.uploads++;
   syncAttachmentUploadControls();
   attachmentUploadQueue = attachmentUploadQueue.then(async () => {
     const controller = new AbortController();
@@ -2206,13 +2224,17 @@ function queueAttachmentUploads(files) {
     try { await uploadAttachmentFiles(files, draftIsCurrent, controller.signal); }
     finally { if (activeUploadController === controller) activeUploadController = null; }
   }).finally(() => {
-    pendingAttachmentUploads--;
+    batch.uploads--;
+    batch.file=null;
     syncAttachmentUploadControls();
   });
 }
 async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
+  let index=0;
   for (const file of files) {
     if (!draftIsCurrent()) break;
+    progress.file={index:++index,total:files.length,name:file.name};
+    renderComposerProgress();
     try {
       const response = await apiFetch(`/api/files/upload?name=${encodeURIComponent(file.name)}`, {
         method: 'POST',
@@ -2362,7 +2384,11 @@ async function submitPrompt(event){event.preventDefault();closeComposerAutocompl
   }
   const command=input.value.trim().match(/^\/goal(?:\s+([\s\S]*))?$/i);
   if(command){openGoalCommand(command[1]);return}
-  const text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if((checkingDraftFiles||pendingAttachmentUploads)&&!(turnId&&!text))return;if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const generation=composerDraftId,originalKey=state.active?threadDraftKey(state.active):draftKey,originalImages=[...markedImages],mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{
+  const text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if((checkingDraftFiles||progress.uploads)&&!(turnId&&!text))return;
+  const pending={draft:progress,key:state.active?threadDraftKey(state.active):null};
+  if(text){pendingSends.add(pending);renderComposerProgress()}
+  try{
+    if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const generation=composerDraftId,originalKey=state.active?threadDraftKey(state.active):draftKey,originalImages=[...markedImages],mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{
   if(generation!==composerDraftId||originChanged()){
     if(originalKey){
       const existing=drafts.read(originalKey);
@@ -2370,7 +2396,11 @@ async function submitPrompt(event){event.preventDefault();closeComposerAutocompl
     }
     return;
   }
-  input.value=original+(input.value?'\n'+input.value:'');if(!originChanged())state.attachments=[...files,...state.attachments];state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await steerWithPreview(originThreadId,id,parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup',cageAutoTitle:true});if(generation!==composerDraftId){restoreInput();return}state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};draftKey=threadDraftKey(state.active);rememberActiveThread(state.active);state.threads=[state.active,...state.threads.filter(t=>t.id!==state.active.id)];renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
+  input.value=original+(input.value?'\n'+input.value:'');if(!originChanged())state.attachments=[...files,...state.attachments];state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await steerWithPreview(originThreadId,id,parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup',cageAutoTitle:true});if(generation!==composerDraftId){restoreInput();return}state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};draftKey=threadDraftKey(state.active);pending.key=draftKey;rememberActiveThread(state.active);state.threads=[state.active,...state.threads.filter(t=>t.id!==state.active.id)];renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await startTurnWithIndicator({threadId:state.active.id,input:parts,model:state.selectedModel,effort:$('#effortSelect').value,...collaborationSettings(),cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});forgetSentImages(parts);}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}
+  }finally{
+    if(text){pendingSends.delete(pending);renderComposerProgress()}
+  }
+}
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,threadWriter(thread),thread.cwd,thread.updatedAt,thread.recencyAt,thread.status,thread.name,thread.readState?.revision,thread.gitInfo?.branch]))}
 function applyThreadSummaries(threads){threads=threads.filter(events.visible);const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus,cwd}=state.active;Object.assign(state.active,summary,{turns});if(cwd!==summary.cwd&&summary.cwd)renderHeader();
     if(foreignThread(summary)&&previousStatus?.type==='active')state.active.cageWasRunning=true;
@@ -2442,7 +2472,7 @@ function renderQueue({threadId,items,error,revision}){
 }
 $('#enqueue').onclick=async()=>{
   const threadId=state.active?.id,turnId=activeTurnId(),prompt=$('#prompt'),text=draftText();
-  if(!threadId||!turnId||!text||pendingAttachmentUploads||checkingDraftFiles)return;
+  if(!threadId||!turnId||!text||progress.uploads||checkingDraftFiles)return;
   const parts=messageInput(text),draft=composerDraftId;
   $('#enqueue').disabled=true;
   try{
@@ -2556,7 +2586,7 @@ async function openUserMessageEditor(el,item,turnId,threadId){
     if(!edited){area.focus();return}
     if(save.disabled||!current()||!box.isConnected)return;
     if(activeTurnId())return toast('请等待任务结束后再编辑。');
-    if(pendingAttachmentUploads)return toast('请等附件上传完成后再编辑。');
+    if(progress.uploads)return toast('请等附件上传完成后再编辑。');
     save.disabled=cancel.disabled=area.disabled=true;
     save.textContent='正在重发…';
     try{
