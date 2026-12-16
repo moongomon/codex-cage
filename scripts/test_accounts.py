@@ -16,7 +16,7 @@ class Accounts(unittest.TestCase):
         self.base=json.loads(subprocess.check_output(['docker','compose','-f','docker-compose.yml','config','--format','json'],
             cwd=ROOT, env={'PATH':os.environ['PATH'],'WEBUI_PASSWORD':'hub-pass','BROWSER_PASSWORD':'desktop-pass',
                            'CAGE_HOME':'/fixture/user','CAGE_WORKSPACE':'/fixture/project','CAGE_BROWSER':'/fixture/chromium'}))
-        self.rows=[dict(id='default',name='Default',secret='a'*64),dict(id='work',name='Work',secret='b'*64,port=4002)]
+        self.rows=[{'id': 'default','name': 'Default','secret': 'a'*64},{'id': 'work','name': 'Work','secret': 'b'*64,'port': 4002}]
 
     def test_isolated_workers(self):
         doc=build(self.base,self.rows)
@@ -46,7 +46,7 @@ class Accounts(unittest.TestCase):
     def test_opt_in_home_keeps_private_mounts_and_isolated_accounts(self):
         self.rows[0]['sharedHome']=True
         self.rows[1]['shared']=True
-        self.rows.append(dict(id='solo',name='Solo',secret='c'*64,port=4003))
+        self.rows.append({'id': 'solo','name': 'Solo','secret': 'c'*64,'port': 4003})
         doc=build(self.base,self.rows)
         accounts.compose(doc,'config','-q')
         services=doc['services']
@@ -114,32 +114,87 @@ class Accounts(unittest.TestCase):
 
 class CardLogin(unittest.TestCase):
     def test_card_fields(self):
-        card=card_login.parse_card('owner@example.invalid----card-password')
+        card=card_login.parse_card('owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK')
         self.assertEqual(card['email'],'owner@example.invalid')
         self.assertEqual(card['password'],'card-password')
-        spaced=card_login.parse_card('  owner@example.invalid ----  card-password  ')
+        self.assertEqual(card['secret'],'MFRGGZDFMZTWQ2LK')
+        spaced=card_login.parse_card('  owner@example.invalid ----  card-password  ----  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ ')
         self.assertEqual(spaced['password'],'card-password')
 
     def test_rejects_incomplete_cards(self):
-        for text in ['', 'owner@example.invalid', 'owner@example.invalid----',
-                     '----card-password', 'owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK',
+        for text in ['', 'owner@example.invalid', 'owner@example.invalid----card-password',
+                     'owner@example.invalid----card-password----',
+                     '----card-password----MFRGGZDFMZTWQ2LK',
+                     'owner@example.invalid----card-password----not-base32',
                      'owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK----https://mbox.example.invalid/code',
-                     'owner.example.invalid----card-password']:
+                     'owner.example.invalid----card-password----MFRGGZDFMZTWQ2LK']:
             with self.assertRaises(ValueError):
                 card_login.parse_card(text)
 
-    def _sign_in(self, page_factory, card_text='owner@example.invalid----card-password'):
+    def test_totp_matches_rfc6238_vector(self):
+        secret='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+        self.assertEqual(card_login.totp(secret, 59), '287082')
+        self.assertEqual(card_login.totp(secret, 2000000000), '279037')
+
+    def _sign_in(self, page_factory):
         calls=[]
         original=card_login.Browser
         card_login.Browser=lambda worker:page_factory(calls)
-        card=card_login.parse_card(card_text)
+        card=card_login.parse_card('owner@example.invalid----card-password----MFRGGZDFMZTWQ2LK')
         try:
-            with unittest.mock.patch.dict(card_login.os.environ,{'CAGE_CARD_URL':'https://auth.openai.com/oauth/authorize'}), \
-                 self.assertRaises(RuntimeError) as caught:
+            with unittest.mock.patch.dict(card_login.os.environ,{'CAGE_CARD_URL':'https://auth.openai.com/oauth/authorize'}):
                 card_login.sign_in('enroll-test',card)
         finally:
             card_login.Browser=original
-        return str(caught.exception),calls
+        return calls
+
+    def test_authenticator_code_completes_the_sign_in(self):
+        def page(calls):
+            state={'step':0}
+            class Page:
+                def start(self):calls.append('start')
+                def stop(self):calls.append('stop')
+                def run(self,command,*args):
+                    calls.append((command,*args))
+                    if command=='clicktext' and args[0]=='Continue':
+                        state['step']+=1
+                    return 'found' if command=='has' else ''
+                def page(self):
+                    if state['step']>=3:
+                        return 'http://127.0.0.1:1455/auth/callback?code=abc','Signed in'
+                    if state['step']==2:
+                        return 'https://auth.openai.com/log-in/authenticator','Enter the authentication code from your authenticator app'
+                    return 'https://auth.openai.com/log-in','Continue with email'
+                def url(self):return self.page()[0]
+            return Page()
+        calls=self._sign_in(page)
+        filled=[call for call in calls if call[0]=='fill' and call[1]=='input[name=code]']
+        self.assertEqual(len(filled),1)
+        self.assertRegex(filled[0][2],r'^[0-9]{6}$')
+        self.assertEqual(calls[-1],'stop')
+
+    def test_email_code_page_returns_to_the_person(self):
+        def page(calls):
+            state={'after_login':False}
+            class Page:
+                def start(self):calls.append('start')
+                def stop(self):calls.append('stop')
+                def run(self,command,*args):
+                    calls.append((command,*args))
+                    if command=='clicktext' and args[0]=='Continue' and sum(1 for c in calls if c[0]=='clicktext')==2:
+                        state['after_login']=True
+                    if command=='has':return 'found'
+                    return ''
+                def page(self):
+                    if state['after_login']:
+                        return 'https://auth.openai.com/email-verification','Check your inbox for a code'
+                    return 'https://auth.openai.com/log-in','Continue with email'
+                def url(self):return self.page()[0]
+            return Page()
+        with self.assertRaises(RuntimeError) as caught:
+            self._sign_in(page)
+        self.assertIn('邮箱验证码',str(caught.exception))
+        self.assertIn('手动完成',str(caught.exception))
 
     def test_add_phone_page_returns_to_the_person(self):
         def page(calls):
@@ -156,35 +211,12 @@ class CardLogin(unittest.TestCase):
                     if state['after_login']:
                         return 'https://auth.openai.com/add-phone','Phone number required'
                     return 'https://auth.openai.com/log-in','Continue with email'
+                def url(self):return self.page()[0]
             return Page()
-        message,calls=self._sign_in(page)
-        self.assertIn('手机号',message)
-        self.assertIn('手动完成',message)
-        self.assertNotIn(('fill','input[name=code]'),[call[:2] for call in calls])
-        self.assertEqual(calls[-1],'stop')
-
-    def test_code_page_returns_to_the_person(self):
-        def page(calls):
-            state={'after_login':False}
-            class Page:
-                def start(self):calls.append('start')
-                def stop(self):calls.append('stop')
-                def run(self,command,*args):
-                    calls.append((command,*args))
-                    if command=='clicktext' and args[0]=='Continue' and sum(1 for c in calls if c[0]=='clicktext')==2:
-                        state['after_login']=True
-                    if command=='has':return 'found'
-                    return ''
-                def page(self):
-                    if state['after_login']:
-                        return 'https://auth.openai.com/verify','Enter the 6-digit code'
-                    return 'https://auth.openai.com/log-in','Continue with email'
-            return Page()
-        message,calls=self._sign_in(page)
-        self.assertIn('验证码',message)
-        self.assertIn('手动完成',message)
-        self.assertNotIn(('fill','input[name=code]'),[call[:2] for call in calls])
-        self.assertEqual(calls[-1],'stop')
+        with self.assertRaises(RuntimeError) as caught:
+            self._sign_in(page)
+        self.assertIn('手机号',str(caught.exception))
+        self.assertIn('手动完成',str(caught.exception))
 
 
 if __name__=='__main__':

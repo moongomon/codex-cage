@@ -1,9 +1,10 @@
 """Sign a ChatGPT account in from an account card, inside its workstation.
 
-The card is one line of two `----` separated fields: the account email and
-its password. A card never carries a verification code: as soon as the page
-asks for a code or a phone number, this run stops and the rest belongs to the
-person at the browser.
+The card is one line of three `----` separated fields: the account email, its
+password and the base32 secret of its authenticator. A card never carries a
+mailbox endpoint, because code providers answer in their own shapes: when the
+page wants an emailed code, or a phone number, this run stops and the rest
+belongs to the person at the browser.
 
 Signing in happens in a throwaway Chromium joined to the workstation's network
 namespace, because the OAuth callback points at 127.0.0.1:1455 of that
@@ -14,8 +15,13 @@ and the workstation keeps its own `~/.codex/auth.json` once Codex reports
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import hmac
 import json
 import os
+import struct
 import subprocess
 import tempfile
 import time
@@ -90,14 +96,29 @@ elif cmd == "quit":
 
 
 def parse_card(text: str) -> dict:
-    """Return the account and password a card carries."""
+    """Return the account, its password and the authenticator secret."""
     fields = [field.strip() for field in str(text).split(SEPARATOR)]
-    if len(fields) != 2 or not all(fields):
-        raise ValueError('卡密只有两段，用 ---- 分隔：账号----密码')
-    email, password = fields
-    if '@' not in email:
-        raise ValueError('卡密的第一段需要账号邮箱。')
-    return {'email': email, 'password': password}
+    if len(fields) != 3:
+        raise ValueError('卡密是三段，用 ---- 分隔：账号----密码----验证器密钥')
+    email, password, secret = fields
+    if '@' not in email or not password:
+        raise ValueError('卡密的前两段需要账号邮箱和密码。')
+    if not secret:
+        raise ValueError('卡密缺少验证器密钥。')
+    try:
+        base64.b32decode(secret.replace(' ', '').upper())
+    except (binascii.Error, ValueError) as error:
+        raise ValueError('验证器密钥不是有效的 base32。') from error
+    return {'email': email, 'password': password, 'secret': secret}
+
+
+def totp(secret: str, at: float | None = None) -> str:
+    """Return the authenticator code the secret produces in this thirty-second step."""
+    key = base64.b32decode(secret.replace(' ', '').upper())
+    step = int((at or time.time()) // 30)
+    digest = hmac.new(key, struct.pack('>Q', step), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
 
 
 def docker(*args: str, timeout: int = 60) -> str:
@@ -159,8 +180,8 @@ class Browser:
 
 
 def handoff(reason: str) -> RuntimeError:
-    """A card carries no verification code, so anything past it returns to the person."""
-    return RuntimeError(f'该账号{reason}，卡密只有账号和密码，请在浏览器里手动完成这一步。')
+    """A card carries no mailbox, so an emailed code returns to the person."""
+    return RuntimeError(f'该账号{reason}，卡密只有账号、密码和验证器密钥，请在浏览器里手动完成这一步。')
 
 
 def sign_in(worker: str, card: dict, timeout: float = 300) -> None:
@@ -186,7 +207,19 @@ def sign_in(worker: str, card: dict, timeout: float = 300) -> None:
             if '/add-phone' in page_url or 'Phone number' in body:
                 raise handoff('要求手机号验证')
             if browser.run('has', 'input[name=code]').strip() == 'found':
-                raise handoff('需要验证码二次验证')
+                if 'authenticator' not in body.lower() and 'authentication code' not in body.lower() \
+                        and '6-digit' not in body.lower() and '6 digit' not in body.lower():
+                    raise handoff('要求邮箱验证码')
+                browser.run('fill', 'input[name=code]', totp(card['secret']))
+                browser.run('clicktext', 'Continue')
+                break
+            time.sleep(2)
+        while time.time() < deadline:
+            if CALLBACK in browser.url():
+                return
+            page_url, body = browser.page()
+            if '/add-phone' in page_url or 'Phone number' in body:
+                raise handoff('要求手机号验证')
             time.sleep(2)
         page_url, body = browser.page()
         raise RuntimeError('登录未到达回调：' + (page_url or body[:120]))

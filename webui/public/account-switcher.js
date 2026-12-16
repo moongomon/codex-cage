@@ -464,7 +464,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         // 卡密只留在本页内存储发一次，提交后清空输入框。
         const box=node('section',null,'card-login');
         const area=Object.assign(node('textarea'),{rows:3,spellcheck:false,
-          placeholder:'账号----密码'});
+          placeholder:'账号----密码----验证器密钥'});
         area.setAttribute('aria-label','卡密');
         const signin=button('用卡密自动登录',async()=>{
           const text=area.value.trim();
@@ -476,7 +476,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           }catch(e){status.textContent=e.message;}
           finally{signin.disabled=false;}
         });
-        box.append(node('small','粘贴账号和密码可跳过手动输入；要求验证码或手机号时，控制器会把这一步交还给你。凭据只交给本机控制器，不写入浏览器存储。'),area,signin);
+        box.append(node('small','粘贴账号、密码----验证器密钥可跳过手动输入；要求邮箱验证码或手机号时，控制器会把这一步交还给你。凭据只交给本机控制器，不写入浏览器存储。'),area,signin);
         content.append(box);
       }
       if(canRetry())footer.append(button(job.phase==='waiting'?'重新获取链接':'重试',()=>enqueue('retry')));
