@@ -67,6 +67,8 @@ elif cmd == "waitfor":
         time.sleep(0.5)
     else:
         raise SystemExit("missing " + sys.argv[2])
+elif cmd == "has":
+    print("found" if run("return !!document.querySelector(arguments[0])", sys.argv[2]) else "missing")
 elif cmd == "fill":
     js = ("const el=document.querySelector(arguments[0]);"
           "if(!el) throw new Error('missing '+arguments[0]);"
@@ -212,25 +214,31 @@ def sign_in(worker: str, card: dict, timeout: float = 300) -> None:
         browser.run('waitfor', 'input[name=current-password]', '120')
         browser.run('fill', 'input[name=current-password]', card['password'])
         browser.run('clicktext', 'Continue')
-        try:
-            browser.run('waitfor', 'input[name=code]', '90')
-        except RuntimeError:
+        # Poll instead of waiting for the code box alone: an account that demands a
+        # phone number never shows one, and must fail before the user waits a minute.
+        deadline_code = time.time() + 90
+        while True:
             page_url, body = browser.page()
+            if CALLBACK in page_url:
+                return
             if '/add-phone' in page_url or 'Phone number' in body:
-                raise RuntimeError('该账号要求手机号验证，需要人工完成或提供可收短信的号码。')
+                raise RuntimeError('该账号要求手机号验证，自动登录做不到，请人工补上手机号后再试。')
+            if browser.run('has', 'input[name=code]').strip() == 'found':
+                break
+            if time.time() >= deadline_code:
+                raise RuntimeError('没有等到验证码输入框：' + (page_url or body[:120]))
+            time.sleep(2)
+        lowered = body.lower()
+        if 'authenticator' in lowered or 'two-factor' in lowered or '6-digit' in lowered:
+            if not card['secret']:
+                raise RuntimeError('该账号要求验证器口令，卡密里没有验证器密钥。')
+            browser.run('fill', 'input[name=code]', totp(card['secret']))
         else:
-            page_url, body = browser.page()
-            lowered = body.lower()
-            if 'authenticator' in lowered or 'two-factor' in lowered or '6-digit' in lowered:
-                if not card['secret']:
-                    raise RuntimeError('该账号要求验证器口令，卡密里没有验证器密钥。')
-                browser.run('fill', 'input[name=code]', totp(card['secret']))
-            else:
-                code = mailbox_code(card['mailbox'], 180)
-                if not code:
-                    raise RuntimeError('邮箱验证码没有到达，请检查取码接口。')
-                browser.run('fill', 'input[name=code]', code)
-            browser.run('clicktext', 'Continue')
+            code = mailbox_code(card['mailbox'], 180)
+            if not code:
+                raise RuntimeError('邮箱验证码没有到达，请检查取码接口。')
+            browser.run('fill', 'input[name=code]', code)
+        browser.run('clicktext', 'Continue')
         deadline = time.time() + timeout
         while time.time() < deadline:
             if CALLBACK in browser.url():
