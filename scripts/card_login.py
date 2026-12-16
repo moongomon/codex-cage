@@ -1,7 +1,10 @@
 """Sign a ChatGPT account in from an account card, inside its workstation.
 
-The card is one line of three or four `----` separated fields: 邮箱、密码----验证器密钥、取码接口。
-The mailbox field is optional when the account has an authenticator app.
+The card is one line of three `----` separated fields: the account email, its
+password and the base32 secret of its authenticator. A card never carries a
+mailbox endpoint, because code providers answer in their own shapes: when the
+page wants an emailed code, or a phone number, this run stops and the rest
+belongs to the person at the browser.
 
 Signing in happens in a throwaway Chromium joined to the workstation's network
 namespace, because the OAuth callback points at 127.0.0.1:1455 of that
@@ -22,8 +25,6 @@ import struct
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 
 SEPARATOR = '----'
 IMAGE = os.environ.get('CAGE_CARD_BROWSER', 'selenium/standalone-chrome:latest')
@@ -67,6 +68,8 @@ elif cmd == "waitfor":
         time.sleep(0.5)
     else:
         raise SystemExit("missing " + sys.argv[2])
+elif cmd == "has":
+    print("found" if run("return !!document.querySelector(arguments[0])", sys.argv[2]) else "missing")
 elif cmd == "fill":
     js = ("const el=document.querySelector(arguments[0]);"
           "if(!el) throw new Error('missing '+arguments[0]);"
@@ -93,34 +96,24 @@ elif cmd == "quit":
 
 
 def parse_card(text: str) -> dict:
-    """Return the four card fields; the mailbox field may be empty."""
+    """Return the account, its password and the authenticator secret."""
     fields = [field.strip() for field in str(text).split(SEPARATOR)]
-    if len(fields) not in (3, 4):
-        raise ValueError('卡密需要三段或四段，用 ---- 分隔：邮箱----密码----验证器密钥[----取码接口]')
-    email, password, secret = fields[:3]
-    mailbox = fields[3] if len(fields) == 4 else ''
+    if len(fields) != 3:
+        raise ValueError('卡密是三段，用 ---- 分隔：账号----密码----验证器密钥')
+    email, password, secret = fields
     if '@' not in email or not password:
-        raise ValueError('卡密的前两段需要邮箱和密码----。')
-    if not secret and not mailbox:
-        raise ValueError('卡密缺少验证器密钥或取码接口，无法完成二次验证。')
-    if secret:
-        try:
-            base64.b32decode(secret.replace(' ', '').upper())
-        except (binascii.Error, ValueError) as error:
-            raise ValueError('验证器密钥不是有效的 base32。') from error
-    if mailbox and not mailbox.startswith(('https://', 'http://')):
-        raise ValueError('取码接口需要是 http 或 https 地址。')
-    return {'email': email, 'password': password, 'secret': secret or None, 'mailbox': mailbox or None}
-
-
-def docker(*args: str, timeout: int = 60) -> str:
-    result = subprocess.run(['docker', *args], check=False, capture_output=True, text=True, timeout=timeout)
-    if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip()[:300])
-    return result.stdout.strip()
+        raise ValueError('卡密的前两段需要账号邮箱和密码。')
+    if not secret:
+        raise ValueError('卡密缺少验证器密钥。')
+    try:
+        base64.b32decode(secret.replace(' ', '').upper())
+    except (binascii.Error, ValueError) as error:
+        raise ValueError('验证器密钥不是有效的 base32。') from error
+    return {'email': email, 'password': password, 'secret': secret}
 
 
 def totp(secret: str, at: float | None = None) -> str:
+    """Return the authenticator code the secret produces in this thirty-second step."""
     key = base64.b32decode(secret.replace(' ', '').upper())
     step = int((at or time.time()) // 30)
     digest = hmac.new(key, struct.pack('>Q', step), hashlib.sha1).digest()
@@ -128,22 +121,11 @@ def totp(secret: str, at: float | None = None) -> str:
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
 
 
-def mailbox_code(api: str | None, timeout: float) -> str | None:
-    if not api:
-        return None
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(api, timeout=20) as response:
-                payload = json.loads(response.read() or b'{}')
-        except (urllib.error.URLError, OSError, json.JSONDecodeError):
-            pass
-        else:
-            code = str(payload.get('code') or '').strip()
-            if code:
-                return code
-        time.sleep(5)
-    return None
+def docker(*args: str, timeout: int = 60) -> str:
+    result = subprocess.run(['docker', *args], check=False, capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout).strip()[:300])
+    return result.stdout.strip()
 
 
 class Browser:
@@ -197,8 +179,13 @@ class Browser:
         return str(data.get('url', '')), str(data.get('body', ''))
 
 
+def handoff(reason: str) -> RuntimeError:
+    """A card carries no mailbox, so an emailed code returns to the person."""
+    return RuntimeError(f'该账号{reason}，卡密只有账号、密码和验证器密钥，请在浏览器里手动完成这一步。')
+
+
 def sign_in(worker: str, card: dict, timeout: float = 300) -> None:
-    """Complete the OAuth sign-in for the workstation that is waiting for it."""
+    """Sign the waiting workstation in, or hand the rest back to the person."""
     browser = Browser(worker)
     try:
         browser.start()
@@ -212,29 +199,27 @@ def sign_in(worker: str, card: dict, timeout: float = 300) -> None:
         browser.run('waitfor', 'input[name=current-password]', '120')
         browser.run('fill', 'input[name=current-password]', card['password'])
         browser.run('clicktext', 'Continue')
-        try:
-            browser.run('waitfor', 'input[name=code]', '90')
-        except RuntimeError:
-            page_url, body = browser.page()
-            if '/add-phone' in page_url or 'Phone number' in body:
-                raise RuntimeError('该账号要求手机号验证，需要人工完成或提供可收短信的号码。')
-        else:
-            page_url, body = browser.page()
-            lowered = body.lower()
-            if 'authenticator' in lowered or 'two-factor' in lowered or '6-digit' in lowered:
-                if not card['secret']:
-                    raise RuntimeError('该账号要求验证器口令，卡密里没有验证器密钥。')
-                browser.run('fill', 'input[name=code]', totp(card['secret']))
-            else:
-                code = mailbox_code(card['mailbox'], 180)
-                if not code:
-                    raise RuntimeError('邮箱验证码没有到达，请检查取码接口。')
-                browser.run('fill', 'input[name=code]', code)
-            browser.run('clicktext', 'Continue')
         deadline = time.time() + timeout
+        while time.time() < deadline:
+            page_url, body = browser.page()
+            if CALLBACK in page_url:
+                return
+            if '/add-phone' in page_url or 'Phone number' in body:
+                raise handoff('要求手机号验证')
+            if browser.run('has', 'input[name=code]').strip() == 'found':
+                if 'authenticator' not in body.lower() and 'authentication code' not in body.lower() \
+                        and '6-digit' not in body.lower() and '6 digit' not in body.lower():
+                    raise handoff('要求邮箱验证码')
+                browser.run('fill', 'input[name=code]', totp(card['secret']))
+                browser.run('clicktext', 'Continue')
+                break
+            time.sleep(2)
         while time.time() < deadline:
             if CALLBACK in browser.url():
                 return
+            page_url, body = browser.page()
+            if '/add-phone' in page_url or 'Phone number' in body:
+                raise handoff('要求手机号验证')
             time.sleep(2)
         page_url, body = browser.page()
         raise RuntimeError('登录未到达回调：' + (page_url or body[:120]))

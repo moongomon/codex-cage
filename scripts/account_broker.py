@@ -4,7 +4,6 @@ import copy
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -14,6 +13,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import card_login
@@ -228,7 +228,7 @@ class Broker:
                         if self.job is job and job['phase'] in ('creating','waiting'):self.card_signing='signing'
                     self.driver.card_login(entry,card)
             except (RuntimeError,ValueError,OSError,subprocess.SubprocessError) as error:
-                print('Card login:',type(error).__name__,flush=True)
+                print('Card login:',str(error),flush=True)
                 with self.lock:self.error=f'卡密登录失败：{error}'
             finally:
                 with self.lock:self.card_signing=None

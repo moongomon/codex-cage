@@ -4,12 +4,12 @@ import argparse
 import copy
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,7 +107,7 @@ def build(base, entries):
                         continue
                     volume = {'/home/dev':'home', '/workspace':'workspace', '/config':'browser'}[path]+'-'+key
                     volumes[volume] = {}
-                    container['volumes'][index] = dict(type='volume',source=volume,target=path)
+                    container['volumes'][index] = {'type': 'volume','source': volume,'target': path}
         if use_shared_home:
             # Use a fresh home. Never expose the default user's old home or
             # silently adopt their login when enabling account mode.
@@ -120,15 +120,15 @@ def build(base, entries):
                                   ('codex-'+key,'/home/dev/.codex'),
                                   ('mihomo-'+key,'/home/dev/.config/mihomo')]:
                 volumes[source]={}
-                mounts.append(dict(type='volume',source=source,target=target))
+                mounts.append({'type': 'volume','source': source,'target': target})
         client['network_mode'] = 'service:' + name
         client['depends_on'] = {name: {'condition':'service_started'}}
         services[name], services[desktop] = worker, client
-        routes.append(dict(id=row['id'],name=row['name'],host=name,secret=row['secret'],
-                           shared=sharing if first else bool(row.get('shared'))))
+        routes.append({'id': row['id'],'name': row['name'],'host': name,'secret': row['secret'],
+                           'shared': sharing if first else bool(row.get('shared'))})
     volumes['conversation-index'] = {}
     services[HUB] = {
-        'volumes':[dict(type='volume',source='conversation-index',target='/home/dev')],
+        'volumes':[{'type': 'volume','source': 'conversation-index','target': '/home/dev'}],
         'image':app['image'], 'restart':'unless-stopped', 'ports':[ports[8899]],
         'command':['/opt/bun/bin/bun','server.ts'], 'working_dir':'/app',
         'networks':list(networks), 'mem_limit':'512m', 'cap_drop':['ALL'],
@@ -138,10 +138,10 @@ def build(base, entries):
         'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
     }
     if (ROOT/'.cage-controller/socket').is_dir():
-        services[HUB]['volumes'].append(dict(type='bind',source=str(ROOT/'.cage-controller/socket'),
-                                             target='/run/cage-controller',read_only=True))
+        services[HUB]['volumes'].append({'type': 'bind','source': str(ROOT/'.cage-controller/socket'),
+                                             'target': '/run/cage-controller','read_only': True})
         services[HUB]['environment']['CAGE_ACCOUNT_SOCKET']='/run/cage-controller/control.sock'
-    return dict(name=base['name'], services=services, networks=networks, volumes=volumes)
+    return {'name': base['name'], 'services': services, 'networks': networks, 'volumes': volumes}
 
 
 def compose(config, *args):
@@ -160,6 +160,11 @@ def save(entries):
         json.dump(entries, f, ensure_ascii=False, indent=2)
         f.write('\n')
     os.replace(f.name,REGISTRY)
+
+
+def override_files():
+    """Return the hand-written Compose overrides that own this project directory."""
+    return list(ROOT.glob('docker-compose.override.*'))
 
 
 def main():
@@ -192,7 +197,7 @@ def main():
         if any(ROOT.glob('docker-compose.override.*')):
             raise ValueError('Local overrides detected. Use an independent checkout for account mode.')
         subprocess.run(['./cage','init'],check=True)
-        primary=dict(id='default',name='默认账号',secret=secrets.token_hex(32))
+        primary={'id': 'default','name': '默认账号','secret': secrets.token_hex(32)}
         if opt.shared_home:
             primary['sharedHome']=True
             print('Shared HOME enabled. Shared accounts share Git, SSH and shell configuration. Use only with trusted accounts.')
@@ -209,7 +214,7 @@ def main():
         for row in entries:
             print(row['id'], row['name'], 'disabled' if row.get('disabled') else 'enabled')
         return
-    if any(ROOT.glob('docker-compose.override.*')):
+    if any(override_files()):
         raise ValueError('Custom Compose overrides require a separate account deployment.')
     base = json.loads(subprocess.check_output(['docker','compose','-f','docker-compose.yml','config','--format','json']))
     if opt.cmd=='serve':
@@ -221,8 +226,8 @@ def main():
     enabled = lambda: [r for r in entries if not r.get('disabled')]
     row = next((r for r in entries if r['id'] == getattr(opt,'id',None)),None)
     if opt.cmd == 'add':
-        entries.append(dict(id=opt.id,name=opt.name,port=opt.port,url=opt.url,
-                            shared=opt.share_workspace,secret=secrets.token_hex(32)))
+        entries.append({'id': opt.id,'name': opt.name,'port': opt.port,'url': opt.url,
+                            'shared': opt.share_workspace,'secret': secrets.token_hex(32)})
         if opt.share_workspace:
             print('This account shares /workspace and its conversation list with the default profile.')
     elif opt.cmd in ('rename','disable','enable','share','login','codex'):
