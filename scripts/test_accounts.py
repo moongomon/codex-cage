@@ -1,13 +1,15 @@
 import json
 import os
 import subprocess
-import unittest
-from unittest.mock import patch
 import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
+
 import accounts
 import card_login
-from accounts import build, validate, ROOT
+from accounts import PRIMARY, ROOT, build, validate
+
 
 class Accounts(unittest.TestCase):
     def setUp(self):
@@ -74,6 +76,7 @@ class Accounts(unittest.TestCase):
             registry.write_text(json.dumps(self.rows[:1]))
             registry.chmod(0o600)
             with patch.object(accounts,'REGISTRY',registry), patch.object(accounts,'compose'), \
+                    patch.object(accounts,'override_files',return_value=[]), \
                     patch.object(accounts.subprocess,'check_output',return_value=json.dumps(self.base)):
                 for key, flags in [('shared',[]), ('solo',['--isolated'])]:
                     with patch('sys.argv',['accounts','add',key,key,'--port',str(4400+len(flags)),*flags]):
@@ -88,8 +91,9 @@ class Accounts(unittest.TestCase):
                 self.assertEqual(updated[2]['secret'],entries[2]['secret'])
 
     def test_duplicate_and_untrusted_settings(self):
-        for bad in [{'id':'default'},{'id':'../work'},{'secret':'a'*64},{'port':3001},
-                    {'port':8899},{'url':'http://example.org'},{'url':'https://user:password@example.org'}]:
+        published=sorted({int(port['published']) for port in self.base['services'][PRIMARY]['ports']})
+        for bad in [{'id':'default'},{'id':'../work'},{'secret':'a'*64},{'port':published[0]},
+                    {'port':published[-1]},{'url':'http://example.org'},{'url':'https://user:password@example.org'}]:
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 build(self.base,[self.rows[0],dict(self.rows[1],**bad)])
 

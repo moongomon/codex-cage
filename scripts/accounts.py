@@ -4,12 +4,12 @@ import argparse
 import copy
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +156,11 @@ def save(entries):
     os.replace(f.name,REGISTRY)
 
 
+def override_files():
+    """Return the hand-written Compose overrides that own this project directory."""
+    return list(ROOT.glob('docker-compose.override.*'))
+
+
 def main():
     os.umask(0o077)
     os.chdir(ROOT)
@@ -203,7 +208,7 @@ def main():
         for row in entries:
             print(row['id'], row['name'], 'disabled' if row.get('disabled') else 'enabled')
         return
-    if any(ROOT.glob('docker-compose.override.*')):
+    if any(override_files()):
         raise ValueError('Custom Compose overrides require a separate account deployment.')
     base = json.loads(subprocess.check_output(['docker','compose','-f','docker-compose.yml','config','--format','json']))
     if opt.cmd=='serve':

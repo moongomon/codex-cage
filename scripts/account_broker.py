@@ -4,7 +4,6 @@ import copy
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -14,6 +13,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import card_login
