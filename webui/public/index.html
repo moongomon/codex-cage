@@ -71,7 +71,10 @@
     <div class="sidebar-scroll">
       <button class="sidebar-row" id="sessionButton" type="button"><span class="icon-slot" data-icon="messageSquare"></span>Conversation tools</button>
       <span id="projectName" hidden>codex-webui</span><span id="projectPath" hidden>~/projects/codex-webui</span>
-      <button class="sidebar-row projects-button" id="projectButton" type="button"><span class="icon-slot" data-icon="folderOpen"></span><span>Projects</span></button>
+      <div class="project-actions">
+        <button class="sidebar-row projects-button" id="projectButton" type="button"><span class="icon-slot" data-icon="folderOpen"></span><span>Projects</span></button>
+        <button type="button" id="markAllRead" class="sidebar-row" title="Mark all conversations as read in this browser"><span class="icon-slot" data-icon="check"></span><span>Mark all read</span></button>
+      </div>
       <div class="thread-list" id="threadList" data-skeleton="list"><div class="list-state">Connecting to Codex…</div></div>
     </div>
     <div class="sidebar-footer">
@@ -127,6 +130,7 @@
       <button id="jumpQuestion" type="button" class="cage-action" aria-controls="conversation" hidden></button>
       <div id="sharedHistoryNotice" role="status" hidden></div>
       <button id="previousDraft" class="cage-action" type="button" hidden>恢复上一份草稿</button>
+      <button type="button" class="cage-action" id="continueTurn" hidden>Continue paused task</button>
       <div id="pendingTurns" hidden></div>
       <form class="composer" id="composer">
         <div class="composer-autocomplete" id="composerAutocomplete" role="listbox" aria-label="Composer suggestions" hidden></div>
@@ -159,6 +163,7 @@
             </span>
             <button type="button" class="composer-circle-button dictation-control" data-composer-control="dictation" title="Start dictation" aria-label="Start dictation"><span class="icon-slot" data-icon="mic"></span></button>
             <button type="button" class="composer-circle-button" id="enqueue" hidden title="排队" aria-label="排队"><span class="icon-slot" data-icon="listPlus"></span></button>
+            <button type="button" class="composer-circle-button" id="pauseTurn" hidden title="Pause task" aria-label="Pause task"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg></button>
             <button class="send-button" id="sendButton" data-composer-control="send" type="submit" title="Send message" aria-label="Send message"><span class="icon-slot" data-icon="arrowUp"></span></button>
           </div>
         </div>

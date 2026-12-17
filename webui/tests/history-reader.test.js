@@ -108,28 +108,27 @@ function eventFixture(rpc){
     leave:()=>{state.active=null;calls.push('leave')},archiveChanged:()=>calls.push('archive'),toast:()=>calls.push('toast')});
   return {events,calls,state,local,foreign};
 }
-test('receipt rules reject foreign writes and never replay conflicts',async()=>{
-  const writes=[];
-  const {events,calls,local,foreign}=eventFixture(async(method,p)=>{writes.push([method,p]);throw Error('conflict')});
-  await events.mark(foreign);
-  await events.mark({id:'no-revision'});
-  await Promise.all([events.mark(local),events.mark(local)]);
-  expect(writes).toEqual([['thread/readState/update',{threadId:'one',expectedRevision:'v1',operation:{type:'unread'}}]]);
-  expect(calls).toEqual(['toast','refresh']);
-  expect(local.readState.revision).toBe('v1');
+import {browserReading} from '../public/browser-reading.js';
+test('account receipts cannot mark browser conversations or dispatch writes',()=>{
+  const {events,local,calls}=eventFixture(()=>{throw Error('unexpected write')});
   events.notify('thread/readState/changed',{threadId:'one',readState:{revision:'v2',firstUnread:{}}});
-  await events.mark(local);
-  expect(writes.at(-1)[1].operation.type).toBe('read');
-  expect(writes.at(-1)[1].expectedRevision).toBe('v2');
+  expect(local.readState.revision).toBe('v1');
+  expect(calls).toEqual([]);
 });
-test('late read response cannot override newer event',async()=>{
-  const gate=Promise.withResolvers();
-  const {events,local}=eventFixture(()=>gate.promise);
-  const pending=events.mark(local);
-  events.notify('thread/readState/changed',{threadId:'one',readState:{revision:'v3'}});
-  gate.resolve({readState:{revision:'v2'}});
-  await pending;
-  expect(local.readState.revision).toBe('v3');
+test('logical reading position survives handoff and reload, isolated from another browser',()=>{
+  const data=new Map(),db={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+  const first={id:'root',name:'private title'},next={id:'copy',cageRoot:'root',cageOwner:'second'};
+  const a=browserReading(db),other=browserReading({getItem:()=>null});
+  a.observe(first,{id:'old',at:1});
+  expect(a.unread(first)).toBe(false);
+  a.observe(next,{id:'new',at:2});
+  expect(a.unread(first)).toBe(true);
+  expect(other.unread(first)).toBe(false);
+  browserReading(db).read(next,true);
+  a.observe(first,{id:'old',at:1});
+  expect(a.unread(first)).toBe(false);
+  expect(data.size).toBe(1);
+  expect([...data.values()][0]).not.toContain('private title');
 });
 test('generated duplicate archive and delete events leave active at most once',()=>{
   fc.assert(fc.property(fc.array(fc.constantFrom('archived','unarchived','deleted','closed'),{maxLength:60}),actions=>{
@@ -338,4 +337,18 @@ test('generated recaps use only eight recent turns and exclude raw tool results'
     expect(JSON.stringify(rows)).not.toContain('xxxxx');
     if(n)expect(rows.at(-1).reply).toBe('done '+(n-1));
   }),{seed:224});
+});
+
+test('a delayed transcript cannot acknowledge a newer reply',()=>{
+  const data=new Map(),t={id:'a'};
+  const r=browserReading({getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)});
+  r.observe(t,{id:'1',at:1});
+  r.observe(t,{id:'2',at:2},{live:true});
+  r.observe(t,{id:'3',at:3},{live:true});
+  for(const opened of [true,false]){
+    expect(r.read(t,opened,'2')).toBe(false);
+    expect(r.unread(t)).toBe(true);
+  }
+  expect(r.read(t,true,'3')).toBe(true);
+  expect(r.unread(t)).toBe(false);
 });

@@ -159,11 +159,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const dialog = node('dialog',null,'cage-menu account-switcher');
   dialog.setAttribute('aria-label','Account workstations');
   document.body.append(dialog);
-  const visit = (target, thread) => {
+  const visit = (target, summary) => {
     const currentThread=state.active;
-    const keep=!thread && current.shared && target.shared && currentThread?.cageShared;
+    const keep=!summary && current.shared && target.shared && currentThread?.cageShared;
     if (keep) {
-      thread=currentThread.cageRoot||currentThread.id;
+      const thread=currentThread.cageRoot||currentThread.id;
+      summary={id:thread,cageOwner:currentThread.cageOwner||current.id};
       const scroll=document.getElementById('conversation');
       if (state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
       sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
@@ -172,12 +173,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         draft:prompt.value,images:[...markedImages],attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
       }));
-    } else if ((prompt.value.trim() || state.attachments?.length) && !confirm('草稿仅保存在当前浏览器的原账号中，继续切换吗？')) return;
+    } else if ((prompt.value.trim() || state.attachments?.length) && !confirm(t('Your draft will stay with the original account in this browser. Switch accounts?'))) return;
     const address = new URL('/',location.origin);
     address.searchParams.set('account',target.id);
-    if (thread) address.searchParams.set('thread',thread);
+    if(summary)address.href=threadAddress(address.href,summary,target).href;
     localStorage.setItem('cage:last',target.id);
-    location.assign(keep?threadAddress(address.href,{id:thread,cageOwner:currentThread.cageOwner||current.id},target).href:address.href);
+    location.assign(address.href);
   };
   const body=node('div',null,'account-pages');
   function page(title) {
@@ -270,7 +271,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         recent.append(node('summary',ui`最近会话 ${threads.data.length}`));
         for (const t of threads.data) {
           const entry=button(attachmentSummary(t.name||t.preview||'未命名').slice(0,80),()=>{
-            if(!active)return visit(profile,t.id);
+            if(!active)return visit(profile,{id:t.id});
             dialog.close();void openThread(t.id,t);
           });
           if(t.status?.type==='active')entry.classList.add('status-dot');
@@ -675,6 +676,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   };
   let checked=false, wasSignedIn=false;
   return {
+    openAsWriter:visit,
     takeView(id){
       const key='cage:view:'+current.id;
       const raw=sessionStorage.getItem(key);

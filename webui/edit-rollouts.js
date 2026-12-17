@@ -193,5 +193,23 @@ export async function currentRows(rows,read,root){
       paths.set(id,thread.path);
     }));
   }
-  return matchingRows(rows,paths);
+  const current=matchingRows(rows,paths);
+  if(!root||!current.length)return current;
+  // Read only the final reply marker. No per-session app-server calls or text.
+  let db;
+  try{
+    db=new Database(join(dirname(root),'thread_history_1.sqlite'),{readonly:true,create:false});
+    const latest=db.query(`SELECT turn_id AS id, completed_at AS at FROM thread_turns
+      WHERE thread_id=? AND status='completed' AND final_agent_item_id IS NOT NULL
+      ORDER BY rollout_ordinal DESC LIMIT 1`);
+    db.transaction(()=>{
+      for(const row of current){
+        const thread=row.thread||row;
+        thread.cageLastReply=latest.get(thread.id);
+      }
+    })();
+  }catch{
+    // Older or unavailable indexes still allow live completion notifications.
+  }finally{db?.close()}
+  return current;
 }

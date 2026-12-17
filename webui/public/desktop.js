@@ -76,7 +76,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,threadAction,state,mark,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,threadAction,state,mark,unread,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -139,11 +139,11 @@ export function threadActions({rpc,threadAction,state,mark,group,changeProject,r
   }
   function menu(thread){
     const threadId=thread.id, pinId=thread.cageRoot||threadId;
-    const receipt=thread.readState;
+    const wasUnread=unread?.(thread);
     show(titleOf(thread),[
-      ...(mark&&receipt?.revision
-        ?[button(receipt.firstUnread==null?'标为未读':'标为已读',async()=>{
-          close();await mark({...thread,readState:receipt});
+      ...(mark&&unread
+        ?[button(wasUnread?'标为已读':'标为未读',async()=>{
+          close();if(unread(thread)===wasUnread)mark(thread);
         })]:[]),
       ...(group?[button('会话分组',()=>{close();group(thread)})]:[]),
       button('更换项目',()=>{close();changeProject(thread)}),

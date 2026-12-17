@@ -459,35 +459,47 @@ rules('shared memory graph: locked writer, deletion, handoff, switch and worker 
 ));
 
 import {threadEvents} from '../../public/thread-events.js';
-rules('read receipt and visibility graph: archive, delete, restore, competing receipt and loss',()=>traverse(
-  0,[0,1,2,3],['mark','loss','concurrent','archive','delete','restore'],async(trace,edge)=>{
-    let state=0,action,n=0;
-    const local={id:'a',readState:{revision:'0'}},remote={id:'a',foreign:true};
+import {browserReading} from '../../public/browser-reading.js';
+rules('browser reading and visibility graph: open, mark, background, archive, restore and receipt noise',()=>traverse(
+  0,[0,1,2,3],['mark','open','reply','account','archive','delete','restore'],async(trace,edge)=>{
+    let state=0,n=0;
+    const db=storage(),local={id:'a'},remote={id:'a',foreign:true};
     const api=threadEvents({state:{threads:[local,remote]},foreign:t=>t.foreign,
-      refresh(){},toast(){},render(){},archiveChanged(){},remove(){},
-      async rpc(method,p){
-        check.equal(p.expectedRevision,local.readState.revision);
-        check.equal(p.operation.type,state&1?'read':'unread');
-        if(action==='loss')throw Error('disconnected');
-        if(action==='concurrent')api.notify('thread/readState/changed',{threadId:'a',readState:{revision:'other'+n,firstUnread:{}}});
-        return {readState:{revision:String(++n),firstUnread:action==='concurrent'||state&1?null:{}}};
-      }});
-    for(action of trace){
-      const from=state;
+      refresh(){},archiveChanged(){},remove(){}});
+    for(const action of trace){
+      const from=state,reading=browserReading(db,check.fail);
       if(['archive','delete','restore'].includes(action)){
         api.notify('thread/'+({archive:'archived',delete:'deleted',restore:'unarchived'})[action],{threadId:'a'});
         state=action==='restore'?state&1:state|2;
-      }else{
-        await api.mark(local);
-        if(action==='mark')state^=1;
-        if(action==='concurrent')state|=1;
-      }
-      check.equal(!!local.readState.firstUnread,!!(state&1));
-      check.equal(api.visible(local),!(state&2));check.ok(api.visible(remote));check.equal(remote.readState,undefined);
+      }else if(action==='mark'){reading.toggle(local);state^=1}
+      else if(action==='open'){reading.read(local,true);state&=2}
+      else if(action==='reply'){reading.observe(local,{id:String(++n)},{live:true});state|=1}
+      else api.notify('thread/readState/changed',{threadId:'a',readState:{revision:'foreign',firstUnread:{}}});
+      check.equal(reading.unread(local),!!(state&1));
+      check.equal(api.visible(local),!(state&2));check.ok(api.visible(remote));
       edge({from,action,to:state});
     }
   }
 ));
+fault('browser quota failures keep marks in memory and recover on the next write',()=>{
+  const db=storage(),put=db.setItem,t={id:'one'};
+  let warnings=0;
+  const a=browserReading(db,()=>warnings++);
+  db.setItem=()=>{throw Error('quota')};
+  a.observe(t,{id:'a'});a.observe(t,{id:'b'});
+  check.ok(a.unread(t));check.equal(warnings,1);
+  db.setItem=put;a.read(t,true);
+  check.equal(browserReading(db).unread(t),false);
+});
+generated('reader sees only new replies across account switches and duplicates',fc.array(fc.boolean(),{minLength:1}),actions=>{
+  const db=storage(),a={id:'root'},b={id:'next',cageRoot:'root'};
+  actions.forEach((viewing,i)=>{
+    const r=browserReading(db),reply={id:String(i),at:i+1};
+    r.observe(i%2?a:b,reply,{live:true,viewing});
+    r.observe(b,reply);
+    check.equal(r.unread(a),!viewing);
+  });
+});
 
 fault('graph: reopen at durable boundaries never releases a possible delivery',()=>temporary(async root=>{
   for(const phase of [2,1,0]){
@@ -537,4 +549,68 @@ rules('summary ID follows selection including shared roots and empty drafts',()=
 });
 generated('summary ID preserves raw values across repeated changes',fc.array(fc.string({minLength:1})),ids=>{
   verifySummary(ids.flatMap(id=>[[{id},id],[{id:'other',cageRoot:id},id],[null,'']]));
+});
+
+function readingStorage(){
+  const data=new Map();
+  return {get length(){return data.size},key:i=>[...data.keys()][i],getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+}
+rules('mark all covers manual and automatic dots, preserving later replies and unrelated data',()=>{
+  for(const [manual,live] of matrix([true,false],[true,false])){
+    const db=readingStorage(),a={id:'a'},b={id:'b'};
+    db.setItem('draft:a','untouched');
+    const r=browserReading(db,check.fail);
+    if(manual)r.toggle(a);
+    if(live)r.observe(b,{id:'first'},{live:true});
+    check.equal(r.readAll(),Number(manual)+Number(live));
+    check.equal(r.readAll(),0);
+    check.equal(db.getItem('draft:a'),'untouched');
+    const reload=browserReading(db,check.fail);
+    check.ok(!reload.unread(a)&&!reload.unread(b));
+    reload.observe(b,{id:'later'},{live:true});
+    check.ok(reload.unread(b));
+  }
+});
+fault('mark all respects a newer reply in another tab and local quota fallback',()=>{
+  const db=readingStorage(),r=browserReading(db),other=browserReading(db);
+  const a={id:'a'},b={id:'b'},c={id:'c'};
+  r.toggle(a);r.toggle(b);
+  const put=db.setItem;
+  db.setItem=()=>{throw Error('quota')};
+  r.toggle(c);
+  db.setItem=(key,value)=>{
+    db.setItem=put;
+    other.observe(b,{id:'arrived'},{live:true});
+    put(key,value);
+  };
+  check.equal(r.readAll(),2);
+  check.ok(!r.unread(a)&&r.unread(b)&&!r.unread(c));
+});
+generated('bulk read is idempotent for duplicate logical roots',fc.array(fc.integer({min:1,max:15})),ids=>{
+  const db=readingStorage(),r=browserReading(db,check.fail);
+  ids.forEach((id,i)=>r.observe({id:'copy-'+i,cageRoot:'root-'+id},{id:String(i)},{live:true}));
+  check.equal(r.readAll(),new Set(ids).size);
+  check.equal(browserReading(db).readAll(),0);
+});
+
+import {otherThreadWriter,threadAddress} from '../../public/account-routing.js';
+const current={id:'a',name:'Shared',shared:true},other={...current,id:'b'};
+const directory={current,profiles:[current,other]};
+rules('writer action follows last worker before owner, by ID even with duplicate names',()=>{
+  for(const [owner,writer] of matrix([undefined,'a','b','missing'],[undefined,'a','b','missing'])){
+    const thread={cageOwner:owner,cageLastWriter:writer};
+    check.equal(otherThreadWriter(thread,directory),writer==='b'||(!writer&&owner==='b')?other:null);
+    check.equal(otherThreadWriter(thread,null),null);
+  }
+});
+fault('unavailable writer never falls back to a different account',()=>{
+  const thread={cageLastWriter:'b',cageOwner:'a'};
+  check.equal(otherThreadWriter(thread,{current,profiles:[current]}),null);
+  check.equal(otherThreadWriter(thread,directory),other);
+});
+generated('writer navigation preserves the logical root and the separate revision owner',fc.string({minLength:1}),root=>{
+  const thread={id:'revision',cageRoot:root,cageLastWriter:'b',cageOwner:'a'};
+  const url=threadAddress('https://example.test/?account=b',thread,otherThreadWriter(thread,directory));
+  check.equal(url.searchParams.get('thread'),root);
+  check.equal(url.searchParams.get('threadOwner'),'a');
 });

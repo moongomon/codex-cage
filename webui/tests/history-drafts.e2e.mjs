@@ -131,12 +131,22 @@ try{
   assert.equal(await stamp('first').innerText(),'2025-12-31 23:59');
   assert.equal(await stamp('first').getAttribute('datetime'),'2025-12-31T15:59:59.000Z');
   // Delivery confirmation may change the writer without a new timestamp.
+  const asWriter=row('first').locator('.thread-open-writer');
+  assert.equal(await asWriter.count(),0);
   first.cageLastWriter='two';
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await row('first').locator('.thread-writer').filter({hasText:'第二账号'}).waitFor();
+  assert(await asWriter.evaluate(el=>el.nextElementSibling.matches('.thread-delete:not(.thread-options)')));
+  await prompt.fill('keep draft');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await asWriter.click();
+  assert.equal(await prompt.inputValue(),'keep draft');
+  assert.equal(address().get('thread'),null);
+  await prompt.fill('');
   delete first.cageLastWriter;
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await row('first').locator('.thread-writer').filter({hasText:'主账号'}).waitFor();
+  assert.equal(await asWriter.count(),0);
   await prompt.fill('项目草稿');
   await page.locator('.history-more').click();
   await row('older').waitFor();
@@ -316,7 +326,23 @@ try{
   await prompt.fill('归档前的草稿');
   const notify=(method,params)=>page.evaluate(([method,p])=>window.__codexWebuiDebug.notify(method,p),[method,params]);
   await notify('thread/readState/changed',{threadId:'first',readState:{revision:'v2',firstUnread:{}}});
-  await page.locator('.thread-item.thread-unread[data-id="first"]').waitFor();
+  const dot=page.locator('.thread-item.thread-unread[data-id="first"]');
+  assert.equal(await dot.count(),0);
+  await notify('turn/completed',{threadId:'first',turn:{id:'background',status:'completed',items:[]}});
+  await dot.waitFor();
+  const all=page.getByRole('button',{name:/^(全部已读|Mark all read)$/});
+  await page.click('#sidebarSearchButton');
+  await page.fill('#threadSearch','older');
+  await all.click();
+  assert.equal(await page.inputValue('#threadSearch'),'older');
+  await page.click('#sidebarSearchClose');
+  await row('first').waitFor();
+  await dot.waitFor({state:'detached'});
+  assert.equal(await prompt.inputValue(),'归档前的草稿');
+  assert.equal(address().get('thread'),'older');
+  await all.click();
+  await notify('turn/completed',{threadId:'first',turn:{id:'later',status:'completed',items:[]}});
+  await dot.waitFor();
   await notify('thread/archived',{threadId:'older'});
   await row('older').waitFor({state:'detached'});
   await notify('thread/unarchived',{threadId:'older'});
@@ -336,6 +362,45 @@ try{
   assert.equal(address().get('thread'),'older');
   assert(!await page.locator('#composer').evaluate(el=>el.inert));
   console.log('PASS retry opens requested conversation and releases composer');
+  first.cageLastWriter='two';
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await asWriter.waitFor();
+  await prompt.fill('private draft');
+  page.once('dialog',dialog=>dialog.accept());
+  await asWriter.press('Enter');
+  await page.waitForURL(url=>url.searchParams.get('account')==='two');
+  await page.locator('.user-message').waitFor();
+  assert.equal(address().get('thread'),'first');
+  assert.equal(address().get('threadOwner'),'default');
+  assert.equal(await page.locator('#threadTitle').innerText(),'任务 first');
+  assert.equal(await asWriter.count(),0);
+  assert.notEqual(await prompt.inputValue(),'private draft');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}
+
+// A native unread position is not evidence of a new reply in this browser.
+import {workbench} from './offline-workbench.mjs';
+const reply=id=>({id,status:'completed',items:[{id:'item-'+id,type:'agentMessage',text:'Answer '+id}]});
+const readingThread={id:'reader',cwd:'/workspace',name:'Reader',status:{type:'idle'},turns:[reply('one')],cageLastReply:{id:'one',at:1}};
+await workbench({handle(method){
+  if(method==='thread/list')return {data:[readingThread],readStates:{reader:{revision:'account',firstUnread:{}}}};
+  if(['thread/read','thread/resume'].includes(method))return {thread:readingThread};
+  if(method==='thread/turns/list')return {data:readingThread.turns.slice().reverse()};
+}},async({page,calls,notify})=>{
+  const row=page.locator('.thread-item[data-id="reader"]');
+  await row.waitFor();
+  const dot=page.locator('.thread-unread[data-id="reader"]');
+  assert.equal(await dot.count(),0);
+  readingThread.turns.push(reply('two'));
+  readingThread.cageLastReply={id:'two',at:2};
+  notify('turn/completed',{threadId:'reader',turn:{...reply('two'),completedAt:2}});
+  await dot.waitFor();
+  await row.locator('.thread-name').click();
+  await page.getByText('Answer two',{exact:true}).waitFor();
+  await dot.waitFor({state:'detached'});
+  await page.reload();
+  await row.waitFor();
+  assert.equal(await dot.count(),0);
+  assert(!calls.some(c=>c.method==='thread/readState/update'));
+});

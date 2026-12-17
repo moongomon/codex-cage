@@ -10,6 +10,10 @@ Use the switcher at the bottom left to compare remaining five-hour and weekly qu
 
 After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
 
+Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Continue paused task** in the same tab, even after a refresh. This sends a new message in the same conversation asking Codex to check existing results before continuing. **Stop** ends the turn without offering continuation.
+
+A blue dot indicates a new reply in this browser. Open the conversation to clear it, or mark it manually from the context menu. Choose **Mark all read** next to **Projects** to clear all dots recorded in this browser, including conversations outside the search results and in collapsed groups. Tabs and accounts on the same site share reading progress. Clearing site data resets it.
+
 <details>
 <summary>View the account switcher</summary>
 

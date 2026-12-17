@@ -170,3 +170,14 @@ fault('separate pages and partial search suppress superseded versions even after
   check.deepEqual(await currentRows(page,fallback),[]);
   await check.rejects(currentRows(page,async()=>({thread:{...old,id:'another'}})),/会话已变化/);
 }));
+
+rules('sidebar reply marker uses only the last completed answer, without message text',()=>temporary(async home=>{
+  const db=new Database(home+'/thread_history_1.sqlite');
+  db.exec(`CREATE TABLE thread_turns(thread_id,turn_id,completed_at,rollout_ordinal,status,final_agent_item_id);
+    INSERT INTO thread_turns VALUES ('a','first',10,1,'completed','private'),
+      ('a','second',10,2,'completed','private'),('a','third',11,3,'interrupted','private'),
+      ('a','fourth',12,4,'completed',NULL),('b','other',13,1,'completed','private');`);
+  db.close();
+  const rows=await currentRows([{id:'a'},{id:'empty'}],check.fail,home+'/sessions');
+  check.deepEqual(rows,[{id:'a',cageLastReply:{id:'second',at:10}},{id:'empty',cageLastReply:null}]);
+}));

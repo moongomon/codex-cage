@@ -2,6 +2,12 @@
 export const remoteHost=globalThis.__cageRemote||null;
 export const accounts = globalThis.__cageAccounts || null;
 
+export function otherThreadWriter(thread,directory=accounts){
+  const id=thread.cageLastWriter||thread.cageOwner;
+  if(!directory||!id||id===directory.current.id)return null;
+  return directory.profiles.find(profile=>profile.id===id)??null;
+}
+
 export function threadWriter(thread,directory=accounts){
   if(!directory)return null;
   const id=thread.cageLastWriter||thread.cageOwner||directory.current.id;

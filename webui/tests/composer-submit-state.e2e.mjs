@@ -205,3 +205,49 @@ await workbench({locale:'zh-CN',thread:alpha,handle:async(method,params)=>{
   const sent=calls.filter(call=>call.method==='turn/start');
   if(sent.length!==1||sent[0].params.threadId!=='a')throw Error('Navigation changed delivery');
 });
+
+for(const outcome of ['resume','newer','stop','finished','disconnect']){
+  const turn={id:'busy',status:'inProgress',items:[]};
+  const thread={id:'pause-test',cwd:'/workspace',status:{type:'active'},turns:[turn]};
+  const held=Promise.withResolvers();
+  await workbench({thread,viewport:{width:390,height:800},handle:async method=>{
+    if(method==='turn/interrupt'&&outcome==='disconnect')await new Promise(()=>{});
+    if(method==='turn/start')await held.promise;
+  }},async({page,calls,notify})=>{
+    const resume=page.locator('#continueTurn');
+    const count=method=>calls.filter(c=>c.method===method).length;
+    await page.click(outcome==='stop'?'#sendButton':'#pauseTurn');
+    await waitFor(()=>count('turn/interrupt')===1);
+    if(await resume.isVisible())throw Error('Unconfirmed pause');
+    thread.status.type='idle';
+    turn.status=outcome==='finished'?'completed':'interrupted';
+    if(outcome==='disconnect'){
+      await page.evaluate(()=>window.__codexWebuiDebug.state.ws.close());
+      await page.waitForFunction(()=>window.__codexWebuiDebug.state.transport==='sse');
+      await page.reload();
+      await resume.waitFor();
+      if(count('turn/start'))throw Error('Reconnect dispatched a turn');
+      return;
+    }
+    notify('turn/completed',{threadId:thread.id,turn});
+    await page.waitForFunction(()=>!document.querySelector('#sendButton').dataset.turnId);
+    if(['stop','finished'].includes(outcome)){
+      if(await resume.isVisible()||count('turn/start'))throw Error('Unexpected continuation');
+      return;
+    }
+    await resume.waitFor();
+    await page.reload();
+    await resume.waitFor();
+    await page.fill('#prompt','unsent draft');
+    if(outcome==='newer')thread.turns.push({id:'other',status:'completed',items:[]});
+    try{
+      await resume.evaluate(button=>{button.click();button.click()});
+      await waitFor(()=>count('turn/start')>0||resume.isHidden());
+      if(outcome==='resume')await waitFor(()=>count('turn/start')===1);
+    }finally{held.resolve()}
+    await resume.waitFor({state:'hidden'});
+    if(await page.inputValue('#prompt')!=='unsent draft'||count('turn/start')!==(outcome==='resume'?1:0))throw Error('Wrong continuation '+outcome);
+    const start=calls.find(c=>c.method==='turn/start');
+    if(start&&(start.params.threadId!==thread.id||!start.params.input[0].text.includes('继续')))throw Error('Incorrect continuation request');
+  });
+}

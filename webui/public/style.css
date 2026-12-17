@@ -447,7 +447,8 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .composer-footer{min-height:43px;gap:4px;padding:3px 7px 7px}
 .composer-left,.composer-right{gap:3px}
 .composer-circle-button{width:28px;height:28px;display:inline-grid;flex:0 0 28px;place-items:center;border-radius:50%;color:var(--app-text-secondary);line-height:0}
-#enqueue[hidden]{display:none}
+#continueTurn:not([hidden]){align-self:center;margin:4px auto}
+#continueTurn[hidden],#pauseTurn[hidden],#enqueue[hidden]{display:none}
 #enqueue:disabled{opacity:.45;cursor:default}
 .composer-circle-button:hover{background:var(--app-hover);color:var(--app-text)}
 .composer-circle-button .icon-slot{width:16px;height:16px;min-width:16px}
@@ -670,7 +671,10 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .sidebar-row:hover,.sidebar-row:focus-within{background:var(--app-hover);color:var(--app-text)}
 .new-task{font-size:14px;font-weight:500;color:var(--app-text)}
 .sidebar-scroll{min-height:0;flex:1;overflow-y:auto;padding:16px 8px 8px;scrollbar-width:thin;scrollbar-color:var(--app-border-default) transparent}
-.projects-button{margin-bottom:8px;color:var(--app-text)}
+.project-actions{display:flex;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.project-actions .projects-button{width:auto;flex:1 0 auto;color:var(--app-text)}
+#markAllRead{width:auto;margin-left:auto;gap:4px;font-size:12px;white-space:nowrap}
+#markAllRead .icon-slot,#markAllRead svg{width:14px;height:14px;min-width:14px}
 .projects-button .icon-slot,.projects-button .icon-slot svg{width:16px;height:16px;min-width:16px}
 .thread-list{min-height:0;overflow:visible;padding:0;scrollbar-color:var(--app-border-default) transparent}
 .sidebar-project-group{display:flex;flex-direction:column;gap:1px}
@@ -690,11 +694,12 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .thread-item.active{background:var(--app-selection);color:var(--app-text)}
 .thread-item .thread-working-spinner{position:absolute;left:12px;width:12px;height:12px}
 .thread-working-spinner[hidden]{display:none}
-.thread-delete{display:flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--app-text-secondary);opacity:0;cursor:pointer}
-.thread-item:hover .thread-delete,.thread-item:focus-within .thread-delete{opacity:1}
-.thread-delete:is(:hover,:focus-visible){background:var(--app-hover);color:var(--app-danger)}
-.thread-options:is(:hover,:focus-visible){color:var(--app-text)}
-.thread-delete .icon-slot,.thread-delete svg{width:14px;height:14px}
+:is(.thread-delete,.thread-open-writer){display:flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--app-text-secondary);opacity:0;cursor:pointer}
+.thread-item:hover :is(.thread-delete,.thread-open-writer),.thread-item:focus-within :is(.thread-delete,.thread-open-writer){opacity:1}
+:is(.thread-delete,.thread-open-writer):is(:hover,:focus-visible){background:var(--app-hover);color:var(--app-danger)}
+.thread-item:has(.thread-meta):has(.thread-open-writer){grid-template-columns:minmax(0,1fr) repeat(3,auto)}
+:is(.thread-options,.thread-open-writer):is(:hover,:focus-visible){color:var(--app-text)}
+:is(.thread-delete,.thread-open-writer) .icon-slot,:is(.thread-delete,.thread-open-writer) svg{width:14px;height:14px}
 .thread-name{font-size:14px;line-height:20px}
 .thread-item:has(.thread-meta){display:grid;height:48px;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:24px 18px;align-content:center;row-gap:0}
 .thread-meta{grid-row:2;grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--app-text-secondary)}
@@ -1138,8 +1143,8 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
   outline:2px solid var(--control-focus);outline-offset:-2px
 }
 .thread-name{background:none;text-align:left;color:inherit;padding:0;height:100%}
-.thread-delete{width:26px;height:26px;flex-basis:26px}
-.thread-delete[hidden]{display:none}
+:is(.thread-delete,.thread-open-writer){width:26px;height:26px;flex-basis:26px}
+:is(.thread-delete,.thread-open-writer)[hidden]{display:none}
 .thread-item{gap:3px}
 #settingsPlaceholderDescription:not([hidden]){
   display:block;margin:12px 0;line-height:1.6;color:var(--app-text-secondary);overflow-wrap:anywhere
@@ -1154,8 +1159,8 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
   .thread-item,.sidebar-project-row,.sidebar-row{height:42px}
   .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*54px)}
   .thread-item:has(.thread-meta){height:54px;grid-template-rows:30px 18px}
-  .thread-item:has(.thread-meta) .thread-delete{height:30px}
-  .thread-delete{opacity:1;flex-basis:36px;height:36px;width:36px}
+  .thread-item:has(.thread-meta) :is(.thread-delete,.thread-open-writer){height:30px}
+  :is(.thread-delete,.thread-open-writer){opacity:1;flex-basis:36px;height:36px;width:36px}
   .sidebar-project-chevron{opacity:1}
   .cage-menu .cage-action,.tool-row .cage-action,.tool-stack :is(select,input:not([type=checkbox])){min-height:36px}
   .tool-stack :is(input,select,textarea),#browserUrl,#threadSearch,#settingsSearch,#folderPathInput,#prompt{font-size:16px}
