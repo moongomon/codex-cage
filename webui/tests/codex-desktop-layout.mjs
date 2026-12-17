@@ -32,6 +32,13 @@ const result={
   productLabel:await box('#productModeButton strong'),
   projectRow:await box('.sidebar-project-row'),
   firstThread:await box('.thread-item'),
+  threadDetails:await page.locator('.thread-item').first().evaluate(row=>{
+    const name=row.querySelector('.thread-name').getBoundingClientRect();
+    const time=row.querySelector('.thread-meta time');
+    if(!time?.dateTime||!time.textContent.trim())return false;
+    const stamp=time.getBoundingClientRect();
+    return stamp.width>0&&stamp.height>0&&name.bottom<=stamp.top&&stamp.bottom<=row.getBoundingClientRect().bottom;
+  }),
   footer:await box('.sidebar-footer-row'),
   projectGroups:await page.locator('.sidebar-project-group').count(),
   expandedProjects:await page.locator('.sidebar-project-row[aria-expanded="true"]').count(),
@@ -54,7 +61,8 @@ const valid=result.title?.includes('What can I help with in')
   &&result.search.height===32
   &&result.productLabel.fontSize===17
   &&result.projectRow.height===30
-  &&result.firstThread.height===30
+  &&result.firstThread.height===48
+  &&result.threadDetails
   &&result.footer.height===46
   &&result.accountButton.height===30
   &&result.newTask.paddingLeft===8

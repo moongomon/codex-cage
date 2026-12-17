@@ -75,7 +75,7 @@ test('only completed user preferences and project decisions are captured, once',
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {dirname,resolve} from 'node:path';
-test('real stdio MCP exposes read-only global recall and respects shared off switch',()=>fixture(async(a,b)=>{
+test('real stdio MCP exposes global tools and respects shared off switch',()=>fixture(async(a,b)=>{
   const client=new Client({name:'test',version:'1'});
   const transport=new StdioClientTransport({command:process.execPath,args:[resolve(import.meta.dir,'../memory-stdio.js')],
     env:{HOME:dirname(dirname(a.socket))}});
@@ -83,7 +83,7 @@ test('real stdio MCP exposes read-only global recall and respects shared off swi
     await a.change({action:'add',scope:'global',text:'global preference'});
     await a.change({action:'add',scope:'project',target:'/demo',text:'private project'});
     await client.connect(transport);
-    expect((await client.listTools()).tools.map(t=>t.name)).toEqual(['memory_search']);
+    expect((await client.listTools()).tools.map(t=>t.name)).toEqual(['memory_search','memory_list','memory_add','memory_update','memory_delete']);
     const query=async()=>JSON.parse((await client.callTool({name:'memory_search',arguments:{query:'preference'}})).content[0].text);
     expect(await query()).toEqual([{scope:'global',text:'global preference'}]);
     await b.change({action:'provider',provider:'off'});
@@ -116,6 +116,12 @@ test('Unix MCP replaces storage for every worker without copying or falling back
     expect((await a.change({action:'provider',provider:'socket'})).items).toEqual([]);
     await b.change({action:'add',scope:'global',text:'new'});
     expect((await a.recall({threadId:'t',query:''})).map(r=>r.text)).toEqual(['new']);
+    await withTools(b,async call=>{
+      expect(await call('search',{query:'new'})).toEqual([{scope:'global',text:'new'}]);
+      await expect(call('add',{text:'unwanted'})).rejects.toThrow();
+      await expect(call('list')).rejects.toThrow();
+      expect(items.map(r=>r.text)).toEqual(['new']);
+    });
     delay=true;
     const pending=a.recall({threadId:'t',query:''});
     await received.promise;
@@ -153,4 +159,225 @@ test('ignore history noise and keep one durable rule per topic with manual overr
   await send('本项目统一使用 npm');
   expect((await list()).map(r=>r.text)).toEqual(['手动规则']);
   expect((await a.recall({cwd:'/other',threadId:'other',query:'手动规则'}))).toEqual([]);
+}));
+
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {searchServer} from '../memory-mcp.js';
+import * as fc from 'fast-check';
+
+async function withTools(worker,run){
+  const [left,right]=InMemoryTransport.createLinkedPair();
+  const server=searchServer(worker),client=new Client({name:'fixture',version:'1'});
+  await server.connect(left);
+  try{
+    await client.connect(right);
+    await run(async(name,args={})=>{
+      const reply=await client.callTool({name:'memory_'+name,arguments:args});
+      if(reply.isError)throw Error(reply.content[0].text);
+      return JSON.parse(reply.content[0].text);
+    });
+  }finally{await client.close();await server.close()}
+}
+
+test('global MCP checks scope, enabled state and stale revisions for both mutations',()=>fixture(async(a,b)=>{
+  await withTools(a,async call=>{
+    for(const [scope,target] of [['global',''],['project','/demo'],['session','demo']]){
+      for(const enabled of [true,false])for(const stale of [true,false])for(const op of ['update','delete']){
+        const text=[scope,enabled,stale,op].join(' ');
+        const {items:before}=await b.change({action:'add',scope,target,text,enabled});
+        const {id,version}=before[0];
+        const allowed=scope==='global'&&enabled;
+        expect((await call('list',{query:text})).items.length).toBe(Number(allowed));
+        const change=call(op,{id,version:version+Number(stale),...(op==='update'?{text:text+' changed'}:{})});
+        if(allowed&&!stale)await change;
+        else await expect(change).rejects.toThrow();
+        const {items:after}=await b.change({action:'list'});
+        if(!allowed||stale)expect(after).toEqual(before);
+        else expect(after).toEqual(op==='delete'?before.slice(1):[{...before[0],version:version+1,text:text+' changed'},...before.slice(1)]);
+      }
+    }
+    for(const args of [{scope:'global',text:'x'},{text:'password=example'},{text:' '},{text:'x'.repeat(601)},{text:'a\0b'},{target:'other',text:'x'}])
+      await expect(call('add',args)).rejects.toThrow();
+    for(const id of ['1',0,-1,1.1,2**53])await expect(call('delete',{id,version:1})).rejects.toThrow();
+  });
+}));
+
+test('generated global notes round trip across MCP clients without duplication or unrelated search results',()=>fixture(async(a,b)=>{
+  await withTools(a,async write=>withTools(b,async read=>{
+    await write('add',{text:'unrelated pinned note'});
+    await fc.assert(fc.asyncProperty(fc.string({maxLength:30}),async suffix=>{
+      const text=('莲 '+suffix).trim();
+      const {id,version}=await write('add',{text});
+      expect(await read('add',{text})).toEqual({id,version,text,changed:false});
+      expect(await read('search',{query:'莲'})).toEqual([{scope:'global',text}]);
+      expect(await read('list',{query:'莲'})).toEqual({items:[{id,version,text}],nextBeforeId:null});
+      await read('delete',{id,version});
+      expect(await write('search',{query:'莲'})).toEqual([]);
+    }),{seed:81022,numRuns:50});
+    for(let i=0;i<21;i++)await write('add',{text:'page '+i});
+    const first=await read('list',{query:'PAGE'});
+    expect(first.items.length).toBe(20);
+    const last=await read('list',{query:'page',beforeId:first.nextBeforeId});
+    expect(last.items.map(i=>i.text)).toEqual(['page 0']);
+    expect(last.nextBeforeId).toBeNull();
+  }));
+}));
+
+test('MCP writer lock, stale update, restart and shared switches fail closed',()=>fixture(async(a,b)=>{
+  await withTools(a,async call=>{
+    const {id,version}=await call('add',{text:'original'});
+    a.store.db.exec('PRAGMA busy_timeout=15');
+    b.store.db.exec('BEGIN IMMEDIATE');
+    try{await expect(call('update',{id,version,text:'blocked'})).rejects.toThrow()}
+    finally{b.store.db.exec('ROLLBACK')}
+    const next=await call('update',{id,version,text:'updated'});
+    await expect(call('delete',{id,version})).rejects.toThrow();
+    await b.change({action:'switch',enabled:false});
+    await expect(call('delete',{id,version:next.version})).rejects.toThrow();
+    await b.change({action:'switch',enabled:true});
+    await b.change({action:'provider',provider:'off'});
+    await expect(call('add',{text:'blocked'})).rejects.toThrow();
+    await b.change({action:'provider',provider:'builtin'});
+  });
+  const fresh=new MemoryService(dirname(dirname(b.socket)));
+  try{await withTools(fresh,async call=>{
+    const {items}=await call('list');
+    expect(items.map(x=>x.text)).toEqual(['updated']);
+    const [{id,version}]=items;
+    await call('delete',{id,version});
+    expect((await a.change({action:'list'})).items).toEqual([]);
+  })}finally{fresh.store.db.close()}
+}));
+
+import {rank} from '../memory-ranking.js';
+const axis=i=>{const v=new Float32Array(384);v[i]=1;return v};
+
+test('fusion rewards agreement, preserves exact identifiers and keeps unrelated pins out of active search',()=>{
+  const rows=['ready amber','ready','gold','unrelated','build-42','RAM'].map((text,id)=>({
+    id,text,scope:'global',vector:axis(id===0||id===2?0:1),pinned:id===3
+  }));
+  const find=(query,pins=false,v=axis(0))=>rank(rows,query,v,pins).map(r=>r.text);
+  expect(find('ready status')).toEqual(['ready amber','ready','gold']);
+  expect(find('build-42 status')[0]).toBe('build-42');
+  expect(find('a',true,null)).toEqual(['unrelated']);
+  expect(find('missing',false,null)).toEqual([]);
+  expect(find('missing',true,null)).toEqual(['unrelated']);
+  expect(find('missing',false,axis(0))).toEqual(['gold','ready amber']);
+});
+
+test('generated fusion is stable, bounded and duplicate free across input orders',()=>{
+  fc.assert(fc.property(fc.array(fc.nat(15),{maxLength:60}),keys=>{
+    const rows=keys.map((k,id)=>({id,scope:'global',text:'tag '+k,pinned:k%2,vector:axis(k%3)}));
+    const result=rank(rows,'tag',axis(0),true);
+    expect(result).toEqual(rank(rows.reverse(),'tag',axis(0),true));
+    expect(new Set(result.map(r=>r.text)).size).toBe(Math.min(new Set(keys).size,8));
+  }),{seed:4172,numRuns:80});
+});
+
+test('vectors share one cache and late inference cannot resurrect changed, deleted or disabled notes',()=>fixture(async(a,b)=>{
+  const add=async text=>(await b.change({action:'add',scope:'global',text})).items[0];
+  await add('privacy');
+  const count=()=>a.store.db.query('SELECT count(*) n FROM note_vectors').get().n;
+  let calls=[];
+  a.store.embed=b.store.embed=async texts=>{calls.push(texts);return texts.map(()=>axis(0))};
+  await b.change({action:'add',scope:'project',target:'/hidden',text:'excluded'});
+  const search=async worker=>worker.recall({query:'avoid disclosure',search:true});
+  expect((await search(a))[0].text).toBe('privacy');
+  await search(b);
+  expect(calls).toEqual([['avoid disclosure','privacy'],['avoid disclosure']]);
+  expect(count()).toBe(1);
+  const row=(await b.change({action:'list'})).items.find(r=>r.scope==='global');
+  await b.change({...row,action:'edit',text:'new'});
+  expect(count()).toBe(0);
+  for(const action of ['edit','delete','disable','provider']){
+    const {id,version}=await add('pending '+action);
+    const gate=Promise.withResolvers();
+    a.store.embed=async texts=>{await gate.promise;return texts.map(()=>axis(0))};
+    const pending=search(a);
+    if(action==='disable')await b.change({action:'switch',enabled:false});
+    else if(action==='provider')await b.change({action:'provider',provider:'off'});
+    else await b.change({action,id,version,text:'changed',enabled:true});
+    gate.resolve();
+    expect((await pending).some(r=>r.text==='pending '+action)).toBe(false);
+    expect(a.store.db.query('SELECT note FROM note_vectors WHERE note=?').get(id)).toBeNull();
+    if(action==='provider')await b.change({action:'provider',provider:'builtin'});
+    if(action==='disable')await b.change({action:'switch',enabled:true});
+  }
+  a.store.embed=()=>{throw Error('encoder offline')};
+  expect((await a.recall({query:'changed'}))[0].text).toBe('changed');
+}));
+
+import {BackgroundRecall} from '../memory-background.js';
+const trigger=(service,background,query='SKU_9876')=>service.attach({
+  threadId:'physical',cwd:'/demo',input:[{type:'text',text:query}]
+},background).then(p=>JSON.parse(p.additionalContext?.localMemory?.value??'[]').map(x=>x.text));
+
+test('background recall: saturation retains the oldest identifier behind unrelated pins and survives restart',()=>fixture(async(a,b)=>{
+  const db=a.store.db;
+  db.transaction(()=>{
+    const add=db.query("INSERT INTO notes(scope,target,text) VALUES('global','',?)");
+    add.run('SKU_9876 oldest');
+    const pin=db.query('INSERT INTO pins VALUES(?)');
+    for(let i=0;i<2500;i++)pin.run(add.run('SKU_98760 unrelated '+i).lastInsertRowid);
+  })();
+  const bg=new BackgroundRecall(dirname(dirname(b.socket)),join(import.meta.dir,'../memory-worker.js'),1);
+  try{
+    for(let round=0;round<2;round++){
+      const responses=await Promise.all(Array.from({length:8},()=>trigger(b,bg)));
+      for(const rows of responses){
+        expect(rows[0]).toBe('SKU_9876 oldest');
+        expect(rows.length).toBe(8);
+      }
+      bg.close();
+      expect(bg.pending.size).toBe(0);
+    }
+    db.exec('DELETE FROM notes WHERE id=1');
+    expect(await trigger(b,bg)).not.toContain('SKU_9876 oldest');
+    expect(db.query('PRAGMA integrity_check').get().integrity_check).toBe('ok');
+  }finally{bg.close()}
+}));
+
+test('background lifecycle: reply and timeout across scope, edits, switches, rebinding and capture',()=>fixture(async(a,b)=>{
+  for(const fallback of [false,true])for(const action of ['keep','edit','delete','disable','provider','rebind','capture']){
+    const db=a.store.db;
+    db.exec('DELETE FROM notes; DELETE FROM roots');
+    await b.change({action:'switch',enabled:true});
+    await b.change({action:'capture',capture:true});
+    const note={scope:'session',text:'SKU_9876 original',target:'physical'};
+    const [{id,version}]=(await b.change({action:'add',...note})).items;
+    const gate=Promise.withResolvers();
+    const pending=trigger(a,{run:()=>gate.promise});
+    if(action==='provider'){
+      await b.change({action:'provider',provider:'off'});
+      await b.change({action:'provider',provider:'builtin'});
+    }
+    if(action==='rebind')b.store.root('physical','other');
+    if(action==='disable')await b.change({action:'switch',enabled:false});
+    if(action==='capture')await b.change({action:'capture',capture:false});
+    if(['edit','delete'].includes(action))await b.change({action,id,version,text:'different',enabled:true});
+    gate.resolve(fallback?null:[note,{scope:'project',text:'wrong scope'}]);
+    expect(await pending).toEqual(['keep','capture'].includes(action)?[note.text]:[]);
+  }
+}));
+
+test('shared snapshot: generated edits never reuse cross-scope or rolled-back data',()=>fixture(async(a,b)=>{
+  a.store.embed=async()=>null;
+  await fc.assert(fc.asyncProperty(fc.array(fc.integer({min:0,max:3}),{minLength:2,maxLength:12}),async steps=>{
+    const db=b.store.db;
+    db.exec('DELETE FROM notes');
+    const targets=['/demo','/other'];
+    for(const step of steps){
+      const writer=step<2?db:a.store.db;
+      writer.exec('DELETE FROM notes');
+      writer.query("INSERT INTO notes(scope,target,text) VALUES('project',?,?)").run(targets[step%2],'SKU_9876 '+step);
+      const expected=step%2?[]:['SKU_9876 '+step];
+      expect(await trigger(a)).toEqual(expected);
+      expect(await trigger(a)).toEqual(expected);
+    }
+  }),{seed:7912,numRuns:24});
+  const db=a.store.db;
+  db.exec("BEGIN; INSERT INTO notes(scope,target,text) VALUES('global','','rollback-marker')");
+  expect(await trigger(a,null,'rollback-marker')).toContain('rollback-marker');
+  db.exec('ROLLBACK');
+  expect(await trigger(a,null,'rollback-marker')).not.toContain('rollback-marker');
 }));

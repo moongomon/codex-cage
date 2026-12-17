@@ -25,6 +25,75 @@ export function matchShortcut(event,bindings){
   if(event.isComposing||event.repeat||event.altKey||!event.shiftKey||!(event.metaKey||event.ctrlKey))return;
   return Object.keys(bindings).find(action=>bindings[action]&&event.code==='Key'+bindings[action]);
 }
+function memoryLearning({enabled,candidates=[],pending=0,error},update,labels,targets,t,available){
+  const panel=node('section',null,'memory-learning');
+  const controls=row(node('strong','Automatic learning'),button(enabled?'Disable learning':'Enable learning',()=>{
+    if(!enabled||confirm(t('Stop learning on all shared workstations and clear unconfirmed observations? Saved memories will remain.')))
+      return update({action:'learningSwitch',enabled:!enabled});
+  }));
+  panel.append(controls,node('small','Analyze repeated preferences locally across shared accounts. Suggestions stay out of model context until saved.'));
+  if(error)panel.append(node('small',error==='pressure'?'Learning paused while the host is busy.':
+    error==='unavailable'?'Learning is temporarily unavailable.':ui`${error}`));
+  if(enabled&&!available)panel.append(node('small','Learning is paused. Enable automatic capture and recall to resume.'));
+  if(enabled&&available)controls.append(button('Review recent history',()=>{
+    if(confirm(t('Review user messages from the last 30 days locally? Only unarchived CLI, VS Code and appServer conversations on this workstation are included. Forks, temporary conversations, scheduled tasks and messages without reliable timestamps are skipped. Eligible preferences may be saved automatically.')))
+      return update({action:'historyReview',days:30});
+  }));
+  if(!enabled&&!candidates.length&&!pending)return panel;
+  const heading=row(node('strong','Memories to review'),ui`${candidates.length}`,node('small',ui`Waiting for processing ${pending}`));
+  panel.append(heading);
+  if(candidates.length||pending)heading.append(button('Clear suggestions',()=>{
+    if(confirm(t('Clear all suggestions and observations on shared workstations? Saved memories will remain.')))
+      return update({action:'candidateClear'});
+  }));
+  if(!candidates.length)panel.append(node('small','No suggestions yet'));
+  function suggestion({id,text,scope,target,count,state,evidence=[]}){
+    const card=node('article');
+    const meta=row(node('small',labels[scope]),ui`${target}`,node('small',ui`Independent conversations ${count}`));
+    if(state==='conflict')meta.prepend(node('strong','Review conflict'));
+    if(state==='confirm')meta.prepend(node('strong','Ready for review'));
+    if(state==='observing')meta.prepend(node('small','Collecting evidence'));
+    card.append(meta,node('div',ui`${text}`));
+    if(state==='conflict')card.append(node('small','Saving or declining closes all suggestions on this topic. Check existing notes first.'));
+    if(evidence.length)card.append(group('View evidence',...evidence.map(value=>{
+      const stamp=new Date(value);
+      return node('div',ui`${Number.isFinite(stamp.getTime())&&stamp.toISOString()===value?stamp:value}`);
+    })));
+    const actions=row(button('Save memory',()=>update({action:'candidateSave',id,text,scope,target})),
+      button('Edit',()=>{
+        const editor=field('Edit suggestion',text,'textarea');
+        editor.maxLength=600;
+        const available={...targets,[scope]:target};
+        const select=choice('Memory scope',Object.entries(labels).filter(([k])=>k==='global'||available[k]),scope);
+        const destination=node('small');
+        select.onchange=()=>destination.replaceChildren(ui`${available[select.value]}`);
+        select.onchange();
+        const form=node('div');
+        form.append(editor,row(select,destination),row(button('Save memory',()=>update({
+          action:'candidateSave',id,text:editor.value,scope:select.value,target:available[select.value]
+        })),button('Cancel',()=>form.replaceWith(actions))));
+        actions.replaceWith(form);
+        editor.focus();
+      }),
+      button('Do not suggest again',()=>{
+        if(confirm(t('Decline this suggestion across all shared workstations and prevent future suggestions on this topic?')))
+          return update({action:'candidateReject',id});
+      }));
+    card.append(actions);
+    return card;
+  }
+  let offset=0;
+  function more(){
+    next.remove();
+    panel.append(...candidates.slice(offset,offset+10).map(suggestion));
+    offset+=10;
+    if(offset<candidates.length)panel.append(next);
+  }
+  const next=button('Show more suggestions',more);
+  more();
+  return panel;
+}
+
 export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,foreign,settings,activeTurn}){
   const key=preferenceKey('workspace-appearance');
   const defaults={find:'F',voice:'V',prefs:'U',tasks:'T'};
@@ -92,73 +161,96 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
     const summary=container.querySelector('summary');
     const call=params=>rpc('host/memory',params);
     const targets={global:'',project:thread?.cwd,session:thread?.cageRoot||thread?.id};
-    const labels={global:'全局',project:'项目',session:'会话'};
-    function render({enabled,items,provider="builtin",capture=true,error}){
-      const update=async p=>render(await call(p));
-      const source=choice('记忆服务',[['builtin','内置本地 MCP'],['socket','自定义本地 MCP'],['off','关闭记忆']],provider);
-      const switcher=row(source,button('应用服务',()=>update({action:'provider',provider:source.value})));
-      const hint=node('small','切换对所有共享工作站生效。自定义服务需通过 ~/.cage-memory/provider.sock 提供兼容接口，不会搬移旧记忆。');
+    const labels={global:'Global',project:'Project',session:'Session'};
+    const t=globalThis.__codexWebuiI18n.t;
+    async function update(params){
+      if(container.inert)return;
+      container.inert=true;
+      try{
+        render(await call(params));
+        if(params.action==='historyReview'){
+          const status=node('small','History reviewed. Refresh to see the latest learning results.');
+          status.setAttribute('role','status');
+          container.querySelector('.memory-learning')?.prepend(status);
+        }
+      }
+      finally{container.inert=false}
+    }
+    function render({enabled,items,provider="builtin",capture=true,error,learning}){
+      if(provider!=='builtin')learning=null;
+      const pause=()=>!learning?.enabled||!enabled||!capture||
+        confirm(t('This pauses learning and clears pending suggestions on all shared workstations. Continue?'));
+      const source=choice('Memory service',[['builtin','Built-in local MCP'],['socket','Custom local MCP'],['off','Disable memory']],provider);
+      const switcher=row(source,button('Apply service',()=>(source.value==='builtin'||pause())&&update({action:'provider',provider:source.value})));
+      const hint=node('small','This setting applies to all shared workstations. A custom service must provide a compatible interface at ~/.cage-memory/provider.sock. Existing notes stay in place.');
       if(error||provider==='off'){
-        container.replaceChildren(summary,switcher,hint,node('small',error||'记忆已关闭'));
+        container.replaceChildren(summary,switcher,hint,node('small',error?ui`${error}`:'Memory is off'));
         return;
       }
-      const scope=choice('记忆范围',Object.entries(labels).filter(([k])=>k==='global'||targets[k]),'global');
-      const content=field('记忆内容','','textarea');
+      const scope=choice('Memory scope',Object.entries(labels).filter(([k])=>k==='global'||targets[k]),'global');
+      const content=field('Memory text','','textarea');
       content.maxLength=600;
-      const search=field('搜索记忆');
+      const search=field('Search memories');
       const list=node('div');
       function filter(){
         list.replaceChildren();
         for(const item of items){
           const {id,version,text,target,scope,enabled}=item;
           if(!(text+' '+target).toLowerCase().includes(search.value.toLowerCase()))continue;
-          const body=node('div',text);
+          const body=node('div',ui`${text}`);
           body.style.whiteSpace='pre-wrap';
           const card=node('div');
           card.style.cssText='padding:10px 0;border-bottom:1px solid #8884;overflow-wrap:anywhere';
-          const actions=row(button('编辑',()=>{
-            const editor=field('修改记忆',text,'textarea');
+          const actions=row(button('Edit',()=>{
+            const editor=field('Edit memory',text,'textarea');
             editor.maxLength=600;
-            body.replaceChildren(editor,row(button('保存',()=>update({action:'edit',id,version,text:editor.value,enabled})),
-              button('取消',()=>{body.textContent=text})));
+            body.replaceChildren(editor,row(button('Save',()=>update({action:'edit',id,version,text:editor.value,enabled})),
+              button('Cancel',()=>{body.replaceChildren(ui`${text}`)})));
             editor.focus();
-          }),button(enabled?'停用':'启用',()=>update({action:'edit',id,version,text,enabled:!enabled})),
-          button('删除',()=>{if(confirm('删除这条共享记忆？'))return update({action:'delete',id,version})}));
-          actions.append(button(item.pinned?'改为按需召回':'优先召回',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
-          card.append(node('small',ui`${item.automatic?'自动':'手动'} ${labels[scope]} ${target}${enabled?null:' 已停用'}`),body,actions);
+          }),button(enabled?'Disable':'Enable',()=>update({action:'edit',id,version,text,enabled:!enabled})),
+          button('Delete',()=>{if(confirm(t('Delete this shared memory?')))return update({action:'delete',id,version})}));
+          actions.append(button(item.pinned?'Recall as needed':'Prioritize recall',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
+          const learned=learning?.autoIds?.includes(id);
+          if(learned)actions.append(button('Undo automatic save',()=>{
+            if(confirm(t('Remove this learned memory from all shared workstations and prevent it from being learned again?')))
+              return update({action:'autoUndo',id,version});
+          }));
+          card.append(row(node('small',learned?'Learned automatically':item.automatic?'Automatic':'Manual'),
+            node('small',labels[scope]),node('small',ui`${target}`),node('small',enabled?'':'Disabled')),body,actions);
           list.append(card);
         }
-        if(!list.childElementCount)list.append(node('small','暂无匹配的记忆'));
+        if(!list.childElementCount)list.append(node('small','No matching memories'));
       }
       search.oninput=filter;
       filter();
-      const file=field('导入记忆','','file');
+      const file=field('Import memories','','file');
       file.accept='.json';
       file.hidden=true;
       file.onchange=async()=>{
         try{
           const f=file.files[0];
           if(!f)return;
-          if(f.size>256000)throw Error('文件过大。');
+          if(f.size>256000)throw Error(t('File too large.'));
           const items=JSON.parse(await f.text());
-          if(confirm('将这些记忆加入所有共享工作站？'))await update({action:'import',items});
+          if(confirm(t('Add these memories to all shared workstations?')))await update({action:'import',items});
         }catch(e){alert(e.message)}finally{file.value=''}
       };
-      container.replaceChildren(summary,switcher,hint,
-        row(button(capture?'关闭自动写入':'开启自动写入',()=>update({action:'capture',capture:!capture}))),
-        node('small','回合成功后自动保存明确的回答语言、详略、结论顺序、项目包管理器和测试偏好。同一主题只留一条，手动修改或删除后不再自动覆盖。'),
-        node('small','共享工作站直接使用同一本地库。设置页新增的记忆按关键词召回，可改为优先召回。召回的内容会发送给当前模型。输入“记住：内容”可保存全局记忆。'),
-        row(button(enabled?'关闭自动召回':'开启自动召回',()=>update({action:'switch',enabled:!enabled})),
-          button('刷新',()=>update({action:'list'})),button('导入',()=>file.click()),file,
-          button('导出',()=>{
+      const learningView=learning?memoryLearning(learning,update,labels,targets,t,enabled&&capture):document.createDocumentFragment();
+      container.replaceChildren(summary,switcher,hint,learningView,
+        row(button(capture?'Disable automatic capture':'Enable automatic capture',()=>pause()&&update({action:'capture',capture:!capture}))),
+        node('small','After a successful turn, save explicit preferences for language, detail, conclusion order, project package manager and testing. Keep one note per topic and respect manual changes and deletions.'),
+        node('small','Shared workstations use one local database. Built-in recall combines keywords and local semantic matching when available. Recalled notes go to the current model. Use /remember global to pin a note.'),
+        row(button(enabled?'Disable automatic recall':'Enable automatic recall',()=>pause()&&update({action:'switch',enabled:!enabled})),
+          button('Refresh',()=>update({action:'list'})),button('Import',()=>file.click()),file,
+          button('Export',()=>{
             const a=node('a');
             a.download='local-memory.json';
             a.href=URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'}));
             a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-          })),content,row(scope,button('添加记忆',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value}))),search,list);
+          })),content,row(scope,button('Add memory',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value}))),search,list);
     }
-    try{render(await call({action:'list'}))}
-    catch(e){container.append(node('small',ui`无法读取本地记忆 ${e.message}`))}
+    try{await update({action:'list'})}
+    catch(e){container.append(node('small',ui`Could not read local memory ${e.message}`))}
   }
   function settingsControls(container,section){
     if(section==='general'){
@@ -169,9 +261,9 @@ export function sessionTools({panel,state,rpc,preview,open,draft,show,notify,for
       const copy=node('span');
       copy.append(node('strong','语音识别语言'),node('small','浏览器可能使用在线服务识别语音，结果会加入草稿。'));
       voice.append(copy,lang);
-      const memories=group('本地共享记忆');
+      const memories=group('Local shared memory');
       memories.ontoggle=()=>{if(memories.open&&memories.childElementCount===1)void memory(memories,state.active)};
-      container.replaceChildren(node('div','语音与记忆','settings-section-title settings-section-spaced'),voice,memories);
+      container.replaceChildren(node('div','Voice and memory','settings-section-title settings-section-spaced'),voice,memories);
       return;
     }
     if(section==='appearance'){

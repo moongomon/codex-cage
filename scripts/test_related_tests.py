@@ -22,6 +22,16 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_local_retrieval_dependencies(self):
+        for file in ("memory-worker.js", "memory-background.js", "memory-ranking.js", "memory-encoder.js", "memory-encoder.py", "memory-requirements.txt"):
+            self.assertIn("local-memory.test.js", " ".join(self.commands("webui/"+file)))
+
+    def test_memory_guidance_includes_tool_and_storage_checks(self):
+        for path in ("scripts/storage-guidance.md", "scripts/storage_guidance.py"):
+            commands = " ".join(self.commands(path))
+            for suite in ("test_storage_guidance.py", "local-memory.test.js", "memory-model.test.js", "memory-chaos.test.js"):
+                self.assertIn(suite, commands)
+
     def test_card_login_selects_account_tests(self):
         self.assertIn("test_accounts.py", " ".join(self.commands("scripts/card_login.py")))
 
@@ -92,6 +102,7 @@ class Selection(unittest.TestCase):
             self.assertIn(f"resilience/{group}.test.js",commands[0])
         fast = json.loads((selector.WEB / "package.json").read_text())["scripts"]["test:states"]
         self.assertEqual(set(commands[0].split()[2:]), {p for p in fast.split() if p.endswith(".test.js")})
+        self.assertIn("./tests/account-sort.test.js",commands[0])
         self.assertIn("test_enrollment_state_graph",fast)
         self.assertNotIn("turn-working.test.js",commands[0])
         self.assertNotIn("resilience/terminal.test.js",commands[0])

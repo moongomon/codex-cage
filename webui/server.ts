@@ -26,6 +26,8 @@ import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
 import {QuotaHistory} from './quota-history.js';
 import {AccountHealth} from './account-health.js';
+import {BackgroundRecall} from './memory-background.js';
+import {reviewHistory} from './memory-review.js';
 import {MemoryService} from './memory-mcp.js';
 import {Conversations} from "./shared-conversations.js";
 import {editRollouts,currentRows,indexedPaths,matchingRows} from './edit-rollouts.js';
@@ -239,8 +241,58 @@ function sendRaw(message: any) {
   codex!.stdin.write(JSON.stringify(message) + "\n");
 }
 
+const backgroundRecall=new BackgroundRecall(homeDir,join(appRoot,'memory-worker.js'));
 let memory: MemoryService | undefined;
-function localMemory(){return memory ??= new MemoryService(homeDir)}
+function warmMemory(){
+  if(backgroundRecall.worker||!existsSync(join(homeDir,'.cage-memory','memory.sqlite')))return;
+  try{void backgroundRecall.run(null,null)}catch{/* Threads can start without an encoder. */}
+}
+// Idle account containers and the routing hub should not each load a model.
+if(!hub&&!worker)warmMemory();
+function localMemory(){return memory ??= new MemoryService(homeDir,20)}
+let learner:Worker|undefined;
+let learningBusy=false;
+function processLearning(){
+  if(hub||learningBusy||backgroundRecall.pending.size||!existsSync(join(homeDir,'.cage-memory','memory.sqlite')))return;
+  try{
+    if(!learner){
+      learner=new Worker(join(appRoot,'memory-learner-worker.js'));
+      learner.unref();
+      learner.onmessage=({data})=>{
+        learningBusy=false;
+        if(memory)memory.learn.error=typeof data==='string'?data:'';
+        if(data===16)setTimeout(processLearning,25).unref();
+      };
+      learner.onerror=()=>{learner?.terminate();learner=undefined;learningBusy=false};
+    }
+    learningBusy=true;
+    learner.postMessage({home:homeDir});
+  }catch{learningBusy=false}
+}
+if(!hub)setInterval(processLearning,5000).unref();
+async function revertUserTurns(params:any){
+  const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:true});
+  const index=thread.turns.findIndex((turn:any)=>turn.id===params.beforeTurnId);
+  const result=await request('thread/revert',params);
+  if(index>=0)invalidateLearning(params.threadId,thread.turns.slice(index).map((turn:any)=>turn.id));
+  return result;
+}
+async function memoryAction(params:any){
+  const service=localMemory();
+  if(params.action==='historyReview'){
+    if(params.days!==30)throw Error('仅支持最近 30 天。');
+    await reviewHistory(service,request,(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)));
+    processLearning();
+    params={action:'list'};
+  }
+  return service.change(params);
+}
+function invalidateLearning(threadId:string,ids:string[]){
+  try{
+    const service=localMemory();
+    service.invalidate(threadId,ids);
+  }catch{console.warn('Learning invalidation failed')}
+}
 const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
 async function request(method: string, params: any = {}): Promise<any> {
   return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
@@ -260,14 +312,16 @@ async function nativeRequest(method: string, params: any = {}) {
     const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
     if (limits.model_context_window) params = { ...params, config: { ...params.config, ...limits } };
   }
-  const capture=params.cageCapture===true;
-  if(capture){params={...params};delete params.cageCapture}
+  if(!hub&&!params.ephemeral&&(method==='thread/start'||method==='thread/resume'))warmMemory();
+  let capture=params.cageCapture===true&&!temporary.has(params.threadId);
+  if(params.cageCapture){params={...params};delete params.cageCapture}
   if(method==='turn/start' && params.threadId&&!temporary.has(params.threadId)){
     try{
       if(!params.cwd)params={...params,cwd:(await request('thread/read',{threadId:params.threadId,includeTurns:false})).thread.cwd};
-      params=await localMemory().attach(params);
+      params=await localMemory().attach(params,backgroundRecall);
     }catch{
-      params={...params};delete params.cageMemoryRoot;
+      capture=false;
+      params={...params};delete params.cageMemoryRoot;delete params.cageReplacedTurns;
       console.warn('Local memory unavailable, continuing without recall');
     }
   }
@@ -330,7 +384,7 @@ const turnQueue = new TurnQueue(
 );
 const queueGuard=new QueueGuard(request,turnQueue);
 const editStorage=editRollouts(request,()=>codexSessionsRoot);
-const editMessage = createMessageEditor(request,turnQueue,editStorage);
+const editMessage = createMessageEditor(request,turnQueue,editStorage,invalidateLearning);
 const temporary=new TemporaryThreads(request);
 const titles=new ThreadTitles(request,(source:string,model:string,signal:AbortSignal)=>generateTitle(temporary,source,model,signal));
 setInterval(()=>temporary.sweep(),60000).unref();
@@ -397,7 +451,7 @@ function handleCodex(message: any) {
       turnQueue.accepted(message.params);
     }
     if (message.method === "turn/completed") {
-      void memory?.completed(message.params).catch(()=>console.warn('Local memory capture failed'));
+      void memory?.completed(message.params).then(processLearning).catch(()=>console.warn('Local memory capture failed'));
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
@@ -535,9 +589,10 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         : message.method==='thread/prepareApprovedPlan'?await request(message.method,{threadId:params.threadId,markdown:params.markdown})
         : message.method==='host/aside'?await temporary.change(params)
         : message.method==='thread/read'&&params.cageRecent===true ? await recentThread(request,params.threadId)
-        : message.method === 'host/memory' ? await localMemory().change(params)
+        : message.method === 'host/memory' ? await memoryAction(params)
         : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
         : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
+        : message.method === "thread/revert" ? await revertUserTurns(params)
         : message.method === "host/edit" ? await editMessage(params)
         : message.method==='host/skill'&&['roots','setRoots'].includes(params.action)?await skillRoots.update(params)
         : message.method==='mcpServerStatus/list'?inventory(await request(message.method,params))
@@ -1310,6 +1365,7 @@ server.listen(port, host, () => {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  backgroundRecall.close();
   station?.close();
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);

@@ -92,7 +92,9 @@ try{
         await delayedQuota.promise;
       }
       return json({type:'rpc/result',result:{
-        rateLimitResetCredits:{availableCount:weekly===75?1:0},rateLimits:{primary:{windowDurationMins:300,usedPercent:17}},
+        rateLimitResetCredits:{availableCount:weekly===75?1:0},rateLimits:delayedQuota?{
+          primary:{windowDurationMins:300,usedPercent:2},secondary:{windowDurationMins:10080,usedPercent:92}
+        }:{primary:{windowDurationMins:300,usedPercent:17}},
         cageUsageEstimate:{weekly,short:90,since:1797174000,percent:weekly/4.348,usd:weekly/4.348*0.2}
       }});
     }
@@ -220,8 +222,11 @@ try{
   await first.getByText(/每周剩余 75%/).waitFor();
   await first.getByText('订阅到期时间暂不可用').waitFor();
   delayedQuota.resolve();
-  await first.getByText(/可用重置次数 1/).waitFor();
-  await modal.locator('section').nth(1).getByText(/双额度 共享工作区/).waitFor();
+  const second=modal.locator('section').nth(1);
+  await second.getByText(/可用重置次数 1/).waitFor();
+  await second.getByText(/每周剩余 8%/).waitFor();
+  await first.getByText(/双额度 共享工作区/).waitFor();
+  assert.match(await hint.innerText(),/15\.65%/);
   profiles.pop();
   delayedQuota=null;
   assert.equal(await sort.inputValue(),'available');

@@ -33,7 +33,7 @@ import {threadHistory,threadUpdatedAt,renderSummaryThreadId} from './thread-hist
 import {draftStore,normalizedDraft,projectDraftKey,threadDraftKey} from './drafts.js';
 import {attachmentCard,attachmentSummary,attachedText,splitAttachments,uploadedPath} from './attachments.js';
 import {conversationScroll} from './conversation-scroll.js';
-import {remoteHost,sharedDirectory,accounts,accountPath,preferenceKey,browserAddress,threadAddress,otherThreadWriter,threadWriter} from './account-routing.js';
+import {remoteHost,sharedDirectory,accounts,accountPath,preferenceKey,browserAddress,threadAddress,threadWriterProfile,threadWriter} from './account-routing.js';
 import {installAccountSwitcher,showUsage} from './account-switcher.js';
 import {installPanelResize} from './panel-resize.js';
 import {threadActions,userQuestions,renderIntegration,renderProject,renderSchedules} from './desktop.js';
@@ -996,24 +996,48 @@ function renderThreads(){
       row.append(meta);
     }
     row.append(more);
-    const target=otherThreadWriter(thread);
+    const target=threadWriterProfile(thread);
     if(target){
       const visit=createControl('button');
       visit.type='button';
       visit.className='thread-open-writer';
-      visit.title=t('Open as target user');
-      visit.setAttribute('aria-label',visit.title);
+      visit.title=t('Open as target user. Left-click for a new tab, right-click for this tab.');
+      visit.setAttribute('aria-label',t('Open as target user'));
       visit.setAttribute('aria-describedby',meta.id);
       visit.innerHTML=codexIcon('userArrowRight');
-      visit.onclick=event=>{event.stopPropagation();switcher.openAsWriter(target,thread)};
+      visit.onclick=event=>{
+        event.stopPropagation();
+        switcher.openWriterTab(target,thread);
+      };
+      visit.oncontextmenu=event=>{
+        event.preventDefault();
+        event.stopPropagation();
+        if(target.id===accounts.current.id)void open();
+        else switcher.openAsWriter(target,thread);
+      };
       row.append(visit);
+      if(thread.cageShared&&accounts.current.shared){
+        const best=createControl('button');
+        best.type='button';
+        best.className='thread-open-quota';
+        best.title=t('Open as the user with the most quota. Left-click for a new tab, right-click for this tab.');
+        best.setAttribute('aria-label',t('Open as the user with the most quota'));
+        best.setAttribute('aria-describedby',meta.id);
+        best.innerHTML=codexIcon('userZap');
+        best.onclick=best.oncontextmenu=event=>{
+          event.preventDefault();
+          event.stopPropagation();
+          void switcher.openHighestQuota(thread,event.type==='click',open);
+        };
+        row.append(best);
+      }
     }
     row.append(remove);syncThreadWorkingRow(row,thread.status);const open=async()=>{
       const generation=searchGeneration;
       if(!await openThread(thread.id,thread)||!q||generation!==searchGeneration)return;
       if($('#threadSearch').value&&$('#threadSearch').value.trim().toLowerCase()!==q)return;
       await locateMatches(state.active,q);
-    };row.onclick=event=>{if(event.target.closest('.thread-delete,.thread-open-writer'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete,.thread-open-writer'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
+    };row.onclick=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
   historyPages.controls(list,()=>state.threads);
   if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
 }
@@ -3351,7 +3375,7 @@ if(!state.config){
   return;
 }
 if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');if(!addressThread()&&!preferences.getItem(ACTIVE_THREAD_STORAGE_KEY))restoreDraft(projectDraft());refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
-const switcher=accounts?installAccountSwitcher({state,toast,resizePrompt,loadInitial,openThread,markedImages}):null;
+const switcher=accounts?installAccountSwitcher({state,toast,resizePrompt,loadInitial,openThread,markedImages,draftScope:()=>composerDraftId}):null;
 installPanelResize();
 boot();
 

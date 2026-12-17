@@ -37,6 +37,16 @@ async function profileData(profile, path, body) {
 const rpc = async (profile,method,params = {}) =>
   (await profileData(profile,'/api/rpc',{id:1,method,params})).result;
 
+export async function highestQuotaProfile(profiles,read){
+  const ranked=await Promise.all(profiles.filter(profile=>profile.shared===true).map(async profile=>{
+    try{
+      const score=quotaScore(await read(profile));
+      return {profile,score,available:score>0};
+    }catch{return {profile,score:0,available:false}}
+  }));
+  return orderedAccounts(ranked,'available').find(row=>row.available)?.profile;
+}
+
 export function stationActivity(rows,latestUpdate){
   let last=0;
   const running=[];
@@ -53,14 +63,22 @@ export function stationActivity(rows,latestUpdate){
 
 export function orderedAccounts(cards,mode){
   if(mode==='default')return cards;
-  return [...cards].sort((a,b)=>Number(b.available)-Number(a.available));
+  return [...cards].sort((a,b)=>
+    (b.score??0)-(a.score??0)||Number(b.available)-Number(a.available));
+}
+
+export function quotaScore(usage){
+  const limits=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
+  function remaining(minutes){
+    const used=[limits?.primary,limits?.secondary].find(w=>w?.windowDurationMins===minutes)?.usedPercent;
+    return Number.isFinite(used)&&used>=0&&used<=100?100-used:0;
+  }
+  // Normalize subtraction noise so equal caps keep addition order.
+  return Number(Math.min(remaining(300),remaining(10080)*100/15.65).toPrecision(14));
 }
 
 export function accountAvailable(usage){
-  if(resetSummary(usage?.rateLimitResetCredits)?.count>0)return true;
-  const limits=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
-  return [300,10080].every(minutes=>[limits?.primary,limits?.secondary].some(w=>
-    w?.windowDurationMins===minutes&&Number.isFinite(w.usedPercent)&&w.usedPercent>=0&&w.usedPercent<100));
+  return resetSummary(usage?.rateLimitResetCredits)?.count>0||quotaScore(usage)>0;
 }
 
 // Keep the plain-text export and both panels on the same formatting rules.
@@ -146,7 +164,7 @@ export async function showUsage(rpc){
   await load();
 }
 
-export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages}) {
+export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages,draftScope}) {
   const t=key=>globalThis.__codexWebuiI18n.t(key);
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
@@ -159,6 +177,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const dialog = node('dialog',null,'cage-menu account-switcher');
   dialog.setAttribute('aria-label','Account workstations');
   document.body.append(dialog);
+  const addressFor=(target,summary)=>{
+    const address=new URL('/',location.origin);
+    address.searchParams.set('account',target.id);
+    return summary?threadAddress(address.href,summary,target):address;
+  };
   const visit = (target, summary) => {
     const currentThread=state.active;
     const keep=!summary && current.shared && target.shared && currentThread?.cageShared;
@@ -174,11 +197,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
       }));
     } else if ((prompt.value.trim() || state.attachments?.length) && !confirm(t('Your draft will stay with the original account in this browser. Switch accounts?'))) return;
-    const address = new URL('/',location.origin);
-    address.searchParams.set('account',target.id);
-    if(summary)address.href=threadAddress(address.href,summary,target).href;
     localStorage.setItem('cage:last',target.id);
-    location.assign(address.href);
+    location.assign(addressFor(target,summary).href);
   };
   const body=node('div',null,'account-pages');
   function page(title) {
@@ -296,7 +316,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
           history.append(node('summary',estimate.label),node('small',estimate.detail));
           card.insertBefore(history,actions);
         }else if(usage&&identity.planType==='plus')quota.append('\n累计月用量估算暂不可用');
-        return accountAvailable(usage);
+        return {score:quotaScore(usage),available:accountAvailable(usage)};
       }
     } catch { detail.textContent='工作站离线或无法读取状态'; }
   }
@@ -400,11 +420,15 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if(!response.ok)throw Error(data.error||'无法读取添加进度。');
     return data;
   }
-  async function updateProfiles(){
+  async function fetchProfiles(){
     const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(9000)});
     if(!response.ok)throw Error('无法刷新账号列表。');
     const next=await response.json();
-    if(!Array.isArray(next))throw Error('账号列表不可用。');
+    if(!Array.isArray(next)||next.some(p=>typeof p?.id!=='string'||!p.id))throw Error('账号列表不可用。');
+    return next;
+  }
+  async function updateProfiles(){
+    const next=await fetchProfiles();
     const fresh=next.find(p=>p.id===current.id);
     if(fresh){Object.assign(current,fresh);label.textContent=current.name;}
     profiles.splice(0,profiles.length,...next.map(p=>p.id===current.id?current:p));
@@ -552,7 +576,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     const key='cage:account-sort';
     const sort=choice('Sort accounts',[['available','Quota first'],['default','Order added']],
       localStorage.getItem(key)==='default'?'default':'available');
-    const hint=node('small','Accounts with quota in both windows or a reset credit come first. Ties follow the order added.','sort-hint');
+    const hint=node('small','Higher 5-hour quota comes first. Below 15.65% weekly quota, the score is capped at weekly quota ÷ 15.65%.','sort-hint');
     const toolbar=row(node('span','Sort'),sort);
     body.append(toolbar,hint);
     refreshCards.clear();
@@ -602,11 +626,11 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       body.append(card);
       displayHealth(profile.id,healthCache.get(profile.id));
       void activity(profile).catch(()=>{});
-      const entry={card,available:false};
+      const entry={card,score:0,available:false};
       cards.push(entry);
-      void populate(profile,card).then(available=>{
-        if(available){
-          entry.available=true;
+      void populate(profile,card).then(rank=>{
+        if(rank?.available){
+          Object.assign(entry,rank);
           if(sort.value==='available')reorder();
         }
       });
@@ -674,9 +698,47 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       }
     }
   };
+  let navigation=0;
+  async function openHighestQuota(summary,newTab,openCurrent){
+    const start=location.href,draft=draftScope();
+    const request=newTab?null:++navigation;
+    // Reserve the tab during the user gesture, before the quota requests.
+    const tab=newTab?window.open('about:blank','_blank'):null;
+    if(newTab&&!tab)return toast(t('Allow pop-ups to open a new tab.'));
+    const loading=t('Checking available quota…');
+    if(tab){
+      tab.opener=null;
+      tab.sessionStorage.clear();
+      tab.document.body.textContent=loading;
+    }else toast(loading);
+    function pending(){
+      // Going back can restore the same URL after the user has left the conversation.
+      if(!tab)return request===navigation&&location.href===start&&draftScope()===draft;
+      try{return !tab.closed&&tab.location.href==='about:blank'}catch{return false}
+    }
+    // Other tabs can add accounts. Keep this click's snapshot separate from the account panel.
+    const directory=await fetchProfiles().catch(()=>[]);
+    if(!pending())return;
+    const shared=id=>directory.some(p=>p?.id===id&&p.shared===true);
+    const target=shared(current.id)&&shared(summary.cageOwner||current.id)
+      ?await highestQuotaProfile(directory,p=>rpc(p,'account/rateLimits/read'))
+      :undefined;
+    if(!pending())return;
+    if(!target){
+      tab?.close();
+      return toast(t('No shared account with available quota could be verified.'));
+    }
+    if(tab)tab.location.replace(addressFor(target,summary).href);
+    else if(target.id===current.id)await openCurrent();
+    else visit(target,summary);
+  }
   let checked=false, wasSignedIn=false;
   return {
+    openHighestQuota,
     openAsWriter:visit,
+    openWriterTab(target,summary){
+      window.open(addressFor(target,summary).href,'_blank','noopener');
+    },
     takeView(id){
       const key='cage:view:'+current.id;
       const raw=sessionStorage.getItem(key);

@@ -377,7 +377,7 @@ export class Conversations {
           const link=this.db.query('SELECT title,root,owner,pending FROM links WHERE target=?').get(t.id);
           const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,cageLastReply:t.cageLastReply,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
             name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
-          data.push({...base,...(link?.pending?{cageLastWriter:link.owner}:{}),name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,
+          data.push({...base,...(link?.pending?{cageLastWriter:link.owner}:{}),name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,cageShared:shareable(t),
             ...(owner===p&&result.readStates?{readState:owner.id===profile.id?result.readStates[t.id]??null:sharedReceipt(result.readStates[t.id])}:{}),
             ...(query?{searchSnippet:snippet}:{})});
         }

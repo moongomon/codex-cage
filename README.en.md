@@ -14,6 +14,12 @@ Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Co
 
 A blue dot indicates a new reply in this browser. Open the conversation to clear it, or mark it manually from the context menu. Choose **Mark all read** next to **Projects** to clear all dots recorded in this browser, including conversations outside the search results and in collapsed groups. Tabs and accounts on the same site share reading progress. Clearing site data resets it.
 
+With [built-in local memory](docs/local-memory.en.md) enabled, try “Remember to use metric units in examples.” You can also ask to list, change or forget that preference. Accounts sharing a home directory use one local database. Built-in retrieval combines keywords and a local multilingual model, with background retrieval and a keyword and pinned-note fallback during model startup or delays. The model can manage only enabled global notes. Updates and deletions may require approval.
+
+Shared workstations can learn recurring preferences locally across conversations. Review suggestions and evidence, decline a topic or undo an automatic save under **Settings → General → Local shared memory**. History review runs only on request.
+
+In the sidebar, the person with an arrow opens the conversation as the target user, even when that’s your current account. For shared conversations, the person with a lightning bolt opens it with the most available quota. This checks shared accounts on demand using the same ranking as **Quota first**. Left-click either button for a new tab or right-click to stay in the current tab.
+
 <details>
 <summary>View the account switcher</summary>
 

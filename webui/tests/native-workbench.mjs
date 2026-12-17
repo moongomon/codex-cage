@@ -14,6 +14,7 @@ const root=mkdtempSync(join(tmpdir(),'native-workbench-')),cwd=join(root,'fixtur
 const key=randomUUID(),authorization='Basic '+Buffer.from('codex:'+key).toString('base64');
 const profilesMode=process.argv.includes('--profiles');
 const calls=[],events=[],requests=[],pending=new Map();
+let memoryCall;
 let seq=0,ws,app,hold,launchTerminal=false;
 const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   if(new URL(req.url).pathname!=='/v1/responses'||req.method!=='POST')return new Response('unknown',{status:404});
@@ -21,10 +22,12 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   calls.push(body);
   const id='resp_'+calls.length;
   const text=body.text?.format?.schema?.properties?.title?JSON.stringify({title:'Shared fixture title'}):body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
-  const executing=launchTerminal;
+  const executing=launchTerminal||memoryCall;
+  const action=memoryCall||{name:'exec_command',arguments:JSON.stringify({cmd:'sleep 25',yield_time_ms:100,login:false})};
+  memoryCall=null;
   launchTerminal=false;
   const item=executing?{type:'function_call',id:'fc_'+calls.length,call_id:'call_'+calls.length,
-    name:'exec_command',arguments:JSON.stringify({cmd:'sleep 25',yield_time_ms:100,login:false}),status:'completed'}:{id:'msg_'+calls.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]};
+    ...action,status:'completed'}:{id:'msg_'+calls.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]};
   const stream=[
     {type:'response.created',response:{id,status:'in_progress'}},
     {type:'response.output_item.added',output_index:0,item:{...item,status:'in_progress',content:[]}},
@@ -216,6 +219,7 @@ async function singleTest(){
   await until(()=>calls.length,'model request');
   if(process.env.CAGE_FIXTURE_DEBUG)console.log('tier',calls[0].service_tier,calls[0].text?.verbosity,calls[0].tools.map(t=>t.name));
   assert.match(JSON.stringify(calls[0].input),/\/home\/dev\/Tasks\//);
+  assert.match(JSON.stringify(calls[0].input),/memory_update/);
   console.log("PASS persistent storage guidance reaches the model");
   assert.equal(calls[0].service_tier,'flex');
   assert.equal(calls[0].text.verbosity,'high');
@@ -274,6 +278,47 @@ async function singleTest(){
     assert(Object.hasOwn(JSON.parse(result.text),key));
   }
   console.log('PASS default local workstation MCP read-only tools');
+  const memoryTurn=async(prompt,name,args,action="accept")=>{
+    memoryCall={namespace:'mcp__cage_memory',name,arguments:JSON.stringify(args)};
+    const offset=requests.length;
+    const {turn}=await run('turn/start',{input:input(prompt),approvalPolicy:'on-request'});
+    if(['memory_delete','memory_update'].includes(name)){
+      const req=await until(()=>requests.slice(offset).find(r=>r.method==='mcpServer/elicitation/request'),'memory approval');
+      assert.equal(req.params.serverName,'cage_memory');
+      ws.send(JSON.stringify({type:'codex/response',requestId:req.id,result:{action,content:action==='accept'?{}:null,_meta:null}}));
+    }
+    await event('turn/completed',p=>p.turn.id===turn.id);
+    const result=calls.at(-1).input.at(-1);
+    assert.equal(result.type,'function_call_output');
+    return JSON.stringify(result.output);
+  };
+  const note='Use spruce for fixture examples';
+  await memoryTurn('Remember this preference: '+note,'memory_add',{text:note});
+  const [savedNote]=(await run('host/memory',{action:'list'})).items;
+  assert.equal(savedNote?.text,note);
+  const revision={id:savedNote.id,version:savedNote.version};
+  assert((await memoryTurn('Find spruce','memory_search',{query:'spruce'})).includes(note));
+  assert((await memoryTurn('List my preferences','memory_list',{})).includes(note));
+  await memoryTurn('Forget the spruce preference','memory_delete',revision,'decline');
+  assert.deepEqual((await run('host/memory',{action:'list'})).items,[savedNote]);
+  const replacement='Use maple for fixture examples';
+  await memoryTurn('Change spruce to maple','memory_update',{...revision,text:replacement});
+  const [edited]=(await run('host/memory',{action:'list'})).items;
+  assert.equal(edited.text,replacement);
+  assert.equal(edited.version,revision.version+1);
+  await memoryTurn('Forget the maple preference','memory_delete',{id:edited.id,version:edited.version});
+  assert.deepEqual((await run('host/memory',{action:'list'})).items,[]);
+  console.log('PASS model calls shared memory tools through Codex');
+  const learned=await run('turn/start',{input:input('请用中文回答')});
+  await event('turn/completed',p=>p.turn.id===learned.turn.id);
+  const review=async()=> (await run('host/memory',{action:'list'})).learning;
+  await until(async()=> (await review()).candidates.some(c=>c.count===1),'local learning worker');
+  await run('host/memory',{action:'candidateClear'});
+  assert.equal((await review()).candidates.length,0);
+  await run('host/memory',{action:'historyReview',days:30});
+  await until(async()=> (await review()).candidates.some(c=>c.count===1),'local history review');
+  await run('host/memory',{action:'candidateClear'});
+  console.log('PASS local worker and explicit history review');
   for(const action of ['accept','decline','cancel']){
     const offset=requests.length;
     const call=run('host/mcp',{action:'invoke',server:'fixture',tool:'ask',arguments:{},confirmed:true});

@@ -142,6 +142,8 @@ test('home-rooted webui threads are visible and continuable in every shared acco
   threads.get('a:one').cwd='/home/dev/projects/demo';
   const list=await service.list(b,{});
   expect(list.data.map(t=>[t.id,t.cageOwner])).toEqual([['one','a']]);
+  expect(list.data[0].cageShared).toBe(true);
+  expect((await service.list(a,{})).data.find(t=>t.id==='one').cageShared).toBe(true);
   const original=await read(service,b);
   expect(original.cageOwner).toBe('a');
   const next=await send(service,b,original);

@@ -2,7 +2,7 @@ import {forwardModelFields} from './public/model-params.js';
 
 
 // Serialize edits on a worker as well as at the multi-account gateway.
-export function createMessageEditor(request,queue,storage){
+export function createMessageEditor(request,queue,storage,onRevert){
   const editing=storage?.busy||new Set();
   return async ({threadId,beforeTurnId,messageId,messageIndex=0,originalText,text,settings={},editBinding})=>{
     if(!threadId || typeof threadId!=='string' || !beforeTurnId || typeof beforeTurnId!=='string' ||
@@ -35,7 +35,8 @@ export function createMessageEditor(request,queue,storage){
       if(editBinding&&thread.turns[0]===turn)context.sharedConversation=editBinding.history;
       const {additionalContext:preferences,...fields}=forwardModelFields(settings);
       const additionalContext=Object.keys(context).length||preferences?{...context,...preferences}:undefined;
-      const params={threadId,cwd:thread.cwd,input,model,effort,additionalContext,...fields,
+      const removed=thread.turns.slice(thread.turns.indexOf(turn)).map(t=>t.id);
+      const params={threadId,cwd:thread.cwd,input,cageCapture:true,cageReplacedTurns:removed,model,effort,additionalContext,...fields,
         ...(editBinding?{cageMemoryRoot:editBinding.root}:{}),
         collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy};
       const checkpoint=await storage?.prepare?.(thread,turn);
@@ -43,13 +44,16 @@ export function createMessageEditor(request,queue,storage){
         await request('thread/resume',{threadId,excludeTurns:true});
       const reverted=await request('thread/revert',{threadId,beforeTurnId});
       if(reverted?.thread&&reverted.thread.id!==threadId)throw Error('会话标识不匹配，请重新打开原会话。');
+      const invalidate=()=>onRevert?.(threadId,removed);
       let result;
       try{
         result=await request('turn/start',params);
       }catch(error){
         if(checkpoint&&error.rejected===true)await checkpoint.restore();
+        else invalidate();
         throw error;
       }
+      invalidate();
       if(!result?.turn?.id)throw Error('未确认重发结果，请重新打开原会话核对。');
       return {threadId,turn:result.turn,forked:false};
     }finally{editing.delete(threadId);}

@@ -102,3 +102,54 @@ test('in-flight MCP listings are discarded after a cross-worker switch',()=>isol
     expect(result.provider).toBe('off');
   }finally{other.store.db.close()}
 }));
+
+test('contention: fast cold open, same session root, lost cache writes and recovery',()=>isolated(async(a,home)=>{
+  await a.change(add('stable pinned'));
+  const db=a.store.db;
+  a.store.root('id','logical');
+  const b=new MemoryService(home);
+  const turn={threadId:'id',cageMemoryRoot:'logical',input:[{type:'text',text:'stable'}]};
+  a.store.embed=async texts=>texts.map(()=>new Float32Array(384));
+  try{
+    const start=performance.now();
+    b.store.db.exec('BEGIN IMMEDIATE');
+    const fresh=new MemoryService(home);
+    fresh.store.db.close();
+    expect((await a.attach(turn)).additionalContext.localMemory.value).toContain('stable pinned');
+    expect(db.query('SELECT COUNT(*) n FROM note_vectors').get().n).toBe(0);
+    b.store.db.exec('ROLLBACK; BEGIN EXCLUSIVE');
+    b.store.db.exec("UPDATE notes SET text='uncommitted'");
+    const reader=new MemoryService(home,20);
+    try{
+      expect(await list(reader)).toEqual(['stable pinned']);
+      expect((await a.attach(turn)).additionalContext.localMemory.value).toContain('stable pinned');
+    }finally{reader.store.db.close()}
+    expect(performance.now()-start).toBeLessThan(1500);
+    b.store.db.exec('ROLLBACK');
+    expect(db.query('PRAGMA busy_timeout').get().timeout).toBe(3000);
+    expect((await a.attach(turn)).additionalContext.localMemory.value).toContain('stable pinned');
+    expect(db.query('SELECT COUNT(*) n FROM note_vectors').get().n).toBe(1);
+    expect(await list(a)).toEqual(['stable pinned']);
+  }finally{b.store.db.close()}
+}));
+
+test('legacy rollback journal upgrades without losing committed notes; locked cold open can retry',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'legacy-notes-'));
+  const legacy=new MemoryService(home);
+  try{
+    await legacy.change(add('preserved'));
+    legacy.store.db.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+    expect(()=>new MemoryService(home,20)).toThrow(/locked|busy/i);
+    legacy.store.db.exec('ROLLBACK');
+    legacy.store.db.close();
+    for(let i=0;i<2;i++){
+      const reader=new MemoryService(home);
+      try{
+        expect(reader.store.db.query('PRAGMA journal_mode').get().journal_mode).toBe('wal');
+        expect(reader.store.db.query('PRAGMA synchronous').get().synchronous).toBe(2);
+        expect(await list(reader)).toEqual(['preserved']);
+        expect(reader.store.db.query('PRAGMA integrity_check').get().integrity_check).toBe('ok');
+      }finally{reader.store.db.close()}
+    }
+  }finally{legacy.store.db.close();rmSync(home,{recursive:true,force:true})}
+});

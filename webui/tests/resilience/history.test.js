@@ -593,24 +593,25 @@ generated('bulk read is idempotent for duplicate logical roots',fc.array(fc.inte
   check.equal(browserReading(db).readAll(),0);
 });
 
-import {otherThreadWriter,threadAddress} from '../../public/account-routing.js';
+import {threadWriterProfile,threadAddress} from '../../public/account-routing.js';
 const current={id:'a',name:'Shared',shared:true},other={...current,id:'b'};
 const directory={current,profiles:[current,other]};
 rules('writer action follows last worker before owner, by ID even with duplicate names',()=>{
   for(const [owner,writer] of matrix([undefined,'a','b','missing'],[undefined,'a','b','missing'])){
     const thread={cageOwner:owner,cageLastWriter:writer};
-    check.equal(otherThreadWriter(thread,directory),writer==='b'||(!writer&&owner==='b')?other:null);
-    check.equal(otherThreadWriter(thread,null),null);
+    const expected={a:current,b:other,missing:null};
+    check.equal(threadWriterProfile(thread,directory),expected[writer||owner||'a']);
+    check.equal(threadWriterProfile(thread,null),null);
   }
 });
 fault('unavailable writer never falls back to a different account',()=>{
   const thread={cageLastWriter:'b',cageOwner:'a'};
-  check.equal(otherThreadWriter(thread,{current,profiles:[current]}),null);
-  check.equal(otherThreadWriter(thread,directory),other);
+  check.equal(threadWriterProfile(thread,{current,profiles:[current]}),null);
+  check.equal(threadWriterProfile(thread,directory),other);
 });
 generated('writer navigation preserves the logical root and the separate revision owner',fc.string({minLength:1}),root=>{
   const thread={id:'revision',cageRoot:root,cageLastWriter:'b',cageOwner:'a'};
-  const url=threadAddress('https://example.test/?account=b',thread,otherThreadWriter(thread,directory));
+  const url=threadAddress('https://example.test/?account=b',thread,threadWriterProfile(thread,directory));
   check.equal(url.searchParams.get('thread'),root);
   check.equal(url.searchParams.get('threadOwner'),'a');
 });

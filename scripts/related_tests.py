@@ -15,7 +15,7 @@ DEPLOY = "ops/codex-cage-deploy"
 UNITS = {
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
-    "memory": "local-memory memory-model memory-chaos",
+    "memory": "local-memory memory-model memory-chaos memory-learning-chaos memory-discovery",
     "extensions": "extensions ui-core server-security model-limits settings-catalog mcp-workbench extension-catalog",
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
@@ -36,6 +36,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "memory": "memory-learning",
     "models": "model-options",
     "bridge": "migration protocol-ui history-reader",
     "ui": "usability panel-resize controls dialog-loading ui-pages",
@@ -92,8 +93,17 @@ EXTRA = {
     "rendering": "session files history",
     "model-limits": "extensions",
     "local-memory": "session memory",
+    "memory-encoder": "memory",
+    "memory-worker": "session memory",
+    "memory-background": "session memory",
+    "memory-ranking": "memory",
+    "memory-requirements": "memory",
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
+    "memory-discovery": "memory",
+    "memory-learning": "memory",
+    "memory-learner-worker": "memory",
+    "memory-review": "memory",
     "memory-policy": "session memory",
     "service-worker": "session",
     "manifest": "session",
@@ -297,6 +307,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                 )
         if path in ("scripts/start.sh", "Dockerfile", ".dockerignore", "scripts/storage-guidance.md"):
             python.add(PYTHON["storage_guidance"])
+        if path in ("scripts/storage-guidance.md", "scripts/storage_guidance.py", "Dockerfile"):
+            scopes.add("memory")
         if path in ("scripts/accounts.py", "scripts/account_broker.py"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
         if path in ("scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):
@@ -315,7 +327,13 @@ def plan(paths, scopes, level="related", *, ci=False):
             continue
         if path.startswith("webui/tests/"):
             file = Path(path).name
+            if file in ("memory-load.mjs", "memory-quality.mjs"):
+                scopes.add("memory")
+                continue
             if file == "state-graph.js":
+                for suite in (WEB / "tests").glob("*.test.js"):
+                    if "./state-graph.js" in suite.read_text():
+                        units.add(suite.name.split(".")[0])
                 for suite in (WEB / "tests/resilience").glob("*.test.js"):
                     if "../state-graph.js" in suite.read_text():
                         resilience.add("./tests/resilience/" + suite.name)
@@ -368,6 +386,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                 checks.add(("bun", "run", "check"))
     if ".github/workflows/checks.yml" in paths:
         scopes.add("tools")
+    if "memory" in scopes and level == "related":
+        checks.add(("bun", "tests/memory-quality.mjs"))
     if "tools" in scopes:
         python.add(PYTHON["related_tests"])
     if python:
@@ -408,7 +428,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return browser_commands
     if level == "resilience":
-        units.intersection_update({"memory-chaos", "memory-model"})
+        units.intersection_update({"account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

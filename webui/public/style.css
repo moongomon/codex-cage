@@ -694,12 +694,13 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .thread-item.active{background:var(--app-selection);color:var(--app-text)}
 .thread-item .thread-working-spinner{position:absolute;left:12px;width:12px;height:12px}
 .thread-working-spinner[hidden]{display:none}
-:is(.thread-delete,.thread-open-writer){display:flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--app-text-secondary);opacity:0;cursor:pointer}
-.thread-item:hover :is(.thread-delete,.thread-open-writer),.thread-item:focus-within :is(.thread-delete,.thread-open-writer){opacity:1}
-:is(.thread-delete,.thread-open-writer):is(:hover,:focus-visible){background:var(--app-hover);color:var(--app-danger)}
+:is(.thread-delete,.thread-open-writer,.thread-open-quota){display:flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--app-text-secondary);opacity:0;cursor:pointer}
+.thread-item:hover :is(.thread-delete,.thread-open-writer,.thread-open-quota),.thread-item:focus-within :is(.thread-delete,.thread-open-writer,.thread-open-quota){opacity:1}
+:is(.thread-delete,.thread-open-writer,.thread-open-quota):is(:hover,:focus-visible){background:var(--app-hover);color:var(--app-danger)}
 .thread-item:has(.thread-meta):has(.thread-open-writer){grid-template-columns:minmax(0,1fr) repeat(3,auto)}
-:is(.thread-options,.thread-open-writer):is(:hover,:focus-visible){color:var(--app-text)}
-:is(.thread-delete,.thread-open-writer) .icon-slot,:is(.thread-delete,.thread-open-writer) svg{width:14px;height:14px}
+.thread-item:has(.thread-meta):has(.thread-open-quota){grid-template-columns:minmax(0,1fr) repeat(4,auto);column-gap:2px}
+:is(.thread-options,.thread-open-writer,.thread-open-quota):is(:hover,:focus-visible){color:var(--app-text)}
+:is(.thread-delete,.thread-open-writer,.thread-open-quota) .icon-slot,:is(.thread-delete,.thread-open-writer,.thread-open-quota) svg{width:14px;height:14px}
 .thread-name{font-size:14px;line-height:20px}
 .thread-item:has(.thread-meta){display:grid;height:48px;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:24px 18px;align-content:center;row-gap:0}
 .thread-meta{grid-row:2;grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--app-text-secondary)}
@@ -1046,6 +1047,10 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 }
 #textEditor strong{flex:1;overflow-wrap:anywhere}
 #generalPreferences details{padding:14px 0;border-bottom:1px solid var(--app-border);font-size:13px}
+#generalPreferences .memory-learning{padding:12px;border:1px solid var(--app-border);border-radius:10px;overflow-wrap:anywhere}
+#generalPreferences .memory-learning article{padding-top:10px;border-top:1px solid var(--app-border);white-space:pre-wrap}
+#generalPreferences .memory-learning :is(article,section)>*+*,#generalPreferences .memory-learning>*+*{margin-top:8px}
+#generalPreferences .memory-learning textarea{width:100%;min-height:80px}
 #generalPreferences summary{cursor:pointer;font-weight:560}
 #generalPreferences details>*+*{display:block;margin-top:10px}
 #generalPreferences details .tool-row{display:flex;flex-wrap:wrap}
@@ -1143,8 +1148,8 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
   outline:2px solid var(--control-focus);outline-offset:-2px
 }
 .thread-name{background:none;text-align:left;color:inherit;padding:0;height:100%}
-:is(.thread-delete,.thread-open-writer){width:26px;height:26px;flex-basis:26px}
-:is(.thread-delete,.thread-open-writer)[hidden]{display:none}
+:is(.thread-delete,.thread-open-writer,.thread-open-quota){width:26px;height:26px;flex-basis:26px}
+:is(.thread-delete,.thread-open-writer,.thread-open-quota)[hidden]{display:none}
 .thread-item{gap:3px}
 #settingsPlaceholderDescription:not([hidden]){
   display:block;margin:12px 0;line-height:1.6;color:var(--app-text-secondary);overflow-wrap:anywhere
@@ -1159,8 +1164,8 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
   .thread-item,.sidebar-project-row,.sidebar-row{height:42px}
   .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*54px)}
   .thread-item:has(.thread-meta){height:54px;grid-template-rows:30px 18px}
-  .thread-item:has(.thread-meta) :is(.thread-delete,.thread-open-writer){height:30px}
-  :is(.thread-delete,.thread-open-writer){opacity:1;flex-basis:36px;height:36px;width:36px}
+  .thread-item:has(.thread-meta) :is(.thread-delete,.thread-open-writer,.thread-open-quota){height:30px}
+  :is(.thread-delete,.thread-open-writer,.thread-open-quota){opacity:1;flex-basis:36px;height:36px;width:36px}
   .sidebar-project-chevron{opacity:1}
   .cage-menu .cage-action,.tool-row .cage-action,.tool-stack :is(select,input:not([type=checkbox])){min-height:36px}
   .tool-stack :is(input,select,textarea),#browserUrl,#threadSearch,#settingsSearch,#folderPathInput,#prompt{font-size:16px}
