@@ -165,5 +165,78 @@ class Deployment(unittest.TestCase):
         self.switch.assert_not_called()
 
 
+    def test_runtime_assets_and_unchanged_fixtures(self):
+        for path in ('fonts/64-cage-cjk.conf', 'docs/cage-plugins/v1/clock.ts',
+                     'scripts/storage-guidance.md', 'scripts/storage_guidance.py',
+                     'webui/plugins/example/guidance.md'):
+            self.assertTrue(d.runtime(path), path)
+        for path in ('docs/guide.md', 'webui/tests/app.test.ts', 'README.md'):
+            self.assertFalse(d.runtime(path), path)
+
+    def test_gate_on_branch_and_image(self):
+        for target in (self.docs, self.target):
+            self.image_source[d.APP_TAG] = self.old
+            with patch.object(d, 'fetch', return_value=target), patch.object(d, 'ci_ready', return_value=False):
+                d.sync('--sync')
+            self.assertEqual(d.git('rev-parse', 'HEAD'), self.old)
+            self.assertFalse(d.PENDING.exists())
+            self.switch.assert_not_called()
+        d.sync('--sync')
+        self.switch.assert_called_once()
+
+    def test_ci_checks_exact_commit_and_fail_closed(self):
+        valid = dict(head_sha=self.target, event='push', head_branch='main', status='completed', conclusion='success')
+        with patch.dict(os.environ, DEPLOY_CHECKS_REPO='fixture/project'), patch.object(d, 'run') as run:
+            for k, v in valid.items():
+                run.return_value = json.dumps({'workflow_runs': [dict(valid, **{k: v[::-1]})]})
+                self.assertFalse(d.ci_ready(self.target))
+            for run.return_value in ('', 'null', '{"workflow_runs":[]}', '{"workflow_runs": [null]}'):
+                self.assertFalse(d.ci_ready(self.target))
+            run.side_effect = d.subprocess.TimeoutExpired('curl', 15)
+            self.assertFalse(d.ci_ready(self.target))
+            run.side_effect = None
+            run.return_value = json.dumps({'workflow_runs': [valid]})
+            self.assertTrue(d.ci_ready(self.target))
+
+    def test_receipt_recovery_and_invalidation(self):
+        stage = d.ROOT
+        (stage/'Dockerfile').write_text('FROM fixture')
+        base = 'sha256:'+'1'*64
+        image = 'sha256:'+'2'*64
+        tag = image
+        history = []
+        def command(*args, **kw):
+            if args[1] == 'build':
+                history.append('build')
+                return ''
+            if args[1] == 'version':
+                return 'test/os/cpu'
+            return base if args[-1] == 'fixture' else tag
+        self.image_source[image] = self.target
+        path = d.STATE/'candidate.json'
+        with patch.object(d, 'run', side_effect=command), patch.object(d, 'vendor'), \
+                patch.object(d, 'unit_tests') as tests, patch.object(d, 'probe') as startup:
+            tests.side_effect = [TimeoutError(), None]
+            startup.side_effect = [KeyboardInterrupt(), None]
+            for error in (TimeoutError, KeyboardInterrupt):
+                with self.assertRaises(error):
+                    d.prepare_image(self.target, stage)
+            self.assertEqual(d.prepare_image(self.target, stage), image)
+            self.assertEqual((len(history), tests.call_count, startup.call_count), (1, 2, 2))
+            tests.side_effect = startup.side_effect = None
+            original = path.read_bytes()
+            for end in (0, 1, 15, len(original)//2, len(original)-2):
+                path.write_bytes(original[:end])
+                d.prepare_image(self.target, stage)
+            base = 'sha256:'+'3'*64
+            d.prepare_image(self.target, stage)
+            self.assertEqual((len(history), tests.call_count, startup.call_count), (7, 8, 8))
+            tag = 'sha256:'+'4'*64
+            with self.assertRaisesRegex(RuntimeError, 'label'):
+                d.prepare_image(self.target, stage)
+            self.assertFalse(path.exists())
+            self.assertEqual(startup.call_count, 8)
+            self.assertFalse(d.PENDING.exists())
+
 if __name__=='__main__':
     unittest.main()

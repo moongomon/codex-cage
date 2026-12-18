@@ -183,6 +183,8 @@ EXTRA = {
     "schedules": "schedules",
 }
 PYTHON = {
+    "receipts": ("scripts", "test_receipts.py"),
+    "ci_groups": ("scripts", "test_ci_groups.py"),
     "plugin_image": ("scripts", "test_plugin_image.py"),
     "storage_guidance": ("scripts", "test_storage_guidance.py"),
     "accounts": ("scripts", "test_accounts.py"),
@@ -315,6 +317,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
             python.add(PYTHON["network_retry"])
         if path == DEPLOY+"/deploy.py":
+            python.add(PYTHON["continuation"])
             python.add(PYTHON["network"])
         if path in ("cage", "scripts/start.sh", "scripts/fetch-vendor.sh", "scripts/network-retry.sh", "scripts/remote-install.sh"):
             checks.add(("bash" if path != "scripts/start.sh" else "sh", "-n", path))
@@ -424,12 +427,14 @@ def plan(paths, scopes, level="related", *, ci=False):
                 and path.endswith((".js", ".ts"))
             ):
                 checks.add(("bun", "run", "check"))
-    if ".github/workflows/checks.yml" in paths:
+    if set(paths).intersection({".github/workflows/checks.yml", "scripts/related_tests.py",
+                                "scripts/test_related_tests.py", "scripts/ci_groups.py",
+                                "scripts/test_ci_groups.py", "scripts/receipts.py", "scripts/test_receipts.py"}):
         scopes.add("tools")
     if "memory" in scopes and level == "related":
         checks.add(("bun", "tests/memory-quality.mjs"))
     if "tools" in scopes:
-        python.add(PYTHON["related_tests"])
+        python.update((PYTHON["related_tests"], PYTHON["ci_groups"], PYTHON["receipts"]))
     if python:
         python.add(feature_tests)
     for scope in scopes:
@@ -501,6 +506,11 @@ def plan(paths, scopes, level="related", *, ci=False):
     return result + browser_commands
 
 
+def all_offline_inputs():
+    paths = ["webui/package.json", *(folder + "/" + file for folder, file in PYTHON.values())]
+    return paths, list(UNITS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
@@ -514,6 +524,7 @@ def main():
     parser.add_argument(
         "--level", choices=["fast", "related", "resilience", "browser"], default="related"
     )
+    parser.add_argument("--fresh", action="store_true", help="Refresh local offline test results")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--ci",
@@ -527,8 +538,7 @@ def main():
         else changes(args.base, args.staged)
     )
     if args.all_offline:
-        paths = ["webui/package.json", *(folder + "/" + file for folder, file in PYTHON.values())]
-        scopes = list(UNITS)
+        paths, scopes = all_offline_inputs()
     try:
         commands = plan(paths, scopes, args.level, ci=args.ci)
         if args.ci and any(cmd[-1].endswith(".e2e.mjs") for _, cmd in commands):
@@ -541,22 +551,51 @@ def main():
         )
     if args.ci and any(cwd == WEB for cwd, _ in commands):
         commands.insert(0, (WEB, ("bun", "install", "--frozen-lockfile")))
-    started = time.perf_counter()
-    for index, (cwd, cmd) in enumerate(commands, 1):
-        print(f"[{cwd.relative_to(ROOT)}] {shlex.join(cmd)}", flush=True)
-        if not args.dry_run:
-            env = os.environ.copy()
-            if cmd[:2] == ("bun", "test") or cmd[0] == "python3":
-                # Git fixtures create synthetic identities in disposable repos.
-                env["GIT_CONFIG_GLOBAL"] = os.devnull
-            if cmd[0] == "docker":
-                env.update(WEBUI_PASSWORD="fixture", BROWSER_PASSWORD="fixture")
-            step = time.perf_counter()
+    run_commands(commands, args.dry_run, local=not args.ci and not os.getenv("CI"), fresh=args.fresh)
+
+
+def run_commands(commands, dry_run=False, *, local=False, fresh=False):
+    cache = None
+    passed = []
+    if local and not dry_run:
+        from receipts import Receipts, cacheable
+        if any(cacheable(cmd) for _, cmd in commands):
             try:
-                subprocess.run(cmd, cwd=cwd, env=env, check=True)
-            finally:
-                now = time.perf_counter()
-                print(f"[{index}/{len(commands)}] {now-step:.2f}s · total {now-started:.2f}s", flush=True)
+                cache = Receipts(ROOT)
+            except (OSError, subprocess.SubprocessError):
+                print("Local results unavailable, running tests", flush=True)
+    try:
+        started = time.perf_counter()
+        for index, (cwd, cmd) in enumerate(commands, 1):
+            print(f"[{cwd.relative_to(ROOT)}] {shlex.join(cmd)}", flush=True)
+            if not dry_run:
+                receipt = None
+                if cache and cacheable(cmd):
+                    receipt = cache.path(cwd, cmd)
+                    if not fresh and cache.hit(receipt):
+                        print("Reused local success (unchanged inputs)", flush=True)
+                        continue
+                    receipt.unlink(missing_ok=True)
+                env = os.environ.copy()
+                if cmd[:2] == ("bun", "test") or cmd[0] == "python3":
+                    # Git fixtures create synthetic identities in disposable repos.
+                    env["GIT_CONFIG_GLOBAL"] = os.devnull
+                if cmd[0] == "docker":
+                    env.update(WEBUI_PASSWORD="fixture", BROWSER_PASSWORD="fixture")
+                step = time.perf_counter()
+                try:
+                    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+                    if receipt:
+                        passed.append(receipt)
+                finally:
+                    now = time.perf_counter()
+                    print(f"[{index}/{len(commands)}] {now-step:.2f}s · total {now-started:.2f}s", flush=True)
+    finally:
+        if cache:
+            try:
+                cache.save(passed)
+            except (OSError, subprocess.SubprocessError):
+                print("Could not save local results", flush=True)
 
 
 if __name__ == "__main__":

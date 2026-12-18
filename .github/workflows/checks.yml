@@ -2,32 +2,108 @@ name: checks
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  BUN_VERSION: 1.4.5
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      selected: ${{ steps.select.outputs.selected }}
+      codex: ${{ steps.select.outputs.codex }}
+      chromium: ${{ steps.select.outputs.playwright }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - name: Install the workstation CLI for browser fixtures
-        run: |
-          version=$(sed -n 's/^ARG CODEX_VERSION=//p' Dockerfile)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          npm install --prefix "$RUNNER_TEMP/cage-cli" --no-audit --no-fund --ignore-scripts "@openai/codex@$version"
-          echo "$RUNNER_TEMP/cage-cli/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Run offline and browser tests
+      - id: select
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CAGE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/ci_groups.py plan
+
+      # Populate shared dependencies once before the matrix starts. A warm
+      # cache only needs a lookup here. Test runners restore their own copies.
+      - uses: actions/cache@v4
+        id: chromium
+        if: steps.select.outputs.playwright
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-shell-ubuntu24-${{ runner.arch }}-${{ steps.select.outputs.playwright }}
+          lookup-only: true
+      - uses: actions/cache@v4
+        id: modules
+        if: steps.select.outputs.bun == 'true'
+        with:
+          path: webui/node_modules
+          key: bun-ubuntu24-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('webui/bun.lock', 'webui/package.json') }}
+          lookup-only: ${{ !steps.select.outputs.playwright || steps.chromium.outputs.cache-hit == 'true' }}
+      - uses: oven-sh/setup-bun@v2
+        if: steps.select.outputs.bun == 'true' && (steps.modules.outputs.cache-hit != 'true' || (steps.select.outputs.playwright && steps.chromium.outputs.cache-hit != 'true'))
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - if: steps.select.outputs.bun == 'true' && steps.modules.outputs.cache-hit != 'true'
+        working-directory: webui
+        run: bun install --frozen-lockfile
+      - if: steps.select.outputs.playwright && steps.chromium.outputs.cache-hit != 'true'
+        working-directory: webui
+        run: bun x playwright install --only-shell chromium
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.selected == 'true'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.bun
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache/restore@v4
+        if: matrix.bun
+        id: modules
+        with:
+          path: webui/node_modules
+          key: bun-ubuntu24-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('webui/bun.lock', 'webui/package.json') }}
+      # Cache eviction or a read-only fork must not prevent a retry.
+      - if: matrix.bun && steps.modules.outputs.cache-hit != 'true'
+        working-directory: webui
+        run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@v4
+        if: matrix.browser
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-shell-ubuntu24-${{ runner.arch }}-${{ needs.plan.outputs.chromium }}
+      - if: matrix.browser
+        working-directory: webui
+        run: bun x playwright install --with-deps --only-shell chromium
+      - uses: actions/cache/restore@v4
+        if: matrix.cli
+        id: cli
+        with:
+          path: ~/.cache/cage-cli
+          key: cage-cli-${{ runner.os }}-${{ runner.arch }}-${{ needs.plan.outputs.codex }}
+      - if: matrix.cli
+        env:
+          VERSION: ${{ needs.plan.outputs.codex }}
         run: |
-          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
-            BASE=new-branch
+          prefix="$HOME/.cache/cage-cli"
+          cli="$prefix/node_modules/.bin/codex"
+          if [ ! -x "$cli" ] || [ "$("$cli" --version)" != "codex-cli $VERSION" ]; then
+            npm install --prefix "$prefix" --no-audit --no-fund --ignore-scripts "@openai/codex@$VERSION"
+            "$cli" --version | grep -Fqx "codex-cli $VERSION"
           fi
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            python3 scripts/related_tests.py --ci --all-offline
-          else
-            python3 scripts/related_tests.py --ci --base "$BASE"
-          fi
+          echo "$prefix/node_modules/.bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: matrix.cli && steps.cli.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/cage-cli
+          key: ${{ steps.cli.outputs.cache-primary-key }}
+      - name: Run selected tests
+        env:
+          COMMANDS: ${{ matrix.commands }}
+        run: python3 scripts/ci_groups.py run

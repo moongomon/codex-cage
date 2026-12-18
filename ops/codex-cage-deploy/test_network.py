@@ -52,3 +52,45 @@ class NetworkDeployment(unittest.TestCase):
                     d.unit_tests('fixture',stage)
                 inner=int(run.call_args.args[-1].split('timeout ')[1].split()[0])
                 self.assertGreaterEqual(run.call_args.kwargs['timeout'],inner+60)
+
+    def test_vendor_rotation_corruption_and_interruption(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(d, 'ROOT', Path(folder)):
+            (d.ROOT/'vendor').mkdir()
+            def install(version):
+                with tempfile.TemporaryDirectory(dir=folder) as directory:
+                    stage = Path(directory)
+                    (stage/'scripts').mkdir()
+                    (stage/'Dockerfile').write_text(f'ARG CODEX_VERSION={version}')
+                    names = [f'codex-{version}', 'codex-code-mode-host', 'codex-exec-server']
+                    files = {name+'-x86_64-unknown-linux-musl.tar.gz': (version+name).encode() for name in names}
+                    (stage/'scripts/fetch-vendor.sh').write_text('\n'.join(
+                        f'["{name}"]="{hashlib.sha256(value).hexdigest()}"' for name, value in files.items()))
+                    def download(url, target, expected):
+                        target.write_bytes(files[target.name])
+                    with patch.object(d, 'download_vendor', side_effect=download) as get:
+                        d.vendor(stage)
+                        self.assertEqual({p.name:p.read_bytes() for p in (stage/'vendor').iterdir()}, files)
+                        return get.call_count
+
+            self.assertEqual(install('1.0.0'), 3)
+            self.assertEqual(install('2.0.0'), 3)
+            self.assertEqual(install('1.0.0'), 0)
+            for path in (d.ROOT/'vendor/.sha256').iterdir():
+                path.write_bytes(b'bad')
+            self.assertEqual(install('1.0.0'), 0)
+            with patch.object(d.os, 'replace', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    install('3.0.0')
+            self.assertEqual(install('1.0.0'), 0)
+            self.assertEqual(install('3.0.0'), 3)
+
+    def test_cache_budget_keeps_active_and_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            files = [directory/(c*64) for c in 'abcd'] + [directory/'README']
+            for index, path in enumerate(files):
+                path.write_bytes(b'abc')
+                os.utime(path, (index, index))
+            for limit, wanted in [(9, [0, 2, 3, 4]), (1, [0, 4])]:
+                d.trim_vendor_cache(directory, {files[0].name}, limit)
+                self.assertEqual(set(directory.iterdir()), {files[i] for i in wanted})

@@ -25,3 +25,11 @@ Set `DEPLOY_PROXY` for host Git fetches and release downloads. Set `DEPLOY_BUILD
 The updater tries the proxy and then a direct connection for up to three rounds. Without a proxy it tries direct three times. Git authentication, certificate and local repository errors stop the fetch. Release archives and fonts must match their pinned SHA-256 hashes. Direct fallback requires an environment that permits direct egress. Base image pulls use the Docker daemon's registry configuration.
 
 For manual installations the host scripts use `CAGE_PROXY` or standard proxy environment variables. Docker builds use their own proxy build arguments or Docker client proxy settings. The remote installation script uses the remote shell's settings.
+
+## Reusing preflight results
+
+`--check` and normal sync share a single host-owned `candidate.json` in the state directory. The updater checks the commit, updater code, local base, Docker engine, pending tag, immutable image ID and image label. It records build completion separately from unit success. A failed test is retried. A missing image or invalid receipt forces a rebuild. Remove the receipt while the updater is idle to force a new preflight. Keep the state directory private. Only use this template with a single external base followed by local build stages.
+
+For public GitHub mirrors, set `DEPLOY_CHECKS_REPO=owner/repository` in the service environment. The updater waits for a successful push run of `checks.yml` on `main` for the target SHA before advancing the checkout or replacing services. An unavailable API defers the update. Leave the variable unset for installations without a public mirror. The updater uses no GitHub credentials.
+
+The deployment lock serializes writers. Checksummed vendor objects live under `vendor/.sha256/`. The updater evicts the oldest inactive hash objects above 1 GiB. Named archives and the rollback image are retained. The object cache can be cleared while idle. Docker manages eviction of its build caches. Keep the previous release image until the next successful cutover.

@@ -256,20 +256,53 @@ def vendor(stage):
     manifest = (stage / 'scripts/fetch-vendor.sh').read_text().replace('${VERSION}', version)
     sums = dict(re.findall(r'\["([^"]+)"\]="([0-9a-f]{64})"', manifest))
     (stage / 'vendor').mkdir(exist_ok=True)
+    active = set()
     for binary in ['codex', 'codex-code-mode-host', 'codex-exec-server']:
         archive = binary + '-x86_64-unknown-linux-musl.tar.gz'
         name = archive.replace('codex-', 'codex-' + version + '-', 1) if binary == 'codex' else archive
         cached = ROOT / 'vendor' / name
         target = stage / 'vendor' / name
-        if verified(cached,sums[name]):
+        expected = sums[name]
+        archive_cache = cached.parent / '.sha256' / expected
+        active.add(expected)
+        archive_cache.parent.mkdir(exist_ok=True)
+        if verified(archive_cache, expected):
+            shutil.copyfile(archive_cache, target)
+        elif verified(cached, expected):
             shutil.copyfile(cached, target)
-            need(verified(target,sums[name]), 'Vendor changed: '+name)
         else:
             url = 'https://github.com/openai/codex/releases/download/rust-v' + version + '/' + archive
-            download_vendor(url,target,sums[name])
-            with tempfile.NamedTemporaryFile(dir=cached.parent, delete=False) as tmp:
-                shutil.copyfile(target, tmp.name)
-            os.replace(tmp.name, cached)
+            download_vendor(url,target,expected)
+        target.chmod(0o644)
+        need(verified(target, expected), 'Vendor changed: '+name)
+        for dest in (archive_cache, cached):
+            if verified(dest, expected):
+                continue
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+                try:
+                    shutil.copyfile(target, tmp.name)
+                    need(verified(Path(tmp.name), expected), 'Invalid cache copy')
+                    os.replace(tmp.name, dest)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+    trim_vendor_cache(archive_cache.parent, active)
+
+
+def trim_vendor_cache(directory, active, limit=1024**3):
+    # Only manage hash objects. Never remove operators' named archives or images.
+    entries = []
+    for path in directory.iterdir():
+        if re.fullmatch('[0-9a-f]{64}', path.name) and not path.is_symlink() and path.is_file():
+            if path.name in active:
+                path.touch()
+            entries.append((path.stat().st_mtime_ns, path, path.stat().st_size))
+    total = sum(size for _, _, size in entries)
+    for _, path, size in sorted(entries):
+        if total <= limit:
+            break
+        if path.name not in active:
+            path.unlink(missing_ok=True)
+            total -= size
 
 
 def probe(candidate):
@@ -292,6 +325,87 @@ def unit_tests(candidate, stage):
         '{ tail -20 /tmp/tests.log; exit 1; }; tail -5 /tmp/tests.log', timeout=960, stream=True)
 
 
+def ci_ready(target):
+    """Optional public GitHub mirror. Never hand a private checkout or token to CI."""
+    repo = os.getenv('DEPLOY_CHECKS_REPO', '')
+    if not repo:
+        return True
+    need(re.fullmatch(r'[\w.-]+/[\w.-]+', repo) and SHA.fullmatch(target), 'Invalid checks configuration')
+    url = (f'https://api.github.com/repos/{repo}/actions/workflows/checks.yml/runs'
+           f'?head_sha={target}&event=push&branch=main&per_page=1')
+    for _, proxy, _ in network_routes()[:2]:
+        try:
+            raw = run('curl', '-qfsS', '--max-time', '12', '--proto', '=https', url,
+                      timeout=15, env=route_env(os.environ, proxy))
+            result = json.loads(raw)['workflow_runs'][0]
+            return all(result.get(k) == v for k, v in {
+                'head_sha': target, 'event': 'push', 'head_branch': 'main',
+                'status': 'completed', 'conclusion': 'success'}.items())
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
+def candidate_key(target, stage):
+    # Unknown or missing local bases still go through Docker's normal resolver.
+    bases = re.findall(r'^FROM\s+(\S+)', (stage / 'Dockerfile').read_text(), re.M | re.I)
+    try:
+        base = run('docker','image','inspect','-f','{{.Id}}',bases[0])
+        engine = run('docker','version','--format','{{.Server.Version}}/{{.Server.Os}}/{{.Server.Arch}}')
+    except (IndexError, subprocess.CalledProcessError):
+        return None
+    if not re.fullmatch('sha256:[0-9a-f]{64}', base) or not engine:
+        return None
+    inputs = [target, base, engine, hashlib.sha256(Path(__file__).read_bytes()).hexdigest()]
+    return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
+
+def prepare_image(target, stage):
+    # One host-owned, bounded receipt. A moving tag alone is never evidence of a pass.
+    path = STATE / 'candidate.json'
+    key = candidate_key(target, stage)
+    candidate = None
+    tested = False
+    if key:
+        try:
+            saved = json.loads(path.read_text())
+            image_id = saved['image']
+            phase = saved['phase']
+            if (saved['key'] == key and phase in ('built', 'tested')
+                    and saved['digest'] == hashlib.sha256((key + image_id + phase).encode()).hexdigest()
+                    and re.fullmatch('sha256:[0-9a-f]{64}', image_id)
+                    and run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG) == image_id
+                    and image_commit(image_id) == target):
+                candidate = image_id
+                tested = phase == 'tested'
+                log('Reusing candidate image', target)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError):
+            pass
+
+    def record(phase):
+        if key:
+            digest = hashlib.sha256((key + candidate + phase).encode()).hexdigest()
+            write(path, dict(key=key, image=candidate, phase=phase, digest=digest))
+
+    if not candidate:
+        path.unlink(missing_ok=True)
+        vendor(stage)
+        log('Building', target)
+        run('docker','build',*build_options(),'--pull=false','--label','cage.commit='+target,
+            '--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
+        candidate = run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG)
+        need(re.fullmatch('sha256:[0-9a-f]{64}', candidate) and image_commit(candidate) == target,
+             'Candidate image label does not match target')
+        record('built')
+    if tested:
+        log('Reusing isolated unit test success', target)
+    else:
+        unit_tests(candidate,stage)
+        record('tested')
+    probe(candidate)
+    return candidate
+
+
 def build(target):
     with tempfile.TemporaryDirectory(dir=STATE) as folder:
         stage = Path(folder)
@@ -306,13 +420,7 @@ def build(target):
                           'pid','ports','networks','build','entrypoint','command']:
                 need(before['services'][name].get(field) == after['services'][name].get(field),
                      f'Host layout changed: {name}.{field}. Review on host before migration.')
-        vendor(stage)
-        log('Building', target)
-        run('docker','build',*build_options(),'--pull=false','--label','cage.commit='+target,'--tag',STAGE_TAG,'.',cwd=stage,timeout=1500,stream=True)
-        candidate = run('docker','image','inspect','-f','{{.Id}}',STAGE_TAG)
-        unit_tests(candidate,stage)
-        probe(candidate)
-        return candidate
+        return prepare_image(target, stage)
 
 
 def clean():
@@ -359,6 +467,10 @@ def recover(record):
 
 
 def runtime(path):
+    if path.startswith(('fonts/', 'docs/cage-plugins/v1/', 'webui/plugins/')):
+        return True
+    if path in ('scripts/storage_guidance.py', 'scripts/storage-guidance.md'):
+        return True
     if path in ['scripts/start.sh','scripts/network-retry.sh','scripts/fetch-vendor.sh','Dockerfile','.dockerignore','docker-compose.yml']:
         return True
     if path.startswith('proxy/'):
@@ -412,6 +524,9 @@ def sync(mode):
     paths = git('diff','--name-only','--no-renames','-z',old,target).strip('\0').split('\0')
     stale = stale_image(target)
     if not any(map(runtime,paths)) and not stale:
+        if not ci_ready(target):
+            log('Sync deferred: waiting for successful main checks', target)
+            return
         git('merge','--ff-only','--no-edit',target)
         if LAST.exists():
             prev = json.loads(LAST.read_text())
@@ -433,6 +548,9 @@ def sync(mode):
         failed_build.write_text(target)
         raise
     failed_build.unlink(missing_ok=True)
+    if not ci_ready(target):
+        log('Deployment deferred: waiting for successful main checks', target)
+        return
     clean()
     need(git('rev-parse','HEAD') == old and git('branch','--show-current') == 'main','Checkout changed')
     need(healthy(app,browser), 'Live stack changed while building')

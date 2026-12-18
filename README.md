@@ -72,6 +72,14 @@ ssh -N -L 8899:127.0.0.1:8899 -L 3001:127.0.0.1:3001 user@server
 
 运行 `./cage doctor` 检查服务，`./cage update` 更新，`./cage stop` 停止并保留数据。
 
+### 构建缓存和测试
+
+构建会校验并复用 `vendor/` 中的 Codex 安装包。BuildKit 分别缓存字体、模型、Python 依赖和前端依赖。首次构建或缓存被清理后需要联网。修改普通插件代码不会改变安装脚本的输入。
+
+`python3 scripts/related_tests.py` 在同一工作区内复用 24 小时内成功的离线测试结果。源码、测试、已安装依赖、命令或环境变化时重新执行。使用 `--fresh` 强制复测。浏览器测试和 CI 独立运行。GitHub Actions 可只重跑失败的分组。
+
+[可选宿主机部署器](ops/codex-cage-deploy/README.md) 可在预检和切换之间复用同一候选镜像及单测结果。设置 `DEPLOY_CHECKS_REPO=owner/repository` 可要求公开 GitHub 镜像仓库的同一提交通过主分支检查。启动、交接和健康检查仍会执行。
+
 ---
 
 基于 [codex-webui](https://github.com/lezi-fun/codex-webui)、[Codex CLI](https://github.com/openai/codex)、[release-factory](https://github.com/okxlin/release-factory) 和 [LinuxServer Chromium](https://github.com/linuxserver/docker-chromium) 构建。见[第三方声明](webui/THIRD_PARTY_NOTICES.md)。

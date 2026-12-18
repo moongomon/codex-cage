@@ -66,6 +66,14 @@ Behind a reverse proxy, set `WEBUI_ORIGINS` to the WebUI origin (e.g. `https://u
 
 Run `./cage doctor` to check services, `./cage update` to upgrade, or `./cage stop` to stop without deleting data.
 
+### Build cache and tests
+
+Builds verify and reuse Codex archives in `vendor/`. BuildKit caches fonts, models, Python packages and frontend dependencies separately. The first build and builds after cache eviction need network access. Editing ordinary plugin code leaves the installation inputs unchanged.
+
+`python3 scripts/related_tests.py` reuses successful offline checks for up to 24 hours in the same checkout. Changes to source, tests, installed dependencies, command or environment invalidate the results. Use `--fresh` to force a rerun. Browser tests and CI run independently. GitHub Actions can rerun only failed groups.
+
+The [optional host updater](ops/codex-cage-deploy/README.md) can reuse the candidate image and unit results between preflight and cutover. Set `DEPLOY_CHECKS_REPO=owner/repository` to require successful main branch checks for the same commit on a public GitHub mirror. Startup, handoff and health checks still run.
+
 ---
 
 Built on [codex-webui](https://github.com/lezi-fun/codex-webui), [Codex CLI](https://github.com/openai/codex), [release-factory](https://github.com/okxlin/release-factory) and [LinuxServer Chromium](https://github.com/linuxserver/docker-chromium). See [third-party notices](webui/THIRD_PARTY_NOTICES.md).

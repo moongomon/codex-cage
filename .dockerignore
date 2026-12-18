@@ -1,7 +1,7 @@
 # 根镜像只需要三个安装包和 WebUI 源码。代理与密码均在运行时挂载。
 **
 !vendor/
-!vendor/*.tar.gz
+!vendor/codex-*-x86_64-unknown-linux-musl.tar.gz
 !webui/
 !webui/**
 
