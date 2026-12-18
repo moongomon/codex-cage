@@ -183,6 +183,7 @@ EXTRA = {
     "schedules": "schedules",
 }
 PYTHON = {
+    "plugin_image": ("scripts", "test_plugin_image.py"),
     "storage_guidance": ("scripts", "test_storage_guidance.py"),
     "accounts": ("scripts", "test_accounts.py"),
     "card_login": ("scripts", "test_accounts.py"),
@@ -297,6 +298,10 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if (path in ("Dockerfile", ".dockerignore", "webui/tests/cage-plugins.test.js",
+                     "webui/tests/memory-plugin.test.js") or path.startswith("docs/cage-plugins/v1/")
+                or path.startswith("webui/plugins/") and "/assets/" in path):
+            python.add(PYTHON["plugin_image"])
         if path.startswith("docs/cage-plugins/v1/") and path.endswith((".ts", ".json", ".mjs")):
             units.update(("cage-plugins", "memory-plugin"))
             checks.add(("bun", "../docs/cage-plugins/v1/verify.mjs"))

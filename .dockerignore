@@ -31,3 +31,10 @@ proxy/**
 
 !fonts/
 !fonts/64-cage-cjk.conf
+
+# Public fixtures used by the isolated image tests.
+!docs/cage-plugins/v1/clock.ts
+!docs/cage-plugins/v1/clock.manifest.json
+!docs/cage-plugins/v1/clock.config.json
+!docs/cage-plugins/v1/memory.manifest.json
+!docs/cage-plugins/v1/memory.config.json

@@ -10,13 +10,14 @@ COPY --chmod=755 scripts/network-retry.sh /usr/local/bin/cage-retry
 RUN cage-retry npm install -g node-gyp --prefix /usr/local
 
 # Trusted build-time assets. No workstation or home directory is mounted.
-COPY webui/plugins/ /tmp/cage-plugins/
-RUN set -eu; for dir in /tmp/cage-plugins/*/assets; do \
+RUN --mount=type=bind,source=webui/plugins,target=/tmp/cage-plugins,ro \
+    set -eu; for dir in /tmp/cage-plugins/*/assets; do \
     if [ -f "$dir/install.sh" ]; then sh "$dir/install.sh" "$dir"; fi; \
     done
-RUN --network=none set -eu; for dir in /tmp/cage-plugins/*/assets; do \
+RUN --network=none --mount=type=bind,source=webui/plugins,target=/tmp/cage-plugins,ro \
+    set -eu; for dir in /tmp/cage-plugins/*/assets; do \
     if [ -f "$dir/verify.sh" ]; then sh "$dir/verify.sh" "$dir"; fi; \
-    done; rm -rf /tmp/cage-plugins
+    done
 
 ARG CODEX_VERSION=0.177.3
 COPY vendor/codex-${CODEX_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/codex-release.tar.gz
@@ -69,5 +70,7 @@ COPY --chmod=755 scripts/start.sh /usr/local/bin/entrypoint.sh
 COPY proxy/codex-webui.supervisord.conf /etc/supervisor/conf.d/codex-webui.conf
 COPY proxy/paseo.supervisord.conf /etc/supervisor/conf.d/paseo.conf
 USER dev
+# Preflight mounts /app/tests separately. Its contract tests import these public examples.
+COPY docs/cage-plugins/v1/ /docs/cage-plugins/v1/
 COPY --chown=1001:1001 webui/ ./
 CMD ["/usr/local/bin/entrypoint.sh"]
