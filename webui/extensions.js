@@ -1,3 +1,4 @@
+import {managedServers} from './public/plugin-reservations.js';
 import {join,resolve,basename,dirname} from 'node:path';
 import {mkdirSync,lstatSync,realpathSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -56,13 +57,13 @@ export function mcpValue(url){
   return {url:parsed.href};
 }
 export async function mcpAction({action,name,url,version},request){
-  if(action!=='list'&&['cage_memory','cage_station'].includes(name))throw Error('默认本地服务由工作站管理');
+  if(action!=='list'&&managedServers.includes(name))throw Error('默认本地服务由工作站管理');
   const snapshot=await request('config/read',{includeLayers:true});
   const current=snapshot.config.mcp_servers||{};
   const user=snapshot.layers?.find(l=>l.name.type==='user'&&!l.name.profile&&!l.disabledReason);
   if(action==='list')return Object.entries(current).map(([name,value])=>{
     const entry={name,version:checksum(value),editable:false};
-    if(['cage_memory','cage_station'].includes(name))return entry;
+    if(managedServers.includes(name))return entry;
     try{
       if(Object.keys(value).every(k=>k==='url'))Object.assign(entry,mcpValue(value.url),{editable:true});
     }catch{}

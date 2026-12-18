@@ -65,7 +65,7 @@ rules('edit the selected turn once under the original ID, even after handoff or 
     check.equal(result.forked,false);
     check.deepEqual(calls.map(([method,p])=>[method,p.threadId]),[['thread/revert','owner'],['turn/start','owner']]);
     const sent=calls[1][1];
-    check.equal(sent.cageMemoryRoot,shared?'original':undefined);
+    check.equal(sent.cageThreadRoot,shared?'original':undefined);
     check.equal(sent.additionalContext?.sharedConversation?.value,shared&&first?'before':undefined);
     check.equal(sent.additionalContext?.priorRequests?.value,steering?'["one"]':undefined);
   }

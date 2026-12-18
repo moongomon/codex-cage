@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cage bundled plugin manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schemaVersion", "id", "version", "apiVersion", "settingsVersion", "title", "scope", "modes", "permissions", "contributes"],
+  "properties": {
+    "format": {"const": "cage.plugin"},
+    "schemaVersion": {"const": 1},
+    "id": {"type": "string", "maxLength": 80, "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"},
+    "version": {"type": "string", "maxLength": 32, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "apiVersion": {"const": 1},
+    "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "title": {"$ref": "#/$defs/title"},
+    "scope": {"enum": ["account", "home"]},
+    "modes": {"$ref": "#/$defs/modes"},
+    "permissions": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["turn.metadata", "turn.text", "context.provide", "history.invalidate",
+        "history.review", "storage.account", "storage.home", "jobs.run", "mcp.serve", "provider.local"]}
+    },
+    "contributes": {
+      "type": "object", "additionalProperties": false, "minProperties": 1,
+      "properties": {
+        "hooks": {
+          "type": "array", "uniqueItems": true, "minItems": 1,
+          "items": {"enum": ["context.provide", "submission.resolved", "turn.finished", "history.invalidated"]}
+        },
+        "mcp": {"$ref": "#/$defs/mcp"},
+        "views": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/view"}},
+        "commands": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/command"}},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/operation"}},
+        "jobs": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"scope": {"const": "account"}}},
+      "then": {"properties": {"permissions": {"type": "array", "not": {"contains": {"const": "storage.home"}}}}},
+      "else": {"properties": {"permissions": {"type": "array", "not": {"contains": {"const": "storage.account"}}}}}
+    },
+    {
+      "if": {"properties": {"contributes": {"type": "object", "properties": {"mcp": {}}, "required": ["mcp"]}}},
+      "then": {"properties": {"permissions": {"type": "array", "contains": {"const": "mcp.serve"}}}}
+    },
+    {
+      "if": {"properties": {"contributes": {"type": "object", "properties": {"jobs": {}}, "required": ["jobs"]}}},
+      "then": {"properties": {"permissions": {"type": "array", "contains": {"const": "jobs.run"}}}}
+    }
+  ],
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+    "modes": {
+      "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/key", "not": {"const": "off"}}
+    },
+    "title": {
+      "type": "object", "additionalProperties": false, "required": ["en", "zh-CN"],
+      "properties": {"en": {"$ref": "#/$defs/label"}, "zh-CN": {"$ref": "#/$defs/label"}}
+    },
+    "label": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^(?=.*\\S)[^·\\u0000-\\u001f<>]+$"},
+    "mcp": {
+      "type": "object", "additionalProperties": false, "required": ["name", "tools"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^cage_[a-z][a-z0-9_]{0,39}$"},
+        "tools": {
+          "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}
+        }
+      }
+    },
+    "when": {
+      "type": "object", "additionalProperties": false, "required": ["modes"],
+      "properties": {"modes": {"$ref": "#/$defs/modes"}, "requireMcp": {"type": "boolean"}}
+    },
+    "view": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "title", "icon", "surfaces", "when"],
+      "properties": {
+        "id": {"$ref": "#/$defs/key"}, "title": {"$ref": "#/$defs/title"},
+        "icon": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,39}$"},
+        "surfaces": {"type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"enum": ["sidebar.afterTasks", "quickActions", "settings.general"]}},
+        "when": {"$ref": "#/$defs/when"}
+      }
+    },
+    "command": {
+      "type": "object", "additionalProperties": false, "required": ["name", "title", "operation", "when"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,31}$"},
+        "title": {"$ref": "#/$defs/title"}, "operation": {"$ref": "#/$defs/key"}, "when": {"$ref": "#/$defs/when"}
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false, "required": ["id", "effect", "when"],
+      "properties": {
+        "id": {"$ref": "#/$defs/key"}, "effect": {"enum": ["read", "write", "job"]}, "when": {"$ref": "#/$defs/when"}
+      }
+    }
+  }
+}

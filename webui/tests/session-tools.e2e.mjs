@@ -1,9 +1,11 @@
+import {memoryCatalog} from './plugin-fixture.mjs';
 import {expectRequests} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 import assert from 'node:assert/strict';
 const turns=[{id:'t',status:'completed',items:[{id:'m',type:'userMessage',content:[{type:'text',text:'问题'}]},{id:'a',type:'agentMessage',text:'测试答案'}]}];
 let external=false,saved=false,hold,listing,filename="file.md";
 await withPanel(async(method,p,thread,send)=>{
+  if(method==='host/cagePlugins')return memoryCatalog();
   if(method==='account/rateLimits/read')return {rateLimits:{primary:{windowDurationMins:300,usedPercent:100}},rateLimitResetCredits:{availableCount:2}};
   if(method==='thread/list')return {data:[thread,{...thread,id:'second',name:'Second'}]};
   if(method==='thread/read'&&hold&&p.includeTurns)await hold.promise;
@@ -28,7 +30,7 @@ await withPanel(async(method,p,thread,send)=>{
   await page.fill('#prompt','/voice');
   await page.locator('[data-autocomplete-id=voice]').click();
   assert.equal(await page.inputValue('#prompt'),'测试录音');
-  await page.fill("#prompt","项目记住：运行测试");
+  await page.fill("#prompt","/remember project 运行测试");
   await page.click("#sendButton");
   await page.waitForFunction(()=>!document.querySelector("#prompt").value);
   assert.ok(calls.some(c=>c.method==="host/memory"&&c.params.target==="/workspace/demo"&&c.params.text==="运行测试"));

@@ -1,4 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {cosine} from './memory-ranking.js';
+import {planNotes} from './memory-dedup.js';
 import {discover} from './memory-discovery.js';
 import {durableRule} from './memory-policy.js';
 
@@ -14,7 +16,7 @@ CREATE INDEX IF NOT EXISTS pending_learning ON memory_jobs(until);
 CREATE INDEX IF NOT EXISTS learning_turn ON memory_jobs(turn);
 CREATE TABLE IF NOT EXISTS memory_candidates(
   id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT, scope TEXT,target TEXT,topic TEXT,
-  text TEXT,safe INTEGER, note INTEGER, state TEXT, stamp INTEGER, UNIQUE(subject,text));
+  text TEXT,safe INTEGER, note INTEGER, state TEXT, stamp INTEGER, minimum INTEGER NOT NULL DEFAULT 3, UNIQUE(subject,text));
 CREATE TABLE IF NOT EXISTS memory_observations(
   event TEXT PRIMARY KEY, candidate INTEGER, root TEXT, turn TEXT, stamp INTEGER, corrected INTEGER);
 CREATE TABLE IF NOT EXISTS learning_anchors(event TEXT PRIMARY KEY);
@@ -53,6 +55,12 @@ export class Learning {
     this.db.exec('CREATE TABLE IF NOT EXISTS learning_retractions(turn TEXT PRIMARY KEY, stamp INTEGER)');
     if(!this.db.query("SELECT name FROM sqlite_master WHERE name='learning_disabled'").get())
       this.db.transaction(()=>this.db.exec(setup)).immediate();
+    // Keep the evidence requirement in effect at promotion, including on
+    // databases created before thresholds were configurable.
+    const legacy=()=>!this.db.query("SELECT 1 FROM pragma_table_info('memory_candidates') WHERE name='minimum'").get();
+    if(legacy())this.db.transaction(()=>{
+      if(legacy())this.db.exec('ALTER TABLE memory_candidates ADD COLUMN minimum INTEGER NOT NULL DEFAULT 3');
+    }).immediate();
   }
   active(){
     return this.db.query(`SELECT epoch FROM learning_config l JOIN settings s USING(id)
@@ -83,21 +91,30 @@ export class Learning {
     this.db.query('INSERT OR IGNORE INTO memory_suppressions VALUES(?)').run(subject);
     this.db.query('DELETE FROM memory_candidates WHERE subject=?').run(subject);
   }
-  manage(p){
+  candidateNote(p,c=this.db.query('SELECT * FROM memory_candidates WHERE id=? AND note IS NULL').get(p.id)){
+    if(!c)throw Error('候选已变化，请刷新。');
+    return {action:'add',scope:p.scope??c.scope,target:p.target??c.target,text:p.text??c.text,pinned:true,
+      keepBothId:p.keepBothId,keepBothVersion:p.keepBothVersion,alsoKeep:p.alsoKeep};
+  }
+  manage(p,similar){
     const db=this.db;
-    if(!controls.includes(p.action))return this.store.change(p);
+    if(!controls.includes(p.action))return this.store.change(p,similar);
     if(p.action==='learningSwitch'&&typeof p.enabled==='boolean')
       db.query('UPDATE learning_config SET enabled=?').run(+p.enabled);
     else if(p.action==='candidateClear'){
       db.exec('DELETE FROM memory_jobs; DELETE FROM memory_candidates WHERE note IS NULL; UPDATE memory_clock SET epoch=epoch+1');
     }else if(p.action==='autoUndo'){
       const row=db.query('SELECT n.id,n.version FROM notes n JOIN memory_candidates c ON c.note=n.id WHERE n.id=?').get(p.id);
-      if(!row)throw Error('记忆已变化，请刷新。');
+      if(!row||row.version!==p.version)throw Error('记忆已变化，请刷新。');
       this.store.change({action:'delete',...row});
     }else if(['candidateSave','candidateReject'].includes(p.action)){
       const c=db.query('SELECT * FROM memory_candidates WHERE id=? AND note IS NULL').get(p.id);
       if(!c)throw Error('候选已变化，请刷新。');
-      if(p.action==='candidateSave')this.store.change({action:'add',scope:p.scope??c.scope,target:p.target??c.target,text:p.text??c.text,pinned:true});
+      if(p.action==='candidateSave'){
+        const result=this.store.change(this.candidateNote(p,c),similar);
+        if(!result.similarId&&!result.parts?.some(part=>part.status==='conflict'))this.suppress(c.subject);
+        return result;
+      }
       this.suppress(c.subject);
     }else throw Error('无效操作。');
     return this.store.change({action:'list'});
@@ -119,7 +136,7 @@ export class Learning {
   withoutReplaced(rows,root,ids){
     if(!ids?.length||!rows.length)return rows;
     const removed=new Set(ids.map(id=>hash(root,id)));
-    const evidence=this.db.query(`SELECT o.root,o.turn,o.stamp FROM memory_observations o
+    const evidence=this.db.query(`SELECT o.root,o.turn,o.stamp,c.minimum FROM memory_observations o
       JOIN memory_candidates c ON o.candidate=c.id JOIN notes n ON n.id=c.note
       WHERE n.scope=? AND n.text=?`);
     return rows.filter(row=>{
@@ -129,18 +146,18 @@ export class Learning {
       const earliest=new Map();
       for(const s of sources)if(!removed.has(s.turn))
         earliest.set(s.root,Math.min(earliest.get(s.root)??Infinity,s.stamp));
-      return earliest.size>=3&&new Set([...earliest.values()].map(t=>Math.floor(t/day))).size>=2;
+      return earliest.size>=sources[0].minimum&&new Set([...earliest.values()].map(t=>Math.floor(t/day))).size>=2;
     });
   }
   invalidate(root,ids){
     const db=this.db;
     db.transaction(()=>{
-      const affected=new Set(),active=this.active()!==undefined;
+      const affected=new Set();
       for(const id of ids){
         const turn=hash(root,id);
         // A history read or completion from another worker can arrive after
         // the edit commits. Fence it in the same transaction as the removal.
-        if(active)db.query('INSERT OR REPLACE INTO learning_retractions VALUES(?,?)').run(turn,Date.now());
+        db.query('INSERT OR REPLACE INTO learning_retractions VALUES(?,?)').run(turn,Date.now());
         db.query('DELETE FROM memory_jobs WHERE turn=?').run(turn);
         for(const row of db.query('DELETE FROM memory_observations WHERE turn=? RETURNING candidate,root').all(turn)){
           this.recount(row.candidate,row.root);
@@ -158,13 +175,16 @@ export class Learning {
     this.db.query(`INSERT INTO memory_evidence SELECT candidate,root,min(stamp),max(corrected)
       FROM memory_observations WHERE candidate=? AND root=? GROUP BY candidate,root`).run(id,root);
   }
-  evaluate(subject,related=new Set()){
-    const db=this.db;
+  evaluate(subject,related){
+    const db=this.db,thresholds=this.store.thresholds();
     const rows=db.query(`SELECT c.*,count(e.root) n,sum(e.corrected) corrections,min(e.stamp) first,max(e.stamp) last
       FROM memory_candidates c LEFT JOIN memory_evidence e ON e.candidate=c.id WHERE subject=? GROUP BY c.id`).all(subject);
     const conflict=rows.filter(c=>c.n).length>1;
     for(const c of rows){
-      const ready=c.n>=3&&Math.floor(c.first/day)!==Math.floor(c.last/day);
+      // Retractions and cleanup cannot satisfy a newly lowered minimum on
+      // their own. Reconsider the new setting on the next observation.
+      const minimum=c.note?c.minimum:related?thresholds.conversations:Math.max(c.minimum,thresholds.conversations);
+      const ready=c.n>=minimum&&Math.floor(c.first/day)!==Math.floor(c.last/day);
       if(c.note&&(conflict||!ready)){
         db.query('UPDATE memory_candidates SET note=NULL WHERE id=?').run(c.id);
         db.query('DELETE FROM pins WHERE note=?').run(c.note);
@@ -174,8 +194,14 @@ export class Learning {
       if(!c.n){db.query('DELETE FROM memory_candidates WHERE id=?').run(c.id);continue}
       let state=conflict?'conflict':ready||c.corrections>=2?'confirm':'observing';
       if(!conflict&&ready&&c.safe&&!c.note){
-        const notes=db.query('SELECT text FROM notes WHERE scope=? AND target=?').all(c.scope,c.target);
-        const occupied=related.has(subject)||notes.some(n=>n.text===c.text||[discover(n.text,c.target),durableRule(n.text,c.target)].some(r=>r?.topic===c.topic)
+        const notes=db.query('SELECT id,text,enabled FROM notes WHERE scope=? AND target=?').all(c.scope,c.target);
+        // Maintenance cannot run the encoder under the write lock. When
+        // manual notes exist, wait for a fresh comparison before promotion.
+        const blocked=related?related.get(subject)>=thresholds.related/100:
+          db.query(`SELECT 1 FROM notes n WHERE scope=? AND target=?
+            AND NOT EXISTS(SELECT 1 FROM memory_candidates m WHERE m.note=n.id) LIMIT 1`).get(c.scope,c.target);
+        const occupied=blocked||planNotes(c.text,notes).some(part=>part.status!=='new')||
+          notes.some(n=>[discover(n.text,c.target),durableRule(n.text,c.target)].some(r=>r?.topic===c.topic)
           ||(n.text.startsWith('默认')&&discover(n.text.slice(2),c.target)?.topic===c.topic));
         if(occupied)state='conflict';
         else {
@@ -188,12 +214,12 @@ export class Learning {
               // Keep a minimal proof across days when rolling off old observations.
               for(const order of ['ASC','DESC'])
                 db.query(`INSERT OR IGNORE INTO learning_anchors SELECT event FROM memory_observations
-                  WHERE candidate=? GROUP BY root ORDER BY min(stamp) ${order} LIMIT 3`).run(c.id);
+                  WHERE candidate=? GROUP BY root ORDER BY min(stamp) ${order} LIMIT ?`).run(c.id,minimum);
             }
           }
         }
       }
-      db.query('UPDATE memory_candidates SET state=?,note=? WHERE id=?').run(state,c.note,c.id);
+      db.query('UPDATE memory_candidates SET state=?,note=?,minimum=? WHERE id=?').run(state,c.note,minimum,c.id);
     }
   }
   ingest(job,related){
@@ -239,7 +265,7 @@ export class Learning {
   // Only vetted, normalized candidate text is embedded. Semantically close
   // manual notes can stop a promotion, never authorize one.
   async relatedNotes(jobs){
-    const db=this.db,blocked=new Set(),seen=new Set();
+    const db=this.db,scores=new Map(),seen=new Set();
     for(const job of jobs){
       const rule=JSON.parse(job.payload),subject=keyOf(rule);
       if(!rule.safe||seen.has(subject))continue;
@@ -252,9 +278,9 @@ export class Learning {
       const vectors=await this.store.embed([rule.text,...manual.map(n=>n.text)]);
       if(!vectors)continue;
       const [q,...others]=vectors;
-      if(others.some(v=>v.reduce((sum,x,i)=>sum+x*q[i],0)>=0.90))blocked.add(subject);
+      scores.set(subject,Math.max(...others.map(v=>cosine(q,v))));
     }
-    return blocked;
+    return scores;
   }
   async drain(){
     const db=this.db,now=Date.now(),owner=randomUUID(),epoch=this.active();

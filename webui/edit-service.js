@@ -37,7 +37,7 @@ export function createMessageEditor(request,queue,storage,onRevert){
       const additionalContext=Object.keys(context).length||preferences?{...context,...preferences}:undefined;
       const removed=thread.turns.slice(thread.turns.indexOf(turn)).map(t=>t.id);
       const params={threadId,cwd:thread.cwd,input,cageCapture:true,cageReplacedTurns:removed,model,effort,additionalContext,...fields,
-        ...(editBinding?{cageMemoryRoot:editBinding.root}:{}),
+        ...(editBinding?{cageThreadRoot:editBinding.root}:{}),
         collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy};
       const checkpoint=await storage?.prepare?.(thread,turn);
       if(thread.status.type==='notLoaded'&&thread.historyMode!=='legacy')

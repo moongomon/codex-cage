@@ -16,8 +16,13 @@ try{
   await context.addInitScript(()=>{if(window===window.top)localStorage.setItem('codex-webui-locale','en')});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(base,{waitUntil:'networkidle'});
-  await page.waitForFunction(()=>globalThis.__codexWebuiDebug?.syncTurnSnapshot);
+  await page.goto(base,{waitUntil:'domcontentloaded'});
+  // Do not inject a fake active turn while the initial bridge connection is
+  // still loading models and threads. Startup RPCs would enter the test log.
+  await page.waitForFunction(()=>{
+    const state=globalThis.__codexWebuiDebug?.state;
+    return state?.connected&&state.pending.size===0&&!document.querySelector('#composer').inert;
+  });
   await page.evaluate(()=>{
     const api=globalThis.__codexWebuiDebug;
     api.state.active={id:'composer-thread',name:'Composer thread',cwd:api.state.config.defaultCwd,turns:[]};

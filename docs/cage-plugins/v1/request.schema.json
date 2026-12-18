@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "host/cagePlugins params v1",
+  "type": "object",
+  "required": ["apiVersion", "action"],
+  "properties": {"apiVersion": {"const": 1}, "action": {"type": "string"}},
+  "unevaluatedProperties": false,
+  "oneOf": [
+    {"properties": {"action": {"const": "catalog"}}},
+    {"properties": {"action": {"const": "get"}}, "$ref": "#/$defs/target"},
+    {
+      "properties": {"action": {"const": "configure"}, "config": {"$ref": "config.schema.json"}},
+      "required": ["config"],
+      "allOf": [{"$ref": "#/$defs/guard"}, {"$ref": "#/$defs/write"}]
+    },
+    {"properties": {"action": {"const": "read"}}, "$ref": "#/$defs/invoke"},
+    {
+      "properties": {"action": {"const": "run"}},
+      "allOf": [{"$ref": "#/$defs/invoke"}, {"$ref": "#/$defs/write"}]
+    },
+    {
+      "properties": {"action": {"const": "receipt"}, "requestId": {"$ref": "#/$defs/uuid"}},
+      "required": ["requestId"], "$ref": "#/$defs/target"
+    },
+    {
+      "properties": {"action": {"const": "job"}, "jobId": {"$ref": "#/$defs/opaque"}},
+      "required": ["jobId"], "$ref": "#/$defs/target"
+    }
+  ],
+  "$defs": {
+    "opaque": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._-]+$"},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "target": {
+      "type": "object", "required": ["id"],
+      "properties": {"id": {"$ref": "config.schema.json#/properties/id"}}
+    },
+    "guard": {
+      "type": "object", "$ref": "#/$defs/target",
+      "required": ["expectedGeneration", "expectedRevision"],
+      "properties": {
+        "source": {"enum": ["center", "remember"]},
+        "expectedGeneration": {"$ref": "#/$defs/opaque"},
+        "expectedRevision": {"$ref": "#/$defs/opaque"}
+      }
+    },
+    "write": {
+      "type": "object", "required": ["requestId", "confirmed"],
+      "properties": {"requestId": {"$ref": "#/$defs/uuid"}, "confirmed": {"type": "boolean"}}
+    },
+    "invoke": {
+      "type": "object", "$ref": "#/$defs/guard",
+      "required": ["operation", "input"],
+      "properties": {
+        "operation": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+        "input": {"type": "object"}
+      }
+    }
+  }
+}

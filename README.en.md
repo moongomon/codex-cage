@@ -1,6 +1,6 @@
 # <img src="webui/public/favicon.svg" width="32" alt=""> Codex Cage
 
-[简体中文](README.md) · [Roadmap (中文)](docs/roadmap.md) · [Configuration](.env.example) · [Contributing](CONTRIBUTING.md) · [Multiple accounts (experimental, 中文)](docs/accounts.md) · [GPL-3.0-only](LICENSE)
+[简体中文](README.md) · [Roadmap (中文)](docs/roadmap.md) · [Configuration](.env.example) · [Contributing](CONTRIBUTING.md) · [Multiple accounts (experimental, 中文)](docs/accounts.md) · [Workstation plugin design](docs/cage-plugins/README.en.md) · [GPL-3.0-only](LICENSE)
 
 A self-hosted Codex web workspace
 
@@ -16,7 +16,15 @@ A blue dot indicates a new reply in this browser. Open the conversation to clear
 
 With [built-in local memory](docs/local-memory.en.md) enabled, try “Remember to use metric units in examples.” You can also ask to list, change or forget that preference. Accounts sharing a home directory use one local database. Built-in retrieval combines keywords and a local multilingual model, with background retrieval and a keyword and pinned-note fallback during model startup or delays. The model can manage only enabled global notes. Updates and deletions may require approval.
 
-Shared workstations can learn recurring preferences locally across conversations. Review suggestions and evidence, decline a topic or undo an automatic save under **Settings → General → Local shared memory**. History review runs only on request.
+Choose `/remember` from the slash menu, add your text and submit to save a global note directly without sending it to Codex. For a narrower scope, use `/remember project text` or `/remember session text`. Ordinary requests go to Codex as usual.
+
+The built-in provider saves recognized independent preferences separately. If “Reply in Chinese” already exists, `/remember Answer in Chinese and keep replies short` adds only “keep replies short”. Manual saves flag conflicts in the same scope and ask you to review close matches.
+
+**Memory center** appears below **Task center** in the sidebar and in quick actions when the built-in provider and recall are enabled and the workstation confirms all five memory tools are available. **Settings → General → Local shared memory** remains available even when the shortcut is hidden.
+
+The bundled `cage.memory` plugin handles memory settings, commands, recall and learning. Existing notes stay in the same local database. See [plugin boundaries and verification](docs/cage-plugins/README.en.md).
+
+Search and filter notes by scope, edit, disable, delete, import or export them. Use **Memories** to undo a learned preference. Under **Automation**, inspect suggestions and manage automatic recall, capture and learning. History review runs only on request. **Thresholds** controls semantic retrieval, similarity warnings and learning criteria for all accounts using the same built-in local database.
 
 In the sidebar, the person with an arrow opens the conversation as the target user, even when that’s your current account. For shared conversations, the person with a lightning bolt opens it with the most available quota. This checks shared accounts on demand using the same ranking as **Quota first**. Left-click either button for a new tab or right-click to stay in the current tab.
 

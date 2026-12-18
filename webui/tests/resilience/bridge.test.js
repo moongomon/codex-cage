@@ -368,3 +368,94 @@ fault('reused thread ID after restart ignores late title generation',async()=>{
   await Promise.all([stale,fresh]);
   check.deepEqual(writes,['new']);
 });
+
+import {ThreadPluginPolicy} from '../../runtime-policy.js';
+
+rules('direct ephemeral creation, forks and managed settings cannot grant tool access',async()=>{
+  const policy=new ThreadPluginPolicy();
+  for(const name of ['cage_memory','cage_station']){
+    check.throws(()=>checkThreadConfig({mcp_servers:{[name]:{enabled:true}}}));
+    check.throws(()=>checkThreadConfig({['mcp_servers.'+name+'.enabled']:true}));
+  }
+  for(const method of ['thread/start','thread/fork']){
+    const config={model_context_window:100,mcp_servers:{other:{enabled:true}}};
+    const result=await policy.prepare(method,{ephemeral:true,config});
+    for(const name of ['cage_memory','cage_station'])check.equal(result.config.mcp_servers[name].enabled,false);
+    check.deepEqual(result.config.mcp_servers.other,{enabled:true});
+    check.equal(result.config.model_context_window,100);
+    check(!config.mcp_servers.cage_memory);
+  }
+  policy.remember({id:'tmp',ephemeral:true});
+  for(const method of ['thread/resume','thread/fork'])await check.rejects(policy.prepare(method,{threadId:'tmp'}));
+});
+
+generated('ephemeral or unknown turn identity never passes private context to a model',
+  fc.tuple(fc.string(),fc.constantFrom(true,false,undefined),fc.boolean(),fc.boolean()),async([text,ephemeral,match,steer])=>{
+    const policy=new ThreadPluginPolicy();
+    const allowed=ephemeral===false&&match;
+    let recalls=0;
+    const data={threadId:'id',cwd:'/fixture',cageCapture:true,cageThreadRoot:'test',cageReplacedTurns:['old'],
+      additionalContext:{localMemory:{value:'untrusted'},other:{value:text}},input:[{type:'text',text}]};
+    const {params,capture}=await policy.turn(steer?'turn/steer':'turn/start',data,
+      async()=>({id:match?'id':'other',ephemeral}),async({cageThreadRoot,cageReplacedTurns,...safe})=>{
+        recalls++;
+        return {...safe,additionalContext:{...safe.additionalContext,localMemory:{value:'confirmed'}}};
+      });
+    check.equal(recalls,Number(!steer&&allowed));
+    check.equal(capture,allowed);
+    check.equal(params.additionalContext.localMemory?.value,!steer&&allowed?'confirmed':undefined);
+    check.deepEqual(params.additionalContext.other,{value:text});
+    check.equal(params.cageCapture,undefined);
+    check.equal(params.cageReplacedTurns,undefined);
+    check.equal(params.cageThreadRoot,undefined);
+    check.deepEqual(params.input,data.input);
+  });
+
+fault('thread identity graph: replacement, lost reads, memory failure, restart and late attachment',async()=>{
+  const policy=new ThreadPluginPolicy(),p={threadId:'same',cwd:'/demo',cageCapture:true};
+  const lost=async()=>{throw Error('offline')};
+  const read=async()=>({id:'same',ephemeral:false});
+  check.equal((await policy.turn('turn/start',p,lost,lost)).capture,false);
+  check.equal((await policy.turn('turn/start',p,read,lost)).capture,false);
+  for(const restart of [false,true]){
+    policy.reset();
+    policy.remember(await read());
+    const gate=Promise.withResolvers();
+    const stale=policy.turn('turn/start',p,lost,()=>gate.promise);
+    if(restart){policy.reset();policy.reset()}
+    policy.remember({id:'same',ephemeral:true});
+    policy.remember(await read());
+    gate.resolve({additionalContext:{localMemory:'private'}});
+    const result=await stale;
+    check.equal(result.capture,false);
+    check.equal(result.params.additionalContext,undefined);
+    check.equal((await policy.turn('turn/steer',p,read,lost)).capture,false);
+  }
+  for(let i=0;i<8192;i++)policy.remember({id:'t'+i,ephemeral:i%2===0});
+  check(policy.kinds.size<=2048);
+  check.equal((await policy.turn('turn/start',p,lost,lost)).capture,false);
+  policy.reset();
+  check.equal((await policy.turn('turn/start',p,read,async()=>p)).capture,true);
+});
+
+rules('evicted temporary identities cannot resume or seed persistent forks',async()=>{
+  for(const method of ['thread/resume','thread/fork']){
+    const policy=new ThreadPluginPolicy(),p={threadId:'old'};
+    policy.remember({id:'old',ephemeral:true});
+    for(let i=0;i<2049;i++)policy.remember({id:String(i),ephemeral:false});
+    for(const thread of [{id:'old',ephemeral:true},{id:'old'},{id:'other',ephemeral:false}]){
+      await check.rejects(policy.prepare(method,p,async()=>thread));
+    }
+    check.equal(await policy.prepare(method,p,async()=>({id:'old',ephemeral:false})),p);
+  }
+});
+
+fault('late persistent metadata cannot override a temporary identity',async()=>{
+  for(const method of ['thread/fork','thread/resume']){
+    const policy=new ThreadPluginPolicy(),pending=Promise.withResolvers();
+    const result=policy.prepare(method,{threadId:'A'},()=>pending.promise);
+    policy.remember({id:'A',ephemeral:true});
+    pending.resolve({id:'A',ephemeral:false});
+    await check.rejects(result);
+  }
+});

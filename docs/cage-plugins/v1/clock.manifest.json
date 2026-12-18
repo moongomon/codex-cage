@@ -1,0 +1,10 @@
+{
+ "format":"cage.plugin","schemaVersion":1,"id":"example.clock","version":"1.0.0","apiVersion":1,"settingsVersion":1,
+ "title":{"en":"Account clock","zh-CN":"账号时钟"},
+ "scope":"account","modes":["local"],"permissions":[],
+ "contributes":{
+   "views":[{"id":"clock","title":{"en":"Account clock","zh-CN":"账号时钟"},"icon":"info","surfaces":["settings.general"],"when":{"modes":["local"]}}],
+   "commands":[{"name":"clock","title":{"en":"Show time","zh-CN":"显示时间"},"operation":"now","when":{"modes":["local"]}}],
+   "operations":[{"id":"now","effect":"read","when":{"modes":["local"]}}]
+ }
+}

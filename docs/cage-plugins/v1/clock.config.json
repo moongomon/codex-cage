@@ -1,0 +1,4 @@
+{
+ "format":"cage.plugin.config","schemaVersion":1,"id":"example.clock","settingsVersion":1,"mode":"local",
+ "settings":{"timeZone":"UTC","hour12":false}
+}

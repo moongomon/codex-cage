@@ -1,5 +1,5 @@
 import {closeEncoder} from './memory-encoder.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
-import {MemoryService,searchServer} from './memory-mcp.js';
+import {pluginMcp} from './memory-plugin.js';
 process.stdin.once('end',closeEncoder);
-await searchServer(new MemoryService(process.env.HOME)).connect(new StdioServerTransport());
+await pluginMcp(process.env.HOME).connect(new StdioServerTransport());

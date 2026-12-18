@@ -1,3 +1,4 @@
+import {rememberCommand} from '../plugins/memory/ui/memory-plugin.js';
 import {test,expect} from 'bun:test';
 import {mkdtempSync,rmSync,symlinkSync,writeFileSync,readFileSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -29,4 +30,16 @@ test('transcript exports only human and assistant messages, configurable keys ig
   const event={ctrlKey:true,shiftKey:true,code:'KeyB'};
   expect(matchShortcut(event,{find:'B'})).toBe('find');
   expect(matchShortcut({...event,isComposing:true},{find:'B'})).toBeUndefined();
+});
+
+test('only /remember as the first complete token can bypass a conversation',()=>{
+  for(const line of ['记住：原话','全局记住：原话','项目记住: 原话','会话记住：原话',
+    '说明 /remember project 这条命令','/remember-me hi','/remembered hello','/remember/notes',
+    '"/remember secret"','//remember test','```\n/remember test\n```','/remember：内容','请记住：这个偏好']){
+    expect(rememberCommand(line)).toBeUndefined();
+  }
+  expect(rememberCommand(' /remember 默认使用中文回答 ')).toEqual({scope:'global',text:'默认使用中文回答'});
+  expect(rememberCommand('/remember session')).toEqual({scope:'session',text:''});
+  expect(rememberCommand('/REMEMBER PROJECT  第一句\n第二句')).toEqual({scope:'project',text:'第一句\n第二句'});
+  expect(rememberCommand('/remember global project notes')).toEqual({scope:'global',text:'project notes'});
 });

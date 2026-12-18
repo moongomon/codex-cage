@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cage plugin configuration envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schemaVersion", "id", "settingsVersion", "mode", "settings"],
+  "properties": {
+    "format": {"const": "cage.plugin.config"},
+    "schemaVersion": {"const": 1},
+    "id": {"type": "string", "maxLength": 80, "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"},
+    "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "mode": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+    "settings": {"type": "object", "maxProperties": 64}
+  }
+}

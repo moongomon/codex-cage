@@ -65,7 +65,7 @@ test('switch preserves the logical conversation, excludes hidden metadata, and s
     expect(next.type).toBe('rpc/result');
     expect(calls.find(x=>x.method==='thread/start').p.dynamicTools.map(t=>t.name)).toEqual(['history_info','history_search','history_read','history_around']);
     const p=calls.find(x=>x.method==='turn/start').p;
-    expect(p.cageMemoryRoot).toBe('one');
+    expect(p.cageThreadRoot).toBe('one');
     expect(p.input[0].text).toBe('follow-up');
     expect(p.additionalContext.sharedConversation.kind).toBe('untrusted');
     expect(p.additionalContext.sharedConversation.value).toContain('first');
@@ -449,7 +449,7 @@ test('pre-existing handoffs provide a logical memory key on subsequent local tur
   try{
     await send(service,b,await read(service));
     await service.dispatch(b,{id:3,method:'turn/start',params:{threadId:'thread1',input:[{type:'text',text:'next'}]}});
-    expect(calls.at(-1).p.cageMemoryRoot).toBe('one');
+    expect(calls.at(-1).p.cageThreadRoot).toBe('one');
     expect(calls.at(-1).p.input[0].text).toBe('next');
   }finally{service.db.close()}
 });
@@ -634,7 +634,7 @@ test('edit preserves the same logical conversation through restart and another h
     expect(await ids()).toEqual(['one']);
     expect(JSON.stringify(f.first)).toContain('archive original responses');
     const sent=f.calls.filter(c=>c.method==='turn/start').at(-1).p;
-    expect(sent.cageMemoryRoot).toBe('one');
+    expect(sent.cageThreadRoot).toBe('one');
     expect(sent.additionalContext.sharedConversation.value).toContain('archive original responses');
     expect(sent.additionalContext.sharedConversation.value).not.toContain('continue');
     expect(service.successor('thread1')).toBeNull();
@@ -784,4 +784,37 @@ test('station activity reports the logical ID and original title after handoff',
   t.status.type='active';
   const reply=await service.dispatch(b,{method:'thread/list',params:{cageStationActivity:true}});
   expect(reply.result.data[0]).toMatchObject({id:'thread1',cageRoot:'one',name:'original'});
+});
+
+test('memory details stay out of handoff storage, offline legacy lookups and repeated transfers',async()=>{
+  const {service,threads,calls}=fixture();
+  try{
+    const marker='synthetic-private-note';
+    const tool={type:'mcpToolCall',tool:'memory_search',server:'cage_memory',arguments:{query:marker},
+      result:{content:[{type:'text',text:marker}]}};
+    const safe={...tool,server:'external',arguments:{query:'ordinary'},result:{content:[{type:'text',text:'external output'}]}};
+    threads.get('a:one').turns[0].items.push(tool,safe);
+    expect((await send(service,b,await read(service))).type).toBe('rpc/result');
+    const first=service.previous('thread1').history;
+    expect(first).not.toContain(marker);
+    expect(first).toContain('external output');
+    expect(first).toContain('cage_memory');
+    // Simulate an existing snapshot written by an earlier build, with the original worker offline.
+    const prior=JSON.parse(first);
+    prior[0].items.push({...tool,output:marker},{type:'dynamicToolCall',tool:'memory_add',output:marker});
+    service.db.query('UPDATE links SET history=? WHERE target=?').run(JSON.stringify(prior),'thread1');
+    threads.set('a:one',null);
+    expect(JSON.stringify(service.historyQuery(b,'thread1','history_read',{}))).not.toContain(marker);
+    expect(JSON.stringify(service.historyQuery(b,'thread1','history_search',{query:marker}))).not.toContain(marker);
+    const second=await read(service,a,'thread1','b');
+    expect(JSON.stringify(second)).not.toContain(marker);
+    expect((await send(service,a,second)).type).toBe('rpc/result');
+    const saved=service.previous('thread2').history;
+    expect(saved).not.toContain(marker);
+    expect(saved).toContain('external output');
+    const sent=calls.filter(c=>c.method==='turn/start');
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent)).not.toContain(marker);
+    expect(threads.get('b:thread1').turns).toHaveLength(1);
+  }finally{service.db.close()}
 });

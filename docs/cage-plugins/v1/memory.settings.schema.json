@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cage.memory settings v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["recall", "capture", "learning", "thresholds"],
+  "properties": {
+    "recall": {"type": "boolean"},
+    "capture": {"type": "boolean"},
+    "learning": {"type": "boolean"},
+    "thresholds": {
+      "type": "object", "additionalProperties": false,
+      "required": ["recallPermille", "similarPermille", "relatedPermille", "conversations"],
+      "properties": {
+        "recallPermille": {"$ref": "#/$defs/permille"},
+        "similarPermille": {"$ref": "#/$defs/permille"},
+        "relatedPermille": {"$ref": "#/$defs/permille"},
+        "conversations": {"type": "integer", "minimum": 2, "maximum": 10}
+      }
+    }
+  },
+  "$defs": {"permille": {"type": "integer", "minimum": 700, "maximum": 1000}}
+}

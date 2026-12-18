@@ -8,7 +8,11 @@ import tempfile
 BEGIN = '<!-- cage:storage -->'
 END = '<!-- /cage:storage -->'
 TEMPLATE = Path(__file__).with_name('storage-guidance.md')
-GUIDANCE = BEGIN + '\n' + TEMPLATE.read_text(encoding='utf-8').rstrip() + '\n' + END
+APP = Path('/app') if TEMPLATE.parent == Path('/usr/local/lib') else TEMPLATE.parent.parent / 'webui'
+PLUGINS = sorted((APP / 'plugins').glob('*/guidance.md'))
+GUIDANCE = BEGIN + '\n' + '\n\n'.join(
+    path.read_text(encoding='utf-8').rstrip() for path in [TEMPLATE, *PLUGINS]
+) + '\n' + END
 
 
 def render(original):

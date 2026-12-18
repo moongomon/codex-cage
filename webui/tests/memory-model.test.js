@@ -4,8 +4,8 @@ import {existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import * as fc from 'fast-check';
-import {MemoryService} from '../memory-mcp.js';
-import {durableRule} from '../memory-policy.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
+import {durableRule} from '../plugins/memory/memory-policy.js';
 
 const examples=[
   ['我偏好中文','language'],['以后都用英文回答','language'],['我习惯简洁回答','detail'],

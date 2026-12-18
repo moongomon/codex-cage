@@ -10,7 +10,7 @@ let worker,backoff=0;
 // The local process reads ordered batches from a private pipe. No account
 // environment, prompts on the command line, network client or disk logs.
 function start(){
-  const child=spawn('/usr/bin/python3',['-IS',join(import.meta.dir,'memory-encoder.py'),root],{
+  const child=spawn('/usr/bin/python3',['-IS',join(import.meta.dir,'assets/memory-encoder.py'),root],{
     env:{OPENBLAS_NUM_THREADS:'1',TOKENIZERS_PARALLELISM:'false'},stdio:['pipe','pipe','ignore']
   });
   const pending=new Map();

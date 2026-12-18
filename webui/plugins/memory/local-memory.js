@@ -1,8 +1,9 @@
 import {encode,dimensions} from './memory-encoder.js';
+import {preferenceKey,planNotes,comparable,nearest} from './memory-dedup.js';
 import {rank,identifiers} from './memory-ranking.js';
 
 import {Database} from 'bun:sqlite';
-import {mkdirSync,chmodSync} from 'node:fs';
+import {mkdirSync,chmodSync,readFileSync} from 'node:fs';
 import {join,normalize,isAbsolute} from 'node:path';
 
 const sensitive=/密码|口令|私钥|密钥|令牌|password|passwd|secret|token|api[ _-]?key|bearer\s|BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{10,}|:\/\/[^/\s]+:[^/\s]+@|[a-zA-Z0-9/+_=-]{40,}/i;
@@ -10,6 +11,13 @@ export function validate(text){
   if(typeof text!=='string'||!text.trim()||text.length>600)throw Error('记忆内容需为 1–600 字。');
   if(sensitive.test(text))throw Error('内容可能含敏感信息，未保存。');
   return text.trim();
+}
+function destination(scope,target=''){
+  if(scope==='global')target='';
+  else if(scope==='project'&&typeof target==='string'&&isAbsolute(target))target=normalize(target);
+  else if(scope!=='session'||typeof target!=='string'||!target.trim())throw Error('请先选择项目或会话。');
+  if(target.length>1024)throw Error('无效的记忆数据。');
+  return target;
 }
 const model='multilingual-e5-small:761b726d:query128:v1';
 function vector(bytes){
@@ -23,6 +31,9 @@ const visible=`n.enabled=1 AND (SELECT enabled FROM settings WHERE id=1)=1 AND
 
 export class LocalMemory {
   constructor(home,embed=encode,openTimeout=3000){
+    if(process.env.CAGE_SHARED_HOME==='true'&&
+      !readFileSync('/proc/self/mountinfo','utf8').split('\n').some(line=>line.split(' ')[4]===home))
+      throw Error('共享家目录未挂载，已暂停记忆。');
     this.embed=embed;
     const dir=join(home,'.cage-memory');
     mkdirSync(dir,{recursive:true,mode:0o700});
@@ -52,6 +63,8 @@ export class LocalMemory {
       CREATE TABLE IF NOT EXISTS pins(note INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS roots(thread TEXT PRIMARY KEY, root TEXT);
       CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, enabled INTEGER);
+      CREATE TABLE IF NOT EXISTS memory_thresholds(id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
+        recall REAL NOT NULL, similar REAL NOT NULL, conversations INTEGER NOT NULL, related REAL NOT NULL);
       CREATE INDEX IF NOT EXISTS live_rules ON rules(note) WHERE note IS NOT NULL`);
     // Learning writes are frequent but never invalidate a visible-note snapshot.
     if(!db.query("SELECT name FROM sqlite_master WHERE name='note_clock'").get()){
@@ -66,18 +79,107 @@ export class LocalMemory {
     }
     if(!db.query('SELECT 1 FROM settings WHERE id=1').get())
       db.exec('INSERT OR IGNORE INTO settings VALUES(1,1)');
+    if(!db.query('SELECT 1 FROM memory_thresholds WHERE id=1').get())
+      db.exec('INSERT OR IGNORE INTO memory_thresholds VALUES(1,1,88.5,93.5,3,90)');
   }
-  change(p){
+  thresholds(){
+    return this.db.query('SELECT version,recall,similar,conversations,related FROM memory_thresholds WHERE id=1').get();
+  }
+  // Semantic inference must never hold the SQLite writer lock. Use cached
+  // vectors plus a bounded batch of missing notes, never a different scope.
+  async similar({scope,target,text,exclude,enabled=true}){
+    if(!enabled)return;
+    target=destination(scope,target);
+    text=validate(text);
+    if(text.length<6)return;
+    const rows=this.db.query(`SELECT n.id,n.version,n.enabled,n.text,v.embedding FROM notes n
+      LEFT JOIN note_vectors v ON v.note=n.id AND v.version=n.version AND v.model=?
+      WHERE n.scope=? AND n.target=? AND n.enabled=1 AND n.id<>? ORDER BY n.id DESC`)
+      .all(model,scope,target,exclude??0);
+    if(!rows.length)return;
+    const queries=planNotes(text,rows).filter(part=>part.status==='new'&&part.text.length>=6);
+    if(!queries.length)return;
+    const missing=[];
+    for(const q of queries){
+      q.candidates=[];
+      const known=preferenceKey(q.text);
+      for(const r of rows){
+        if(!comparable(q.text,r.text)||known&&preferenceKey(r.text))continue;
+        if(r.vector===undefined){
+          r.vector=vector(r.embedding)??null;
+          if(!r.vector&&missing.length<32)missing.push(r);
+        }
+        if(r.vector||missing.includes(r))q.candidates.push(r);
+      }
+    }
+    const checks=queries.filter(q=>q.candidates.length);
+    if(!checks.length)return;
+    let batch;
+    try{batch=await this.embed([...checks,...missing].map(r=>r.text))}catch{return}
+    if(batch?.length!==missing.length+checks.length)return;
+    missing.forEach((r,i)=>{r.vector=batch[i+checks.length]});
+    const matches=[];
+    for(const [i,q] of checks.entries()){
+      const match=nearest(batch[i],q.candidates);
+      if(match)matches.push({...match,part:q.text});
+    }
+    return matches;
+  }
+  change(p,similar){
     const db=this.db;
     const apply=db.transaction(()=>{
       const {action,id,version}=p;
+      const status={};
+      // Recheck equivalence inside BEGIN IMMEDIATE, including notes saved by
+      // another account while the encoder was working.
+      const scoped=(scope,target,exclude=0)=>db.query(
+        'SELECT id,text,version,enabled FROM notes WHERE scope=? AND target=? AND id<>? ORDER BY id DESC'
+      ).all(scope,target,exclude);
+      const manual=(scope,target,text,exclude=0)=>{
+        const rows=scoped(scope,target,exclude);
+        const parts=planNotes(text,rows);
+        const fresh=parts.filter(part=>part.status==='new');
+        // A disabled duplicate cannot stand in for part of a live preference.
+        if(parts.length>1&&parts.some(part=>part.id&&rows.some(r=>r.id===part.id&&!r.enabled)))
+          throw Error('存在重复或不可用的记忆。');
+        if(exclude){
+          // An edit must not erase the original on a partial conflict.
+          if(parts.some(part=>part.status==='conflict'))throw Error('修改内容与其他偏好冲突，原记忆未更改。');
+          if(!fresh.length)throw Error('存在重复或不可用的记忆。');
+        }
+        if(fresh.length){
+          const valid=({id,version})=>rows.some(r=>r.enabled&&r.id===id&&r.version===version);
+          const approved=p.keepBothId===undefined?[]:[{id:p.keepBothId,version:p.keepBothVersion},...p.alsoKeep??[]];
+          if(!approved.every(valid))throw Error('记忆已变化，请刷新后重试。');
+          // Another workstation can change the cutoff while encoding. Only
+          // compare scores against the setting visible under the write lock.
+          const cutoff=this.thresholds().similar/100;
+          const candidates=(similar??[]).filter(m=>m.score>=cutoff&&valid(m)&&fresh.some(r=>r.text===m.part));
+          if(candidates.some(m=>!approved.some(r=>r.id===m.id))){
+            const [first,...rest]=new Set(candidates.map(m=>m.id));
+            status.similarId=first;
+            if(rest.length)status.additionalIds=rest;
+            return [];
+          }
+        }
+        if(parts.length===1&&parts[0].status==='duplicate')status.duplicateId=parts[0].id;
+        else if(parts.length>1||!fresh.length)status.parts=parts;
+        return fresh;
+      };
+      const insert=(scope,target,part,enabled,pinned)=>{
+        const result=db.query('INSERT OR IGNORE INTO notes(scope,target,text,enabled) VALUES(?,?,?,?)')
+          .run(scope,target,validate(part.text),Number(enabled));
+        if(!result.changes)return;
+        if(pinned===true)db.query('INSERT INTO pins VALUES(?)').run(result.lastInsertRowid);
+        part.id=result.lastInsertRowid;
+        part.status='saved';
+      };
       const add=({scope,target='',text,enabled=true,pinned=false})=>{
-        if(scope==='global')target='';
-        else if(scope==='project'&&typeof target==='string'&&isAbsolute(target))target=normalize(target);
-        else if(scope!=='session'||typeof target!=='string'||!target.trim())throw Error('请先选择项目或会话。');
-        if(target.length>1024||typeof enabled!=='boolean')throw Error('无效的记忆数据。');
-        const result=db.query('INSERT OR IGNORE INTO notes(scope,target,text,enabled) VALUES(?,?,?,?)').run(scope,target,validate(text),Number(enabled));
-        if(result.changes&&pinned===true)db.query('INSERT INTO pins VALUES(?)').run(result.lastInsertRowid);
+        target=destination(scope,target);
+        if(typeof enabled!=='boolean')throw Error('无效的记忆数据。');
+        text=validate(text);
+        const parts=action==='add'&&enabled?manual(scope,target,text):[{text}];
+        for(const part of parts)insert(scope,target,part,enabled,pinned);
       };
       if(action==='add'&&p.topic){
         const {scope,target,topic,observed}=p;
@@ -86,11 +188,12 @@ export class LocalMemory {
         // A null note marks a user override. No deleted text is kept.
         if(!previous||(previous.note&&previous.observed<=observed)){
           const text=validate(p.text);
+          const available=planNotes(text,scoped(scope,target,previous?.note))[0].status==='new';
           if(previous){
-            db.query('UPDATE OR IGNORE notes SET text=?,version=version+1 WHERE id=? AND text<>? AND enabled=1')
+            if(available)db.query('UPDATE OR IGNORE notes SET text=?,version=version+1 WHERE id=? AND text<>? AND enabled=1')
               .run(text,previous.note,text);
             db.query('UPDATE rules SET observed=? WHERE scope=? AND target=? AND topic=?').run(observed,...key);
-          }else if(db.query('SELECT COUNT(*) n FROM rules WHERE note IS NOT NULL').get().n<64){
+          }else if(available&&db.query('SELECT COUNT(*) n FROM rules WHERE note IS NOT NULL').get().n<64){
             const result=db.query('INSERT OR IGNORE INTO notes(scope,target,text) VALUES(?,?,?)').run(scope,target,text);
             if(result.changes)db.query('INSERT INTO rules VALUES(?,?,?,?,?)').run(...key,result.lastInsertRowid,observed);
           }
@@ -102,9 +205,28 @@ export class LocalMemory {
       }else if(action==='switch'&&typeof p.enabled==='boolean'){
         db.query('UPDATE settings SET enabled=?').run(Number(p.enabled));
       }else if(action==='delete'||action==='edit'){
+        let text,extra=[],row;
+        if(action==='edit'){
+          text=validate(p.text);
+          row=db.query('SELECT scope,target,text,enabled FROM notes WHERE id=? AND version=?').get(id,version);
+          if(row&&!row.enabled&&p.enabled===true&&row.text===text){
+            // Resuming a legacy note should neither rewrite it nor activate a conflict.
+            const parts=planNotes(text,scoped(row.scope,row.target,id));
+            if(parts.some(part=>part.status==='conflict'))throw Error('修改内容与其他偏好冲突，原记忆未更改。');
+            if(parts.some(part=>part.status==='duplicate'&&part.id))throw Error('存在重复或不可用的记忆。');
+          }
+          if(row&&p.enabled===true&&row.text!==text){
+            const [first,...rest]=manual(row.scope,row.target,text,id);
+            if(!first)return {...this.change({action:'list'}),...status};
+            text=first.text;
+            first.id=id;
+            first.status='saved';
+            extra=rest;
+          }
+        }
         const result=action==='delete'?db.query('DELETE FROM notes WHERE id=? AND version=?').run(id,version):
           db.query('UPDATE notes SET text=?,enabled=?,version=version+1 WHERE id=? AND version=?')
-            .run(validate(p.text),Number(p.enabled===true),id,version);
+            .run(text,Number(p.enabled===true),id,version);
         if(!result.changes)throw Error('记忆已变化，请刷新后重试。');
         if(db.query("SELECT 1 FROM sqlite_master WHERE name='memory_candidates'").get()){
           db.query('INSERT OR IGNORE INTO memory_suppressions SELECT subject FROM memory_candidates WHERE note=?').run(id);
@@ -113,12 +235,23 @@ export class LocalMemory {
         const wasAuto=db.query('UPDATE rules SET note=NULL WHERE note=?').run(id).changes;
         if(action==='delete'||p.pinned===false)db.query('DELETE FROM pins WHERE note=?').run(id);
         else if(p.pinned===true||wasAuto)db.query('INSERT OR IGNORE INTO pins VALUES(?)').run(id);
+        if(extra.length){
+          const pinned=!!db.query('SELECT 1 FROM pins WHERE note=?').get(id);
+          for(const part of extra)insert(row.scope,row.target,part,true,pinned);
+        }
       }else if(action!=='list')throw Error('无效操作。');
+      // A repeated clause may reference a row created earlier in this transaction.
+      for(const part of status.parts??[]){
+        if(part.source){
+          part.id=part.source.id;
+          delete part.source;
+        }
+      }
       const items=db.query(`SELECT n.*,r.topic AS automatic,(p.note IS NOT NULL OR r.note IS NOT NULL) AS pinned
         FROM notes n LEFT JOIN rules r ON r.note=n.id LEFT JOIN pins p ON p.note=n.id ORDER BY n.id DESC`).all();
       if(Buffer.byteLength(JSON.stringify(items))>240000)throw Error('记忆库已达 240 KB，请先清理旧条目。');
       if(items.length>1000)throw Error('最多保存 1000 条记忆。');
-      return {enabled:!!db.query('SELECT enabled FROM settings').get().enabled,
+      return {...status,enabled:!!db.query('SELECT enabled FROM settings').get().enabled,
         items:items.map(r=>({...r,enabled:!!r.enabled,pinned:!!r.pinned}))};
     });
     // Readers can still see the last commit while another worker holds RESERVED.
@@ -127,10 +260,10 @@ export class LocalMemory {
   // Keep first handoffs associated with their logical conversation during
   // transient writer contention. Retry only this binding, never the turn.
   pendingRoots=new Map();
-  root(threadId,cageMemoryRoot){
+  root(threadId,cageThreadRoot){
     const db=this.db;
     const stored=db.query('SELECT root FROM roots WHERE thread=?').get(threadId)?.root;
-    const explicit=typeof cageMemoryRoot==='string'&&cageMemoryRoot;
+    const explicit=typeof cageThreadRoot==='string'&&cageThreadRoot;
     const pending=this.pendingRoots.get(threadId);
     const desired=explicit||pending?.root;
     if(!desired)return stored||threadId;
@@ -164,7 +297,8 @@ export class LocalMemory {
   quick(fn){
     const db=this.db;
     const before=db.query('PRAGMA busy_timeout').get().timeout;
-    db.exec('PRAGMA busy_timeout='+Math.min(before,20));
+    if(before<=20)return fn();
+    db.exec('PRAGMA busy_timeout=20');
     try{return fn()}finally{db.exec('PRAGMA busy_timeout='+before)}
   }
   scope({cwd,threadId,search}){
@@ -247,15 +381,17 @@ export class LocalMemory {
     if(deliver)this.lastTurn=performance.now();
     const {query:text,search=false}=request,db=this.db;
     const args=this.scope(request);
-    const select=db.query(`SELECT ${fields},v.embedding FROM notes n
+    // Keep the two hot statements per connection. Learning and management
+    // queries can otherwise evict them between turns. Rebind scope on every read.
+    const select=this.visibleNotes??=db.prepare(`SELECT ${fields},v.embedding FROM notes n
       LEFT JOIN note_vectors v ON v.note=n.id AND v.version=n.version AND v.model=?
       WHERE ${visible} ORDER BY n.id DESC`);
     // A committed revision tracks just the tables used for recall.
     // Keep only one scoped snapshot and never reuse uncommitted state.
     const read=()=>this.quick(()=>{
-      const scopes=db.query(`SELECT (SELECT tick FROM note_clock WHERE id=1) AS version,
+      const scopes=(this.visibleScopes??=db.prepare(`SELECT (SELECT tick FROM note_clock WHERE id=1) AS version,
         EXISTS(SELECT 1 FROM notes WHERE enabled=1 AND scope='project') AS project,
-        EXISTS(SELECT 1 FROM notes WHERE enabled=1 AND scope='session') AS session`).get();
+        EXISTS(SELECT 1 FROM notes WHERE enabled=1 AND scope='session') AS session`)).get();
       const key=JSON.stringify([scopes.project?args[0]:null,scopes.session?args[1]:null,scopes.version]);
       if(!db.inTransaction&&this.snapshot?.key===key)return this.snapshot.rows;
       this.snapshot=null;
@@ -270,6 +406,7 @@ export class LocalMemory {
     });
     let rows=read();
     if(!rows.length)return [];
+    const ranked=query=>rank(rows,text,query,!search,this.quick(()=>this.thresholds().recall));
     if(search&&!text.trim())return rows.slice(0,8).map(({scope,text})=>({scope,text}));
     let query;
     if(text.trim().length>1&&!/^[\d.:_-]+$/.test(text.trim())){
@@ -285,7 +422,7 @@ export class LocalMemory {
       if(!this.quick(current))return [];
       rows=read();
       if(later&&batch?.length===1){
-        deliver(rank(rows,text,batch[0],!search));
+        deliver(ranked(batch[0]));
         await this.fill(missing,current);
         return [];
       }
@@ -298,12 +435,12 @@ export class LocalMemory {
             const hit=fresh.get(r.id);
             return hit&&hit.version===r.version&&hit.text===r.text?{...r,vector:hit.vector}:r;
           });
-          if(deliver)deliver(rank(rows,text,query,!search));
+          if(deliver)deliver(ranked(query));
           this.saveVectors(missing,batch.slice(1),current);
           if(deliver)return [];
         }
       }
     }
-    return rank(rows,text,query,!search);
+    return ranked(query);
   }
 }

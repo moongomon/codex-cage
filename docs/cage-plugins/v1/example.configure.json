@@ -1,0 +1,27 @@
+{
+  "apiVersion": 1,
+  "action": "configure",
+  "id": "cage.memory",
+  "expectedGeneration": "example-activation-7",
+  "expectedRevision": "example-config-4",
+  "requestId": "ad936d46-c9fc-45f0-9e6f-52287af29fcf",
+  "confirmed": true,
+  "config": {
+    "format": "cage.plugin.config",
+    "schemaVersion": 1,
+    "id": "cage.memory",
+    "settingsVersion": 1,
+    "mode": "builtin",
+    "settings": {
+      "recall": true,
+      "capture": false,
+      "learning": true,
+      "thresholds": {
+        "recallPermille": 885,
+        "similarPermille": 935,
+        "relatedPermille": 900,
+        "conversations": 3
+      }
+    }
+  }
+}

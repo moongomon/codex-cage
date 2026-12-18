@@ -1,3 +1,4 @@
+import {memoryCatalog} from './plugin-fixture.mjs';
 import {expectRequests} from './fixture-outcomes.mjs';
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
@@ -7,6 +8,7 @@ const thread={id:'one',name:'Demo',cwd:'/workspace',status:{type:'idle'},turns:[
 ]};
 let accept=false;
 const handle=(m,p)=>{
+  if(m==='host/cagePlugins')return memoryCatalog();
   if(m==='host/project'&&p.action==='overview')return {root:'/workspace',branch:'main',files:[],refs:['refs/heads/main'],identities:[],stashes:[],conflicts:[],history:[],trees:[],scripts:[],remote:{}};
   if(m==='thread/name/set'&&p.threadId===thread.id){thread.name=p.name;return {}}
   if(m==='thread/fork')return {thread:{...thread,id:'copy'}};
@@ -26,7 +28,7 @@ await workbench({thread,handle},async({page,command,calls})=>{
     window.SpeechRecognition=class{start(){this.onresult({results:[[{transcript:'voice sample'}]]});this.onend()}};
     window.open=()=>window.popup={location:{replace:url=>window.popup.url=url}};
   });
-  const expected='goal model plan project reasoning init mcp compact status new resume fork rename archive delete review diff worktree skills plugins permissions usage export copy agents subagents config theme voice side btw recap presets hooks apps experimental warnings debug-config ps stop cd pwd import'.split(' ');
+  const expected='goal remember model plan project reasoning init mcp compact status new resume fork rename archive delete review diff worktree skills plugins permissions usage export copy agents subagents config theme voice side btw recap presets hooks apps experimental warnings debug-config ps stop cd pwd import'.split(' ');
   await page.fill('#prompt','/');
   const ids=await page.locator('[data-autocomplete-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.autocompleteId));
   assert.equal(new Set(ids).size,ids.length);
@@ -41,6 +43,9 @@ await workbench({thread,handle},async({page,command,calls})=>{
   const visible=async(id,selector)=>{
     await command(id);await page.locator(selector).waitFor();
   };
+  await command('remember');
+  assert.equal(await page.inputValue('#prompt'),'/remember ');
+  assert(!calls.some(c=>c.method==='host/memory'&&c.params.action==='add'));
   await command('init');assert.equal((await page.inputValue('#prompt')).trim(),'/init');
   await command('plan');assert(await page.evaluate(()=>__codexWebuiDebug.state.planMode));
   await command('plan');

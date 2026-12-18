@@ -1,8 +1,9 @@
+import {pluginTargets,legacyMethods} from './cage-plugins.js';
 import {forwardModelFields} from './public/model-params.js';
 import {turnPage} from './turn-pages.js';
 import {copyHistoryUpload} from './account-hub.js';
 import {projectContext} from './thread-projects.js';
-import {displayTurns,displaySnapshot,historyRetrieval} from './shared-activity.js';
+import {displayTurns,displaySnapshot,historyRetrieval,sharedTool} from './shared-activity.js';
 import {historyTools,queryHistory,historyLimit} from './history-tools.js';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -123,7 +124,7 @@ function visibleMessages(turns) {
     if(i.type==='userMessage')return [{role:'user',text:[i.content[0].text,
       ...(i.copies||[]).map(f=>'Attached file: '+JSON.stringify(f.path))].join('\n')}];
     if(i.type==='agentMessage')return i.text?[{role:'assistant',text:i.text}]:[];
-    const {id,sharedHistory,...activity}=i;
+    const {id,sharedHistory,...activity}=sharedTool(i);
     return [{role:'tool',text:JSON.stringify(activity)}];
   }));
 }
@@ -259,7 +260,7 @@ export class Conversations {
     if(!link)return this.call(profile,'turn/start',params);
     if(link.next!==profile.id||link.pending||this.successor(id))throw Error(stale);
     this.checkContributors(profile,link);
-    const turn={...params,cageMemoryRoot:link.root};
+    const turn={...params,cageThreadRoot:link.root};
     if(link.needsContext){
       const snapshot=context(JSON.parse(link.history),true);
       if(!snapshot.count)throw Error('分支缺少原会话历史，未发送消息。');
@@ -580,7 +581,7 @@ export class Conversations {
           continue;
         }
         if(item.type!=='userMessage'){
-          retained.push(item);
+          retained.push(sharedTool(item));
           continue;
         }
         const copies=[];
@@ -647,7 +648,7 @@ export class Conversations {
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',this.encodeHistory(link,snapshot));
       try {
         const {additionalContext:preferences,...fields}=forwardModelFields(p.turn);
-        const payload={...fields,threadId:created.id,cageMemoryRoot:thread.cageRoot,cwd:thread.cwd,
+        const payload={...fields,threadId:created.id,cageThreadRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}};
         // A second hub may have recovered our preparation. Fence that sender.
@@ -721,6 +722,30 @@ export class Conversations {
     }
   }
 
+  async scopedPlugin(profile,method,params){
+    const rows=pluginTargets(method,params);
+    const groups=new Map();
+    for(const row of rows){
+      if(typeof row.threadId!=='string'||!row.threadId)throw Error(stale);
+      if(!groups.has(row.threadId))groups.set(row.threadId,[]);
+      groups.get(row.threadId).push(row);
+    }
+    // Use the same physical-thread locks as edits and handoffs. Do not
+    // release any of an import's bindings before the worker commits.
+    const ids=[...groups.keys()].sort();
+    if(ids.some(id=>this.locks.has(id)))throw Error(busy);
+    for(const id of ids)this.locks.add(id);
+    try{
+      for(const [id,items] of groups){
+        const link=this.previous(id,true);
+        if(this.successor(id)||link&&(link.pending||link.next!==profile.id))throw Error(stale);
+        if(link)this.checkContributors(profile,link);
+        if(items.some(row=>row.root!==undefined&&row.root!==(link?.root||id)))throw Error(stale);
+      }
+      return await this.call(profile,method,params);
+    }finally{for(const id of ids)this.locks.delete(id)}
+  }
+
   async dispatch(profile,{id,method,params={}},partial) {
     try {
       if(method==='host/edit'){params={...params};delete params.editBinding}
@@ -741,6 +766,9 @@ export class Conversations {
           if(thread.id!==tid||!shareable(thread)||thread.cwd!==params.previous)throw Error(stale);
           return this.call(source,'host/thread/project',{threadId:tid,cwd:params.cwd,previous:params.previous});
         });
+      }
+      else if(profile.shared&&(method==='host/cagePlugins'||legacyMethods.includes(method))){
+        result=await this.scopedPlugin(profile,method,params);
       }
       else if(method==='turn/start' && params.sharedConversation){
         const {sharedConversation:{owner,revision,digest},...turn}=params;

@@ -15,7 +15,7 @@ DEPLOY = "ops/codex-cage-deploy"
 UNITS = {
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
-    "memory": "local-memory memory-model memory-chaos memory-learning-chaos memory-discovery",
+    "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery",
     "extensions": "extensions ui-core server-security model-limits settings-catalog mcp-workbench extension-catalog",
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
@@ -36,7 +36,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
-    "memory": "memory-learning",
+    "memory": "memory-learning memory-center cage-plugins memory-plugin",
     "models": "model-options",
     "bridge": "migration protocol-ui history-reader",
     "ui": "usability panel-resize controls dialog-loading ui-pages",
@@ -71,7 +71,16 @@ EXTRA = {
     "git-defaults": "git",
     "browser-tools": "browser",
     "image-viewer": "files ui",
-    "session-tools": "session",
+    "session-tools": "session memory",
+    "memory-center": "session memory ui",
+    "cage-plugins": "bridge session memory extensions",
+    "plugin-runtime": "bridge session memory extensions",
+    "plugin-wire": "bridge memory accounts",
+    "memory-plugin": "bridge session memory extensions",
+    "memory-operations": "memory session history",
+    "plugin-client": "memory session",
+    "memory-plugin-client": "memory session",
+    "cage-memory.manifest": "session memory",
     "runtime-policy": "bridge memory",
     "migration": "bridge",
     "local-report": "bridge extensions",
@@ -97,7 +106,16 @@ EXTRA = {
     "memory-worker": "session memory",
     "memory-background": "session memory",
     "memory-ranking": "memory",
+    "memory-dedup": "session memory",
     "memory-requirements": "memory",
+    "bundled-grants": "memory bridge session",
+    "bundled-plugins": "memory bridge session history accounts",
+    "bundled-views": "memory session extensions",
+    "plugin-reservations": "memory bridge history extensions",
+    "browser-plugins": "memory session extensions",
+    "memory-host": "memory bridge history accounts",
+    "memory-view": "memory session extensions",
+    "memory-messages": "memory session",
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
     "memory-discovery": "memory",
@@ -180,6 +198,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "memory": ("cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
     "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
     "session": ("command-tools", "shortcuts", "copyreply", "exportconversation", "voicesessions", "host/voice", "realtime", "liveevent"),
     "models": ("modeloptions", "modelpreferences", "host/preferences", "configuredrpc", "turn/settings/update", "configurationpanel"),
@@ -278,6 +297,14 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path.startswith("docs/cage-plugins/v1/") and path.endswith((".ts", ".json", ".mjs")):
+            units.update(("cage-plugins", "memory-plugin"))
+            checks.add(("bun", "../docs/cage-plugins/v1/verify.mjs"))
+            continue
+        if path.startswith("webui/plugins/") and path.endswith("guidance.md"):
+            python.add(PYTHON["storage_guidance"])
+            scopes.add("memory")
+            continue
         if (path.endswith(".md") and path != "scripts/storage-guidance.md") or path.startswith("docs/"):
             continue
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
@@ -305,6 +332,11 @@ def plan(paths, scopes, level="related", *, ci=False):
                 raise ValueError(
                     "Map the new Python module in PYTHON or pass --scope: " + path
                 )
+        if path.startswith("webui/plugins/") and "/ui/" in path:
+            scopes.update(("memory", "session", "ui"))
+        if path.startswith("webui/plugins/") and "/assets/" in path:
+            python.add(PYTHON["storage_guidance"])
+            scopes.add("memory")
         if path in ("scripts/start.sh", "Dockerfile", ".dockerignore", "scripts/storage-guidance.md"):
             python.add(PYTHON["storage_guidance"])
         if path in ("scripts/storage-guidance.md", "scripts/storage_guidance.py", "Dockerfile"):
@@ -327,6 +359,9 @@ def plan(paths, scopes, level="related", *, ci=False):
             continue
         if path.startswith("webui/tests/"):
             file = Path(path).name
+            if file == "plugin-fixture.mjs":
+                scopes.update(("session", "memory"))
+                continue
             if file in ("memory-load.mjs", "memory-quality.mjs"):
                 scopes.add("memory")
                 continue
@@ -352,7 +387,7 @@ def plan(paths, scopes, level="related", *, ci=False):
                 if file == "fixture-outcomes.mjs":
                     resilience.add("./tests/resilience/drafts.test.js")
                 continue
-            if file in ("native-workbench.mjs", "fixture-elicitation.mjs"):
+            if file in ("native-workbench.mjs", "fixture-elicitation.mjs", "without-plugins.mjs"):
                 scopes.update(("bridge", "queue", "session", "files", "accounts", "models",
                                "extensions", "history", "memory"))
                 print("Separate local Codex fixtures: bun run test:native and bun run test:profiles")
@@ -428,7 +463,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return browser_commands
     if level == "resilience":
-        units.intersection_update({"account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery"})
+        units.intersection_update({"cage-plugins", "memory-plugin", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

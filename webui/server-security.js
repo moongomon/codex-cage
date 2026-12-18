@@ -1,3 +1,4 @@
+import {legacyMethods} from './cage-plugins.js';
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { resolve, sep } from "node:path";
@@ -40,7 +41,7 @@ const BROWSER_RPC_METHODS = new Set([
   "mcpServer/oauth/login",
   "plugin/read",
   "thread/prediction/request",
-  "host/memory",
+  ...legacyMethods, "host/cagePlugins",
   "host/schedules",
   "plugin/list",
   "plugin/install",

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "host/cagePlugins result v1",
+  "type": "object",
+  "required": ["apiVersion", "action"],
+  "properties": {"apiVersion": {"const": 1}, "action": {"type": "string"}},
+  "unevaluatedProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {"const": "catalog"},
+        "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}}
+      },
+      "required": ["entries"]
+    },
+    {
+      "properties": {"action": {"const": "get"}, "snapshot": {"$ref": "#/$defs/snapshot"}},
+      "required": ["snapshot"]
+    },
+    {
+      "properties": {
+        "action": {"const": "configure"},
+        "receipt": {"$ref": "#/$defs/receipt"},
+        "snapshot": {"$ref": "#/$defs/snapshot"}
+      },
+      "required": ["receipt"],
+      "if": {"required": ["snapshot"]},
+      "then": {"properties": {"receipt": {"type": "object", "properties": {"outcome": {"const": "committed"}}}}}
+    },
+    {"properties": {"action": {"const": "read"}, "output": {}}, "required": ["output"]},
+    {
+      "properties": {"action": {"const": "run"}, "receipt": {"$ref": "#/$defs/receipt"}, "output": {}},
+      "required": ["receipt"]
+    },
+    {"properties": {"action": {"const": "receipt"}, "receipt": {"$ref": "#/$defs/receipt"}}, "required": ["receipt"]},
+    {"properties": {"action": {"const": "job"}, "job": {"$ref": "#/$defs/job"}}, "required": ["job"]}
+  ],
+  "$defs": {
+    "token": {"$ref": "request.schema.json#/$defs/opaque"},
+    "keys": {"type": "array", "uniqueItems": true, "items": {"$ref": "manifest.schema.json#/$defs/key"}},
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "version", "scope", "phase", "revision", "generation", "views", "commands", "operations"],
+      "properties": {
+        "id": {"$ref": "manifest.schema.json#/properties/id"},
+        "version": {"$ref": "manifest.schema.json#/properties/version"},
+        "scope": {"$ref": "manifest.schema.json#/properties/scope"},
+        "phase": {"enum": ["off", "starting", "active", "degraded", "stopping", "failed"]},
+        "reason": {"enum": ["disabled", "initializing", "notGranted", "incompatible", "invalidConfig",
+          "mcpUnavailable", "providerUnavailable", "resourcePressure", "fault"]},
+        "revision": {"$ref": "#/$defs/token"},
+        "generation": {"$ref": "#/$defs/token"},
+        "views": {"type": "array", "$ref": "#/$defs/keys", "maxItems": 8},
+        "commands": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "manifest.schema.json#/$defs/command/properties/name"}
+        },
+        "configurable": {"type": "boolean"},
+        "operations": {"type": "array", "$ref": "#/$defs/keys", "maxItems": 32}
+      },
+      "if": {"properties": {"phase": {"enum": ["off", "starting", "stopping", "failed"]}}},
+      "then": {
+        "properties": {
+          "views": {"type": "array", "maxItems": 0},
+          "commands": {"type": "array", "maxItems": 0},
+          "operations": {"type": "array", "maxItems": 0}
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object", "additionalProperties": false, "required": ["entry", "config"],
+      "properties": {"entry": {"$ref": "#/$defs/entry"}, "config": {"$ref": "config.schema.json"}}
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false, "required": ["requestId", "outcome"],
+      "properties": {
+        "requestId": {"$ref": "request.schema.json#/$defs/uuid"},
+        "outcome": {"enum": ["pending", "committed", "rejected", "unknown"]},
+        "revision": {"$ref": "#/$defs/token"}, "jobId": {"$ref": "#/$defs/token"}
+      }
+    },
+    "job": {
+      "type": "object", "additionalProperties": false, "required": ["jobId", "state"],
+      "properties": {
+        "jobId": {"$ref": "#/$defs/token"},
+        "state": {"enum": ["queued", "running", "completed", "failed", "cancelled", "unknown"]}
+      }
+    },
+    "invalidation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["apiVersion", "id", "revision", "generation"],
+      "properties": {
+        "apiVersion": {"const": 1}, "id": {"$ref": "manifest.schema.json#/properties/id"},
+        "revision": {"$ref": "#/$defs/token"}, "generation": {"$ref": "#/$defs/token"}
+      }
+    }
+  }
+}

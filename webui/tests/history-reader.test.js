@@ -288,7 +288,9 @@ test('temporary sessions isolate replies and approvals and close on expiry',asyn
   const calls=[];
   const service=new TemporaryThreads(async(method,p)=>{
     calls.push([method,p]);
-    if(method==='thread/fork'||method==='thread/start'){
+    if(method==='thread/read')return {thread:{id:'main',ephemeral:false,cwd:'/tmp'}};
+    if(method==='thread/turns/list')return {data:turns(9).reverse()};
+    if(method==='thread/start'){
       expect(p.ephemeral).toBe(true);
       expect(p.config.mcp_servers.cage_memory.enabled).toBe(false);
       expect(p.deferGoalContinuation).toBeUndefined();
@@ -299,8 +301,12 @@ test('temporary sessions isolate replies and approvals and close on expiry',asyn
   },()=>now);
   const {key}=await service.change({action:'open',source:'main'});
   const other=await service.change({action:'open'});
-  expect(calls.map(c=>c[0])).toEqual(['thread/fork','thread/start']);
+  expect(calls.map(c=>c[0])).toEqual(['thread/read','thread/turns/list','thread/start','thread/start']);
   await service.change({key,action:'send',text:'a'});
+  const history=JSON.parse(calls.at(-1)[1].additionalContext.asideHistory.value);
+  expect(history).toEqual(turns(9).slice(1).flatMap(t=>[
+    {role:'user',text:'hello '+t.id},{role:'assistant',text:'done '+t.id}
+  ]));
   await expect(service.change({key,action:'send',text:'b'})).rejects.toThrow(/等待回答结束/);
   expect(service.observe({method:'turn/started',params:{threadId:'main'}})).toBe(false);
   let denied=0;

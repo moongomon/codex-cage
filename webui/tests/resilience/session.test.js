@@ -1,3 +1,4 @@
+import {rememberCommand} from '../../plugins/memory/ui/memory-plugin.js';
 import {fc,check,generated,rules,fault,matrix} from './support.js';
 import {serialize,matchShortcut,messages} from '../../public/session-tools.js';
 const turn=text=>({id:'t',items:[{type:'userMessage',content:[{type:'text',text}]}]});
@@ -141,3 +142,19 @@ rules('preset graph: edits, removal, stale tab and quota error',()=>traverse(
     }
   }
 ));
+
+rules('direct save requires the slash command and keeps empty scoped commands out of the model',()=>{
+  let count=0;
+  for(const [command,scope,delimiter,body] of matrix(['/remember','/REMEMBER'],['','global','project','session'],[' ','\t','\n','　'],['','内容','hello\nworld'])){
+    const value=command+(scope?delimiter+scope:'')+delimiter+body;
+    check.deepEqual(rememberCommand(value),{scope:scope||'global',text:body});
+    count++;
+  }
+  check.equal(count,96);
+});
+generated('pasted notes, old prefixes and quoted commands are ordinary messages',fc.string({unit:'grapheme',maxLength:640}),body=>{
+  for(const prefix of ['记住：','项目记住：','会话记住:','全局记住:','Example: /remember ','/remember_']){
+    check.equal(rememberCommand(prefix+body),undefined);
+  }
+  check.deepEqual(rememberCommand('/remember project '+body),{scope:'project',text:body.trim()});
+});

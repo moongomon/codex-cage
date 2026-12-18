@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync,readdirSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {isMainThread,parentPort,Worker,workerData} from 'node:worker_threads';
-import {MemoryService} from '../memory-mcp.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
 
 const now=()=>performance.now();
 const seed=Number(process.env.SEED??318071);
@@ -206,7 +206,7 @@ async function phase(config,items,enabled){
       await Bun.sleep(5);
     }
     const cpu=process.cpuUsage(),start=now();
-    let sample=start,progress=start;
+    let sample=start,progress=start,busySince=null,backgroundTimeouts=0;
     Atomics.store(gate,0,1);
     Atomics.notify(gate,0);
     while(finished<writers){
@@ -221,7 +221,22 @@ async function phase(config,items,enabled){
         report({enabled,writers,elapsed:(now()-start)/1000,processed,rss,bytes,peakQueue});
         progress=now();
       }
-      const batch=enabled?await api.learn.drain():0;
+      // The workstation retries background contention on the next tick.
+      // Only retry the queue drain. Never resubmit a foreground operation.
+      let batch=0;
+      if(enabled){
+        const attempt=now();
+        try{
+          batch=await api.learn.drain();
+          busySince=null;
+        }catch(error){
+          busySince??=attempt;
+          if(error.code!=='SQLITE_BUSY'||now()-busySince>=15000)throw error;
+          backgroundTimeouts++;
+          await Bun.sleep(25);
+          continue;
+        }
+      }
       processed+=batch;
       if(enabled&&processed-batch<end-from&&processed>=end-from){
         report({milestone:end,processed:from+processed,elapsed:(now()-start)/1000,bytes:disk(home)});
@@ -242,7 +257,7 @@ async function phase(config,items,enabled){
       (SELECT count(*) FROM memory_observations) observations`).get();
     const result={mode:seconds?'soak':'saturated',enabled,writers,accounts,events,cumulative:from+events,activeMs,elapsedMs,
       cpuSeconds:(usage.user+usage.system)/1e6,peakRssBytes:rss,peakDiskBytes:bytes,diskGrowthBytes:disk(home)-initial,
-      ...latencies,probeTimeouts,peakQueue,processed,recovery,backgroundPerSecond:1000*processed/activeMs,
+      ...latencies,probeTimeouts,backgroundTimeouts,peakQueue,processed,recovery,backgroundPerSecond:1000*processed/activeMs,
       recoveryPerSecond:1000*recovery.count/recovery.ms,evidence,observations};
     report(result);
     assert.equal(events,end-from);

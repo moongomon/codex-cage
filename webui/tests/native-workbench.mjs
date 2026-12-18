@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
+import {pluginClient,pluginTransport} from '../public/plugin-client.js';
 
 const root=mkdtempSync(join(tmpdir(),'native-workbench-')),cwd=join(root,'fixture'),codexHome=join(root,'.codex');
 const key=randomUUID(),authorization='Basic '+Buffer.from('codex:'+key).toString('base64');
@@ -154,13 +155,25 @@ async function profilesTest(){
         CODEX_WEBUI_BROWSER_URL:'http://127.0.0.1:1/'+id});
       profiles.push({id,name:id,host:'127.0.0.1',port,secret,shared:true});
     }
-    const memory=async(profile,params)=>{
+    const client=profile=>pluginClient(pluginTransport(async(method,params)=>{
       const response=await fetch('http://127.0.0.1:'+profile.port+'/api/rpc',{method:'POST',
         headers:{authorization:'Bearer '+profile.secret,'content-type':'application/json'},
-        body:JSON.stringify({id:1,method:'host/memory',params})});
+        body:JSON.stringify({id:1,method,params})});
       const reply=await response.json();
-      assert.equal(reply.type,'rpc/result',reply.error);
-      return reply.result.items;
+      if(reply.type==='rpc/error')throw Object.assign(Error(reply.error),{code:reply.code});
+      assert.equal(reply.type,'rpc/result');
+      return reply.result;
+    }));
+    const memory=async(profile,{action,...input})=>{
+      const api=client(profile);
+      const {entry}=await api.get('cage.memory');
+      if(action==='list')return (await api.read(entry,'list',{})).items;
+      const write={requestId:randomUUID(),confirmed:true};
+      const {receipt,output}=await api.run(entry,action,input,write);
+      assert.equal(receipt.outcome,'committed');
+      assert.deepEqual(await api.receipt(entry.id,write.requestId),receipt);
+      await assert.rejects(client(profiles.find(p=>p!==profile)).receipt(entry.id,write.requestId),{code:'plugin_unknown'});
+      return output.items;
     };
     const note='Use metric units in fixture replies.';
     const created=await memory(profiles[0],{action:'add',scope:'global',pinned:true,text:note});
@@ -311,13 +324,21 @@ async function singleTest(){
   console.log('PASS model calls shared memory tools through Codex');
   const learned=await run('turn/start',{input:input('请用中文回答')});
   await event('turn/completed',p=>p.turn.id===learned.turn.id);
+  const manage=async p=>{
+    const {epoch,expectedGeneration,expectedRevision}=await run('host/memory',{action:'list'});
+    return run('host/memory',{...p,expectedEpoch:epoch,expectedGeneration,expectedRevision});
+  };
   const review=async()=> (await run('host/memory',{action:'list'})).learning;
   await until(async()=> (await review()).candidates.some(c=>c.count===1),'local learning worker');
-  await run('host/memory',{action:'candidateClear'});
+  await manage({action:'candidateClear'});
   assert.equal((await review()).candidates.length,0);
-  await run('host/memory',{action:'historyReview',days:30});
+  const api=pluginClient(pluginTransport(rpc),'center');
+  const {entry}=await api.get('cage.memory');
+  const {receipt:reviewReceipt}=await api.run(entry,'history-review',{days:30},{requestId:randomUUID(),confirmed:true});
+  assert.equal(reviewReceipt.outcome,'committed');
+  await until(async()=> (await api.job(entry.id,reviewReceipt.jobId)).state==='completed','plugin history review');
   await until(async()=> (await review()).candidates.some(c=>c.count===1),'local history review');
-  await run('host/memory',{action:'candidateClear'});
+  await manage({action:'candidateClear'});
   console.log('PASS local worker and explicit history review');
   for(const action of ['accept','decline','cancel']){
     const offset=requests.length;
@@ -344,15 +365,53 @@ async function singleTest(){
     await until(async()=>!(await run('thread/backgroundTerminals/list')).data.length,'process exit');
   }
   console.log('PASS native background terminal listing, termination and cleanup');
+  // Match the Git panel's direct creation path, independently of host/aside.
+  const catalog=async()=>(await rpc('host/cagePlugins',{apiVersion:1,action:'catalog'})).entries.find(e=>e.id==='cage.memory');
+  const active=await catalog();
+  assert.deepEqual(active.views,['center']);
+  await manage({action:'provider',provider:'off'});
+  assert.deepEqual((await catalog()).commands,[]);
+  const cached=await run('mcpServerStatus/list',{serverName:'cage_memory',detail:'toolsAndAuthOnly'});
+  assert(!cached.data.some(row=>row.name==='cage_memory'&&Object.keys(row.tools??{}).length));
+  await assert.rejects(run('host/mcp',{action:'invoke',server:'cage_memory',tool:'memory_list',arguments:{},confirmed:true}));
+  const denied=await memoryTurn('Test disabled tools','memory_add',{text:'Should not persist'});
+  assert(!denied.includes('changed":true'));
+  await assert.rejects(rpc('host/memory',{action:'add',scope:'global',text:'old command',
+    pluginGuard:{source:'remember',revision:active.revision,generation:active.generation}}));
+  await manage({action:'provider',provider:'builtin'});
+  assert.equal((await run('host/memory',{action:'list'})).items.length,0);
+  const marker='Synthetic pin for isolated threads';
+  const [pin]=(await manage({action:'add',scope:'global',text:marker,pinned:true})).items;
+  assert.equal(pin.text,marker);
+  assert.deepEqual((await catalog()).views,['center']);
+  const {thread:helper}=await rpc('thread/start',{cwd,ephemeral:true,sandbox:'read-only',approvalPolicy:'never'});
+  assert.equal(helper.ephemeral,true);
+  const inventory=await rpc('mcpServerStatus/list',{threadId:helper.id,serverName:'cage_memory',detail:'toolsAndAuthOnly'});
+  assert(!inventory.data.some(r=>r.name==='cage_memory'&&Object.keys(r.tools??{}).length));
+  for(const text of ['synthetic Git diff','以后都用英语回答']){
+    const reply=await rpc('turn/start',{threadId:helper.id,input:input(text)});
+    await event('turn/completed',p=>p.turn.id===reply.turn.id);
+    assert(!JSON.stringify(calls.at(-1).input).includes(marker));
+    assert(!JSON.stringify(calls.at(-1).tools).includes('cage_memory'));
+  }
+  assert.deepEqual((await run('host/memory',{action:'list'})).items,[pin]);
+  console.log('PASS managed plugin inventory, stale command, direct ephemeral helper, second turn and no capture');
+  const visible='Visible parent turn for aside';
+  const parent=await run('turn/start',{input:input(visible)});
+  await event('turn/completed',p=>p.turn.id===parent.turn.id);
+  assert(JSON.stringify(calls.at(-1).input).includes(marker));
   for(const source of [null,threadId]){
     const {key}=await rpc('host/aside',{action:'open',source});
     await rpc('host/aside',{action:'send',key,text:'temporary question'});
     const response=await until(async()=>{const r=await rpc('host/aside',{action:'read',key});return !r.busy&&r},'temporary reply');
     assert.match(response.text,/Synthetic response/);
+    assert.equal(JSON.stringify(calls.at(-1).input).includes(visible),!!source);
+    assert(!JSON.stringify(calls.at(-1).input).includes(marker));
+    assert(!JSON.stringify(calls.at(-1).tools).includes('cage_memory'));
     await rpc('host/aside',{action:'close',key});
     assert(!events.some(e=>JSON.stringify(e).includes('temporary question')));
   }
-  console.log('PASS temporary thread and ephemeral fork with isolated replies');
+  console.log('PASS temporary thread and contextual aside with isolated replies');
   const key=randomUUID(),path=cwd+'/folder/example.md';
   await rpc('host/files',{action:'watch',key,path});
   writeFileSync(path,'after');
@@ -385,16 +444,24 @@ async function singleTest(){
   await run('thread/unarchive');await event('thread/unarchived',p=>p.threadId===threadId);
   await run('thread/delete');await event('thread/deleted',p=>p.threadId===threadId);
   console.log('PASS archive, restore and deletion events');
+  const beforeTitle=calls.length;
   const named=(await rpc('thread/start',{cwd,cageAutoTitle:true})).thread.id;
   const message=await rpc('turn/start',{threadId:named,input:input('请整理项目文档')});
   await event('turn/completed',p=>p.turn.id===message.turn.id);
   await event('thread/name/updated',p=>p.threadId===named&&p.threadName==='Shared fixture title');
+  const titleRequest=calls.slice(beforeTitle).find(call=>call.text?.format?.schema?.properties?.title);
+  assert(titleRequest);
+  assert(!JSON.stringify(titleRequest.input).includes(marker));
+  assert(!JSON.stringify(titleRequest.tools).includes('cage_memory'));
+  assert(calls.slice(beforeTitle).some(call=>JSON.stringify(call.input).includes(marker)));
+  await manage({action:'delete',id:pin.id,version:pin.version});
   const name='step_model_switching';
   const initial=await pref('features',{cwd});
   assert.equal(initial.rows.find(r=>r.name===name)?.enabled,true);
   await pref('featureSet',{cwd,name,version:initial.version,value:false});
   ws.terminate();
   await stop(app);
+  assert.equal(app.exitCode,0,"WebUI shutdown must release the Codex writer cleanly");
   await startWorker();
   const restored=await rpc('thread/read',{threadId:named,includeTurns:true});
   assert.equal(restored.thread.name,'Shared fixture title');
@@ -512,7 +579,19 @@ for await(const line of createInterface({input:process.stdin})){
 }
 try{
   await start();
-  if(profilesMode)await profilesTest();
+  if(process.argv.includes('--empty')){
+    const catalog=await rpc('host/cagePlugins',{apiVersion:1,action:'catalog'});
+    assert.deepEqual(catalog.entries,[]);
+    await assert.rejects(rpc('host/memory',{action:'list'}));
+    await assert.rejects(rpc('host/cagePlugins',{apiVersion:1,action:'get',id:'cage.memory'}));
+    const {thread}=await rpc('thread/start',{cwd});
+    const {turn}=await rpc('turn/start',{threadId:thread.id,input:[{type:'text',text:'empty fixture',text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id&&p.turn.status==='completed');
+    assert.equal(calls.length,1);
+    assert(!/cage_memory|memory_update|local_memory|\/remember/.test(JSON.stringify(calls[0])));
+    assert(!existsSync(join(root,'.cage-memory')));
+    console.log('PASS no installed plugins, real turn without memory tools, guidance or storage');
+  }else if(profilesMode)await profilesTest();
   else {await singleTest();await editRestartTest();await notificationTest()}
 }finally{
   hold?.resolve();ws?.terminate();model.stop(true);

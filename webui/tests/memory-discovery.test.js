@@ -4,9 +4,9 @@ import {join} from 'node:path';
 import {existsSync} from 'node:fs';
 import {traverse} from './state-graph.js';
 import {tmpdir} from 'node:os';
-import {MemoryService} from '../memory-mcp.js';
-import {discover} from '../memory-discovery.js';
-import {reviewHistory} from '../memory-review.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
+import {discover} from '../plugins/memory/memory-discovery.js';
+import {reviewHistory} from '../plugins/memory/memory-review.js';
 
 function fixture(run){
   return async()=>{

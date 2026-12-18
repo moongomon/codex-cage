@@ -250,7 +250,7 @@ rules('source account × destination account × conversation type',async()=>{
          s.creates!==Number(eligible&&['ready','quota','login'].includes(to)))failures.push([from,to,kind]);
       if(ok){
         const {owner,params}=s.sends[0];
-        check.equal(owner,'b');check.equal(params.cageMemoryRoot,'root');
+        check.equal(owner,'b');check.equal(params.cageThreadRoot,'root');
         const history=params.additionalContext.sharedConversation.value;
         check.ok(history.includes(kind==='long'?'history_notice':'original'));
         if(kind==='tools')check.ok(history.includes('demo-output'));
@@ -425,7 +425,7 @@ rules('group graph: logical root stays put across storage failures and reload',(
   }
 ));
 
-import {MemoryService} from '../../memory-mcp.js';
+import {MemoryService} from '../../plugins/memory/memory-mcp.js';
 import {mkdtempSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 rules('shared memory graph: locked writer, deletion, handoff, switch and worker restart',()=>traverse(
@@ -448,7 +448,7 @@ rules('shared memory graph: locked writer, deletion, handoff, switch and worker 
           a.store.db.exec('BEGIN IMMEDIATE');
           try{check.throws(()=>b.store.change(add),/locked/)}finally{a.store.db.exec('ROLLBACK')}
         }
-        const attached=await b.attach({threadId:'next',cageMemoryRoot:'root'});
+        const attached=await b.attach({threadId:'next',cageThreadRoot:'root'});
         check.equal(!!attached.additionalContext?.localMemory,state===1);
         check.equal((await a.attach({threadId:'foreign'})).additionalContext?.localMemory,undefined);
         check.equal(a.store.change({action:'list'}).items.length,state&1);

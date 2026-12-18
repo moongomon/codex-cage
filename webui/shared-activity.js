@@ -1,3 +1,4 @@
+import {reservations} from './public/plugin-reservations.js';
 import {historyTools} from './history-tools.js';
 
 const retrievalNames=new Set(historyTools.map(t=>t.name));
@@ -7,12 +8,27 @@ export function historyRetrieval(item){
   return item.type==='dynamicToolCall'&&retrievalNames.has(item.tool);
 }
 
+// Legacy function outputs may have lost their server field. Only apply the
+// bare-name fallback when a different provider is not explicitly identified.
+export function sharedTool(item){
+  if(!['mcpToolCall','dynamicToolCall','functionCallOutput'].includes(item.type))return item;
+  const tool=item.tool||item.name||'';
+  const provider=item.server||item.namespace;
+  const entry=reservations.find(({server,privateTools})=>provider?
+    [server,'mcp__'+server].includes(provider):
+    privateTools.some(name=>tool===name||tool==='mcp__'+server+'__'+name));
+  if(!entry)return item;
+  const {id,status,sharedHistory}=item;
+  return {id,type:'mcpToolCall',server:entry.server,tool,status,sharedHistory};
+}
+
 // Shared display and handoff projection. Only retain explicitly selected fields.
 const clip=(value,n=4096)=>typeof value==='string'?
   value.length>n?value.slice(0,n)+'\n…（已截取）':value:'';
 
 function activity(item,id,budget){
   if(historyRetrieval(item))return null;
+  item=sharedTool(item);
   const status=['completed','failed','interrupted','declined','inProgress'].includes(item.status)?item.status:'completed';
   const base={id,type:item.type,status,sharedHistory:true};
   const detail=value=>{
@@ -35,7 +51,10 @@ function activity(item,id,budget){
     case 'subAgentActivity':
       return {...base,kind:clip(item.kind,32)};
     case 'functionCallOutput':
-      return {...base,type:'dynamicToolCall',tool:clip(item.name)||'工具调用',output:budget.handoff?detail(typeof item.output==='string'?item.output:''):undefined};
+      return {...base,type:'dynamicToolCall',tool:clip(item.name)||'工具调用',
+        ...(item.namespace?{namespace:clip(item.namespace)}:{}),
+        ...(item.server?{server:clip(item.server)}:{}),
+        output:budget.handoff?detail(typeof item.output==='string'?item.output:''):undefined};
     case 'imageView':
     case 'imageGeneration':
     case 'enteredReviewMode':

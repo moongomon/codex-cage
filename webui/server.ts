@@ -1,4 +1,5 @@
-import {localOnlyFlags,checkThreadConfig} from './runtime-policy.js';
+import {parseBridgeMessage} from './plugin-wire.js';
+import {localOnlyFlags,checkThreadConfig,ThreadPluginPolicy} from './runtime-policy.js';
 import {QueueGuard,metadataPatch,nativeProjects} from './native-records.js';
 import {Migration} from './migration.js';
 import {NativeRemote} from './native-remote.js';
@@ -26,9 +27,7 @@ import {Attention} from './attention.js';
 import {createRegistry} from "./provision.js";
 import {QuotaHistory} from './quota-history.js';
 import {AccountHealth} from './account-health.js';
-import {BackgroundRecall} from './memory-background.js';
-import {reviewHistory} from './memory-review.js';
-import {MemoryService} from './memory-mcp.js';
+import {WorkstationPlugins,legacyMethods} from './cage-plugins.js';
 import {Conversations} from "./shared-conversations.js";
 import {editRollouts,currentRows,indexedPaths,matchingRows} from './edit-rollouts.js';
 import {createMessageEditor} from './edit-service.js';
@@ -165,9 +164,8 @@ function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
   serverStartedAt = Date.now();
-  const memoryConfig='mcp_servers.cage_memory={command='+JSON.stringify(process.execPath)+',args=['+JSON.stringify(join(appRoot,'memory-stdio.js'))+']}';
   const stationConfig="mcp_servers.cage_station={command="+JSON.stringify(process.execPath)+",args="+JSON.stringify([join(appRoot,"station-stdio.js"),station?.socket])+"}";
-  const child = spawn("codex", [...localOnlyFlags,"-c",memoryConfig,"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
+  const child = spawn("codex", [...localOnlyFlags,...plugins.nativeFlags(),"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -196,6 +194,8 @@ function startCodex() {
     startupWarnings.clear();
     titles.reset();
     temporary.reset();
+    pluginThreads.reset();
+    if(!shuttingDown)plugins.reset();
     voiceSessions.reset();fileStreams.reset();nativeRemote.reset();migration.reset();
     skillRoots.reset();mcpStreams.entries.clear();
     localAccount.reset();
@@ -241,57 +241,22 @@ function sendRaw(message: any) {
   codex!.stdin.write(JSON.stringify(message) + "\n");
 }
 
-const backgroundRecall=new BackgroundRecall(homeDir,join(appRoot,'memory-worker.js'));
-let memory: MemoryService | undefined;
-function warmMemory(){
-  if(backgroundRecall.worker||!existsSync(join(homeDir,'.cage-memory','memory.sqlite')))return;
-  try{void backgroundRecall.run(null,null)}catch{/* Threads can start without an encoder. */}
+const pluginThreads=new ThreadPluginPolicy();
+const readThread=async(threadId:string)=>(await request('thread/read',{threadId,includeTurns:false})).thread;
+const plugins=new WorkstationPlugins({home:homeDir,appRoot,codexHome,request,hub,worker,projectless,
+  exclude:(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)),
+  changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})});
+const invalidatePluginHistory=(threadId:string,ids:string[])=>plugins.invalidate(threadId,ids);
+async function workbenchRequest(method:string,params:any){
+  const result=await request(method,params);
+  return method==='mcpServerStatus/list'?plugins.inventory(result):result;
 }
-// Idle account containers and the routing hub should not each load a model.
-if(!hub&&!worker)warmMemory();
-function localMemory(){return memory ??= new MemoryService(homeDir,20)}
-let learner:Worker|undefined;
-let learningBusy=false;
-function processLearning(){
-  if(hub||learningBusy||backgroundRecall.pending.size||!existsSync(join(homeDir,'.cage-memory','memory.sqlite')))return;
-  try{
-    if(!learner){
-      learner=new Worker(join(appRoot,'memory-learner-worker.js'));
-      learner.unref();
-      learner.onmessage=({data})=>{
-        learningBusy=false;
-        if(memory)memory.learn.error=typeof data==='string'?data:'';
-        if(data===16)setTimeout(processLearning,25).unref();
-      };
-      learner.onerror=()=>{learner?.terminate();learner=undefined;learningBusy=false};
-    }
-    learningBusy=true;
-    learner.postMessage({home:homeDir});
-  }catch{learningBusy=false}
-}
-if(!hub)setInterval(processLearning,5000).unref();
 async function revertUserTurns(params:any){
   const {thread}=await request('thread/read',{threadId:params.threadId,includeTurns:true});
   const index=thread.turns.findIndex((turn:any)=>turn.id===params.beforeTurnId);
   const result=await request('thread/revert',params);
-  if(index>=0)invalidateLearning(params.threadId,thread.turns.slice(index).map((turn:any)=>turn.id));
+  if(index>=0)invalidatePluginHistory(params.threadId,thread.turns.slice(index).map((turn:any)=>turn.id));
   return result;
-}
-async function memoryAction(params:any){
-  const service=localMemory();
-  if(params.action==='historyReview'){
-    if(params.days!==30)throw Error('仅支持最近 30 天。');
-    await reviewHistory(service,request,(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)));
-    processLearning();
-    params={action:'list'};
-  }
-  return service.change(params);
-}
-function invalidateLearning(threadId:string,ids:string[]){
-  try{
-    const service=localMemory();
-    service.invalidate(threadId,ids);
-  }catch{console.warn('Learning invalidation failed')}
 }
 const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
 async function request(method: string, params: any = {}): Promise<any> {
@@ -312,19 +277,20 @@ async function nativeRequest(method: string, params: any = {}) {
     const limits = await contextConfigFromCache(resolve(codexSessionsRoot, "../models_cache.json"));
     if (limits.model_context_window) params = { ...params, config: { ...params.config, ...limits } };
   }
-  if(!hub&&!params.ephemeral&&(method==='thread/start'||method==='thread/resume'))warmMemory();
-  let capture=params.cageCapture===true&&!temporary.has(params.threadId);
-  if(params.cageCapture){params={...params};delete params.cageCapture}
-  if(method==='turn/start' && params.threadId&&!temporary.has(params.threadId)){
-    try{
-      if(!params.cwd)params={...params,cwd:(await request('thread/read',{threadId:params.threadId,includeTurns:false})).thread.cwd};
-      params=await localMemory().attach(params,backgroundRecall);
-    }catch{
-      capture=false;
-      params={...params};delete params.cageMemoryRoot;delete params.cageReplacedTurns;
-      console.warn('Local memory unavailable, continuing without recall');
-    }
+  const generation=pluginThreads.generation;
+  const opening=['thread/start','thread/fork','thread/resume'].includes(method);
+  if(opening){
+    params=await pluginThreads.prepare(method,params,readThread);
+    if(!hub&&!params.ephemeral)plugins.warm();
   }
+  let capture=false;
+  if(method==='turn/start'||method==='turn/steer'){
+    const prepared=await pluginThreads.turn(method,params,readThread,
+      (turn:any)=>plugins.context(turn));
+    params=prepared.params;
+    capture=prepared.capture;
+  }
+  if(generation!==pluginThreads.generation)throw Error('Codex app-server exited');
   const id = seq++;
   if(method==='thread/search/stream/cancel'||method==='thread/search/cancel'){
     const entry=[...searches].find(([,row])=>row.key===params.requestId&&row.method+'/cancel'===method);
@@ -337,7 +303,8 @@ async function nativeRequest(method: string, params: any = {}) {
     params=options;
     searches.set(id,{key:searchKey,method});
   }
-  try{sendRaw({ id, method, params })}catch(error){searches.delete(id);throw error}
+  const attempt=capture?plugins.begin(params):undefined;
+  try{sendRaw({ id, method, params })}catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -346,12 +313,23 @@ async function nativeRequest(method: string, params: any = {}) {
     pending.set(id, {
       resolve: (value) => {
         clearTimeout(timer);
-        if(capture)try{localMemory().submitted(value?.turn?.id||value?.turnId,params)}catch{console.warn('Memory hook unavailable')}
+        if(method==='config/mcpServer/reload'){
+          plugins.reset();
+          plugins.changed();
+        }
+        if(opening||method==='thread/read'){
+          pluginThreads.remember(value?.thread,params.ephemeral===true);
+          if(opening&&params.ephemeral===true&&value?.thread?.ephemeral!==true){
+            reject(new Error('无法建立临时会话'));
+            return;
+          }
+        }
+        if(attempt)plugins.resolve(attempt,value?.turn?.id||value?.turnId);
         resolvePromise(value);
       },
       reject: (error) => { clearTimeout(timer); reject(error); },
     });
-  }).finally(()=>searches.delete(id));
+  }).finally(()=>{if(attempt)plugins.resolve(attempt);searches.delete(id)});
 }
 
 async function initialize() {
@@ -384,7 +362,7 @@ const turnQueue = new TurnQueue(
 );
 const queueGuard=new QueueGuard(request,turnQueue);
 const editStorage=editRollouts(request,()=>codexSessionsRoot);
-const editMessage = createMessageEditor(request,turnQueue,editStorage,invalidateLearning);
+const editMessage = createMessageEditor(request,turnQueue,editStorage,invalidatePluginHistory);
 const temporary=new TemporaryThreads(request);
 const titles=new ThreadTitles(request,(source:string,model:string,signal:AbortSignal)=>generateTitle(temporary,source,model,signal));
 setInterval(()=>temporary.sweep(),60000).unref();
@@ -397,6 +375,7 @@ function handleCodex(message: any) {
     return;
   }
   if(message.method==='mcpServer/event/stream/notification')return mcpStreams.forward(message.params);
+  if(message.method==='thread/started')pluginThreads.remember(message.params?.thread);
   if(message.method&&temporary.observe(message,message.id===undefined?null:()=>{
     sendRaw({id:message.id,error:{code:-32601,message:'Interactive requests unavailable in temporary mode'}});
   }))return;
@@ -451,7 +430,7 @@ function handleCodex(message: any) {
       turnQueue.accepted(message.params);
     }
     if (message.method === "turn/completed") {
-      void memory?.completed(message.params).then(processLearning).catch(()=>console.warn('Local memory capture failed'));
+      void plugins.complete(message.params);
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
@@ -529,6 +508,10 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.method==='thread/metadata/update'?metadataPatch(message.params||{}):message.params || {};
+      if(message.method==='host/cagePlugins'){
+        if(!connected||hub)throw Object.assign(Error('工作站未连接。'),{code:'plugin_unavailable'});
+        return {type:'rpc/result',id,result:await plugins.rpc(params)};
+      }
       const autoTitle=message.method==='thread/start'&&params.cageAutoTitle===true;
       if(editStorage.busy.has(params.threadId)&&!['thread/read','thread/turns/list','thread/items/list','thread/queue/list'].includes(message.method))
         throw Error('消息正在重发，请稍后操作。');
@@ -563,7 +546,6 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         if(thread.status.type==='notLoaded')await request('thread/resume',{threadId:params.threadId,excludeTurns:true});
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
-      if(message.method==='host/memory'&&params.topic)throw Error('自动记忆仅由回合钩子写入。');
       if(message.method==='account/logout')localAccount.reset();
       if(message.method==='account/rateLimits/read'){
         const result=await localAccount.capture(request,params.includeUsageHistory===true?quotaHistory:null,params.includeUsageHistory===true);
@@ -589,14 +571,14 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         : message.method==='thread/prepareApprovedPlan'?await request(message.method,{threadId:params.threadId,markdown:params.markdown})
         : message.method==='host/aside'?await temporary.change(params)
         : message.method==='thread/read'&&params.cageRecent===true ? await recentThread(request,params.threadId)
-        : message.method === 'host/memory' ? await memoryAction(params)
+        : legacyMethods.includes(message.method) ? await plugins.legacy(message.method,params)
         : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
         : message.method === 'host/thread/project' ? await threadProjects!.change(params,request,turnQueue)
         : message.method === "thread/revert" ? await revertUserTurns(params)
         : message.method === "host/edit" ? await editMessage(params)
         : message.method==='host/skill'&&['roots','setRoots'].includes(params.action)?await skillRoots.update(params)
-        : message.method==='mcpServerStatus/list'?inventory(await request(message.method,params))
-        : message.method==='host/mcp'&&['resource','invoke'].includes(params.action)?await mcpInspect(params,request)
+        : message.method==='mcpServerStatus/list'?inventory(await workbenchRequest(message.method,params))
+        : message.method==='host/mcp'&&['resource','invoke'].includes(params.action)?await mcpInspect(params,workbenchRequest)
         : message.method==='host/mcp'&&params.action==='subscribe'?await mcpStreams.start(client,params)
         : message.method==='host/mcp'&&params.action==='unsubscribe'?await mcpStreams.stop(client,params.subscriptionId)
         : message.method === "host/skill" ? await skillFile(params,{codexHome,roots:reviewRoots,request})
@@ -671,7 +653,7 @@ function readJsonBody(req: IncomingMessage, maxBytes = 256_000) {
     req.on("error", reject);
     req.on("end", () => {
       if (tooLarge) return reject(new Error("Bridge payload too large"));
-      try { resolvePromise(JSON.parse(body || "{}")); }
+      try { resolvePromise(parseBridgeMessage(body || "{}")); }
       catch { reject(new Error("Invalid JSON payload")); }
     });
   });
@@ -1289,7 +1271,7 @@ wss.on("connection", (client) => {
   client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting" }));
   startupWarnings.connect((text:string)=>client.send(text));
   client.on("message", (raw) => {
-    try { handleClient(client, JSON.parse(String(raw))); }
+    try { handleClient(client, parseBridgeMessage(String(raw))); }
     catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
   });
   client.on("close", () => {clients.delete(client);mcpStreams.close(client);voiceSessions.close(client);fileStreams.close(client);nativeRemote.close(client);migration.close(client)});
@@ -1365,7 +1347,7 @@ server.listen(port, host, () => {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  backgroundRecall.close();
+  plugins.close();
   station?.close();
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);

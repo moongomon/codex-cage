@@ -2,7 +2,7 @@ import {test,expect} from 'bun:test';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {MemoryService} from '../memory-mcp.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
 
 async function isolated(run){
   const home=mkdtempSync(join(tmpdir(),'cage-chaos-'));
@@ -17,7 +17,7 @@ test('locked writer, forced process death, rollback and fresh writer recovery',(
   await reader.change(add('committed'));
   reader.store.db.exec('PRAGMA busy_timeout=30');
   const writer=Bun.spawn([process.execPath,'-e',`
-    import {MemoryService} from './memory-mcp.js';
+    import {MemoryService} from './plugins/memory/memory-mcp.js';
     const service=new MemoryService(process.env.HOME);
     service.store.db.exec('BEGIN IMMEDIATE');
     await service.change({action:'import',items:[{scope:'global',text:'partial'},{scope:'global',text:'partial two'}]});
@@ -108,7 +108,7 @@ test('contention: fast cold open, same session root, lost cache writes and recov
   const db=a.store.db;
   a.store.root('id','logical');
   const b=new MemoryService(home);
-  const turn={threadId:'id',cageMemoryRoot:'logical',input:[{type:'text',text:'stable'}]};
+  const turn={threadId:'id',cageThreadRoot:'logical',input:[{type:'text',text:'stable'}]};
   a.store.embed=async texts=>texts.map(()=>new Float32Array(384));
   try{
     const start=performance.now();

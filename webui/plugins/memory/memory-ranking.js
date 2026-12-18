@@ -11,7 +11,7 @@ function tokens(text){
 export function identifiers(text){
   return text.match(/[a-z0-9_]+(?:[.:-][a-z0-9_]+)*/g)??[];
 }
-function cosine(a,b){
+export function cosine(a,b){
   if(!a||!b||a.length!==b.length)return 0;
   let dot=0;
   for(let i=0;i<a.length;i++)dot+=a[i]*b[i];
@@ -31,7 +31,7 @@ function parse(row){
   return entry;
 }
 
-export function rank(rows,query,vector,includePins){
+export function rank(rows,query,vector,includePins,recall=88.5){
   if(!rows.length)return [];
   const phrase=query.trim().toLowerCase();
   const terms=new Set(tokens(phrase));
@@ -73,7 +73,7 @@ export function rank(rows,query,vector,includePins){
   // Admit a lower-confidence cross-language hit only for a clear winner.
   const [best,second]=candidates.slice().sort((a,b)=>b.similarity-a.similarity);
   const distinct=english&&second&&best.similarity-second.similarity>0.025&&/\p{Script=Han}/u.test(best.row.text);
-  const threshold=distinct?Math.max(0.825,second.similarity):Math.max(0.885,best.similarity-0.04);
+  const threshold=distinct?Math.max((recall-6)/100,second.similarity):Math.max(recall/100,best.similarity-0.04);
   fuse('similarity',threshold);
   for(const c of candidates)if(c.similarity<=threshold)c.similarity=0;
   const seen=new Set(),result=[];

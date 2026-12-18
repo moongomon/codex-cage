@@ -91,8 +91,8 @@ test('static controls retain native types and share the standard binding path',a
 });
 
 test('WebUI modules use the standard entry points for native controls',async()=>{
-  const dir=import.meta.dir+'/../public';
   const bypass=[];
+  for(const dir of [import.meta.dir+'/../public',import.meta.dir+'/../plugins'])
   for(const path of new Bun.Glob('**/*.js').scanSync(dir)){
     if(path==='standard-controls.js'||path.endsWith('.bundle.js'))continue;
     const code=await Bun.file(dir+'/'+path).text();

@@ -22,6 +22,12 @@ class StorageGuidance(unittest.TestCase):
             self.assertFalse(install(home))
             self.assertEqual(file.stat().st_ino, inode)
 
+    def test_scoped_memory_commands(self):
+        for scope in ("project", "session"):
+            self.assertIn("/remember " + scope + " ", GUIDANCE)
+        for prefix in ("项目记住：", "会话记住："):
+            self.assertNotIn(prefix, GUIDANCE)
+
     def test_priority_matrix(self):
         # Only a nonempty override wins. A file cannot be missing and nonempty.
         for base, override in itertools.product((None, '', '  ', 'custom\r\n', BEGIN+'old'+END), repeat=2):

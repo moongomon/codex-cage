@@ -1,0 +1,49 @@
+{
+  "format": "cage.plugin",
+  "schemaVersion": 1,
+  "id": "cage.memory",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "settingsVersion": 1,
+  "title": {"en": "Local shared memory", "zh-CN": "本地共享记忆"},
+  "scope": "home",
+  "modes": ["builtin", "socket"],
+  "permissions": [
+    "turn.metadata", "turn.text", "context.provide", "history.invalidate", "history.review",
+    "storage.home", "jobs.run", "mcp.serve", "provider.local"
+  ],
+  "contributes": {
+    "hooks": ["context.provide", "submission.resolved", "turn.finished", "history.invalidated"],
+    "mcp": {
+      "name": "cage_memory",
+      "tools": ["memory_search", "memory_list", "memory_add", "memory_update", "memory_delete"]
+    },
+    "views": [{
+      "id": "center",
+      "title": {"en": "Memory center", "zh-CN": "记忆中心"},
+      "icon": "bookMarked",
+      "surfaces": ["sidebar.afterTasks", "quickActions"],
+      "when": {"modes": ["builtin"], "requireMcp": true}
+    }],
+    "commands": [{
+      "name": "remember",
+      "title": {"en": "Save memory", "zh-CN": "保存记忆"},
+      "operation": "add",
+      "when": {"modes": ["builtin", "socket"]}
+    }],
+    "operations": [
+      {"id": "list", "effect": "read", "when": {"modes": ["builtin", "socket"]}},
+      {"id": "add", "effect": "write", "when": {"modes": ["builtin", "socket"]}},
+      {"id": "edit", "effect": "write", "when": {"modes": ["builtin", "socket"]}},
+      {"id": "delete", "effect": "write", "when": {"modes": ["builtin", "socket"]}},
+      {"id": "import", "effect": "write", "when": {"modes": ["builtin", "socket"]}},
+      {"id": "provider-switch", "effect": "write", "when": {"modes": ["socket"]}},
+      {"id": "candidate-save", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "candidate-reject", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "candidate-clear", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "auto-undo", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "history-review", "effect": "job", "when": {"modes": ["builtin"]}}
+    ],
+    "jobs": ["learning", "history-review"]
+  }
+}

@@ -1047,10 +1047,6 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 }
 #textEditor strong{flex:1;overflow-wrap:anywhere}
 #generalPreferences details{padding:14px 0;border-bottom:1px solid var(--app-border);font-size:13px}
-#generalPreferences .memory-learning{padding:12px;border:1px solid var(--app-border);border-radius:10px;overflow-wrap:anywhere}
-#generalPreferences .memory-learning article{padding-top:10px;border-top:1px solid var(--app-border);white-space:pre-wrap}
-#generalPreferences .memory-learning :is(article,section)>*+*,#generalPreferences .memory-learning>*+*{margin-top:8px}
-#generalPreferences .memory-learning textarea{width:100%;min-height:80px}
 #generalPreferences summary{cursor:pointer;font-weight:560}
 #generalPreferences details>*+*{display:block;margin-top:10px}
 #generalPreferences details .tool-row{display:flex;flex-wrap:wrap}

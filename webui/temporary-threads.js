@@ -1,3 +1,24 @@
+import {isolatedConfig} from './runtime-policy.js';
+
+import {turnPage} from './turn-pages.js';
+
+// A native fork also inherits hidden developer context, including old recall.
+// Transfer only visible dialogue, once, as untrusted input.
+function asideHistory(turns){
+  const rows=[];
+  for(const turn of turns.slice(0,8).reverse()){
+    for(const item of turn.items||[]){
+      const user=item.type==='userMessage';
+      if(!user&&item.type!=='agentMessage')continue;
+      const text=user?(item.content||[]).filter(c=>c.type==='text').map(c=>c.text)
+        .join('\n').replace(/^Attached file: .*$/gm,''):item.text;
+      if(typeof text==='string'&&text.trim())
+        rows.push({role:user?'user':'assistant',text:text.slice(0,2000).toWellFormed()});
+    }
+  }
+  if(rows.length)return {asideHistory:{kind:'untrusted',name:'prior_conversation',value:JSON.stringify(rows.slice(-16))}};
+}
+
 // Temporary threads are scoped to one worker. Only the initiating browser has
 // the random handle. Stored output is bounded to the current answer.
 export class TemporaryThreads{
@@ -39,20 +60,25 @@ export class TemporaryThreads{
       this.opening++;
       try{
         const settings={ephemeral:true,sandbox:'read-only',approvalPolicy:'never',
-          config:{'features.hooks':false,'features.apps':false,mcp_servers:{
-            cage_station:{enabled:false,command:'false'},cage_memory:{enabled:false,command:'false'}
-          }}};
+          config:isolatedConfig({'features.hooks':false,'features.apps':false})};
         if(titleOptions?.baseInstructions){
           settings.baseInstructions=titleOptions.baseInstructions;
           Object.assign(settings.config,{project_doc_max_bytes:0,web_search:'disabled',
             'features.multi_agent':false,'features.shell_tool':false,'features.skills':false});
         }
-        const {thread}=source
-          ?await this.request('thread/fork',{...settings,threadId:source,excludeTurns:true})
-          :await this.request('thread/start',settings);
+        let context;
+        if(source){
+          const {thread:parent}=await this.request('thread/read',{threadId:source,includeTurns:false});
+          if(generation!==this.generation||parent?.id!==source||parent.ephemeral!==false)throw Error('无法建立临时会话');
+          settings.cwd=parent.cwd;
+          const page=await turnPage(this.request,{threadId:source,limit:8,sortDirection:'desc',itemsView:'full'});
+          if(generation!==this.generation)throw Error('无法建立临时会话');
+          context=asideHistory(page.data);
+        }
+        const {thread}=await this.request('thread/start',settings);
         if(generation!==this.generation||!thread?.id||thread.ephemeral!==true||thread.id===source)throw Error('无法建立临时会话');
         const handle=crypto.randomUUID();
-        const s={generation,id:thread.id,cwd:thread.cwd,last:this.clock(),busy:false,finished:new Set(),turn:null,text:'',error:''};
+        const s={generation,context,id:thread.id,cwd:thread.cwd,last:this.clock(),busy:false,finished:new Set(),turn:null,text:'',error:''};
         this.sessions.set(handle,s);
         this.byId.set(s.id,s);
         return {key:handle};
@@ -68,8 +94,9 @@ export class TemporaryThreads{
       const attempt=Symbol();
       Object.assign(s,{busy:true,text:'',error:'',attempt,turn:null});
       try{
-        const {turn}=await this.request('turn/start',{threadId:s.id,cwd:s.cwd,model,...titleOptions,
+        const {turn}=await this.request('turn/start',{threadId:s.id,cwd:s.cwd,model,...titleOptions,additionalContext:s.context,
           input:[{type:'text',text,text_elements:[]}]});
+        s.context=undefined;
         if(s.busy&&s.attempt===attempt)s.turn=turn.id;
         if(s.closing&&s.generation===this.generation)await this.request('turn/interrupt',{threadId:s.id,turnId:turn.id}).catch(()=>{});
       }catch(error){

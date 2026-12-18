@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {MemoryService} from '../memory-mcp.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
 
 const development={
   zh:{

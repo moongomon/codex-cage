@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {closeEncoder} from '../memory-encoder.js';
-import {BackgroundRecall} from '../memory-background.js';
-import {MemoryService} from '../memory-mcp.js';
+import {closeEncoder} from '../plugins/memory/memory-encoder.js';
+import {BackgroundRecall} from '../plugins/memory/memory-background.js';
+import {MemoryService} from '../plugins/memory/memory-mcp.js';
 
 const home=mkdtempSync(join(tmpdir(),'encoder-'));
 const service=new MemoryService(home);
@@ -33,7 +33,7 @@ try{
   const db=service.store.db;
   db.exec('DELETE FROM note_vectors');
   await service.change({action:'import',items:Array.from({length:40},(_,i)=>({scope:'global',text:'果园产量 '+i}))});
-  const bg=new BackgroundRecall(home,join(import.meta.dir,'../memory-worker.js'),1);
+  const bg=new BackgroundRecall(home,join(import.meta.dir,'../plugins/memory/memory-worker.js'),1);
   const send=()=>service.attach({threadId:'fixture',input:[{type:'text',text:examples[0][0]}]},bg);
   const count=()=>db.query('SELECT count(*) n FROM note_vectors').get().n;
   try{
@@ -50,6 +50,28 @@ try{
     assert.equal(JSON.parse(warmed.additionalContext.localMemory.value)[0].text,examples[0][1]);
     console.log('PASS delayed fills cross the first 32 notes without modifying earlier turns');
   }finally{bg.close()}
+  const add=text=>service.change({action:'add',scope:'session',target:'dedup',text});
+  const first=await add('请保留原始文件名');
+  const next=await add('请保留文件的原始名称');
+  assert.equal(next.similarId,first.items[0].id);
+  assert.deepEqual(next.items,first.items);
+  const different=await add('请不要保留原始文件名');
+  assert.equal(different.items.length,first.items.length+1);
+  assert.equal(different.items[0].text,'请不要保留原始文件名');
+  console.log('PASS real local encoder flags paraphrases for review and preserves contrary instructions');
+  const scope='session',target='compound';
+  const {items:before}=await service.change({action:'import',items:['始终使用中文来回答','请保持内容简洁呀'].map(text=>({scope,target,text}))});
+  const batch={action:'add',scope,target,text:'始终使用中文回答，请保持内容简洁'};
+  const review=await service.change(batch);
+  assert.deepEqual(review.items,before);
+  assert.equal(review.similarId,before[1].id);
+  assert.deepEqual(review.additionalIds,[before[0].id]);
+  const partial={...batch,keepBothId:before[1].id,keepBothVersion:1};
+  assert.deepEqual((await service.change(partial)).items,before);
+  const confirmed=await service.change({...partial,alsoKeep:[{id:before[0].id,version:1}]});
+  assert.deepEqual(confirmed.items.slice(2),before);
+  assert.deepEqual(confirmed.items.slice(0,2).reverse().map(r=>r.text),batch.text.split('，'));
+  console.log('PASS separate semantic matches require a complete review before either clause is saved');
   console.log('PASS offline semantic recall, concurrent turns and shared vector cache');
 }finally{
   closeEncoder();

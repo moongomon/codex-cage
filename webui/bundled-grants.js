@@ -1,0 +1,4 @@
+// Deployment grants are pinned independently of the plugin manifests.
+export const memoryGrant={id:'cage.memory',scope:'home',version:'1.0.0',
+  permissions:new Set(['storage.home','turn.metadata','turn.text','context.provide','history.invalidate',
+    'history.review','jobs.run','mcp.serve','provider.local'])};

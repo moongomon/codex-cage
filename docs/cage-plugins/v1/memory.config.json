@@ -1,0 +1,18 @@
+{
+  "format": "cage.plugin.config",
+  "schemaVersion": 1,
+  "id": "cage.memory",
+  "settingsVersion": 1,
+  "mode": "builtin",
+  "settings": {
+    "recall": true,
+    "capture": true,
+    "learning": true,
+    "thresholds": {
+      "recallPermille": 885,
+      "similarPermille": 935,
+      "relatedPermille": 900,
+      "conversations": 3
+    }
+  }
+}

@@ -22,18 +22,49 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_direct_memory_commands(self):
+        plan = " ".join(self.commands("webui/public/session-tools.js", level="browser"))
+        for name in ("session-tools", "command-tools", "memory-learning"):
+            self.assertIn(name + ".e2e.mjs", plan)
+        self.assertIn("remembercommand", selector.HINTS["memory"])
+
+    def test_plugin_catalog_and_managed_entry_points(self):
+        for path in ("webui/cage-plugins.js", "webui/public/cage-plugins.js",
+                     "webui/plugins/memory/ui/cage-memory.manifest.json", "webui/tests/plugin-fixture.mjs"):
+            with self.subTest(path=path):
+                plan = " ".join(" ".join(cmd) for _, cmd in selector.plan([path], [], ci=True))
+                for file in ("memory-plugin.test.js", "memory-plugin.e2e.mjs", "cage-plugins.test.js", "local-memory.test.js", "cage-plugins.e2e.mjs",
+                             "memory-center.e2e.mjs", "command-tools.e2e.mjs"):
+                    self.assertIn(file, plan)
+        self.assertIn("cage-plugins.test.js", " ".join(self.commands("webui/cage-plugins.js", level="resilience")))
+        self.assertIn("mcp-workbench.e2e.mjs", " ".join(self.commands("webui/cage-plugins.js", level="browser")))
+
+    def test_memory_center(self):
+        path = "webui/plugins/memory/ui/memory-center.js"
+        browser = " ".join(self.commands(path, level="browser"))
+        for stem in ("memory-center", "memory-learning", "session-tools", "controls"):
+            self.assertIn(stem + ".e2e.mjs", browser)
+        for stem in ("local-memory", "memory-learning-chaos", "session-tools"):
+            self.assertIn(stem + ".test.js", " ".join(self.commands(path)))
+
     def test_local_retrieval_dependencies(self):
-        for file in ("memory-worker.js", "memory-background.js", "memory-ranking.js", "memory-encoder.js", "memory-encoder.py", "memory-requirements.txt"):
-            self.assertIn("local-memory.test.js", " ".join(self.commands("webui/"+file)))
+        for file in ("memory-dedup.js", "memory-worker.js", "memory-background.js", "memory-ranking.js", "memory-encoder.js", "memory-encoder.py", "memory-requirements.txt"):
+            self.assertIn("local-memory.test.js", " ".join(self.commands("webui/plugins/memory/"+("assets/" if file.endswith((".py",".txt")) else "")+file)))
 
     def test_memory_guidance_includes_tool_and_storage_checks(self):
-        for path in ("scripts/storage-guidance.md", "scripts/storage_guidance.py"):
+        for path in ("scripts/storage-guidance.md", "scripts/storage_guidance.py", "webui/plugins/memory/guidance.md"):
             commands = " ".join(self.commands(path))
             for suite in ("test_storage_guidance.py", "local-memory.test.js", "memory-model.test.js", "memory-chaos.test.js"):
                 self.assertIn(suite, commands)
 
     def test_card_login_selects_account_tests(self):
         self.assertIn("test_accounts.py", " ".join(self.commands("scripts/card_login.py")))
+
+    def test_executable_plugin_examples(self):
+        for name in ("clock.ts", "verify.mjs", "request.schema.json"):
+            plan = " ".join(self.commands("docs/cage-plugins/v1/" + name))
+            self.assertIn("verify.mjs", plan)
+            self.assertIn("memory-plugin.test.js", plan)
 
     def test_docs_do_not_launch_anything(self):
         self.assertEqual(self.commands("docs/accounts.md", "README.md"), [])
@@ -125,7 +156,7 @@ class Selection(unittest.TestCase):
 
     def test_memory_faults_and_model_run_with_backend(self):
         for name in ('memory-policy','memory-mcp','local-memory','memory-stdio'):
-            commands = ' '.join(self.commands('webui/' + name + '.js'))
+            commands = ' '.join(self.commands('webui/plugins/memory/' + name + '.js'))
             for suite in ('local-memory','memory-chaos','memory-model'):
                 self.assertIn(suite + '.test.js', commands)
 

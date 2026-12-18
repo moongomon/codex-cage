@@ -1,3 +1,5 @@
+import {views as pluginViews} from './bundled-views.js';
+import {managedServers} from './plugin-reservations.js';
 import {ui} from './ui-values.js';
 import {renderCatalog} from './extension-catalog.js';
 import {registration,skillRoots,connectionView,connectionStatus,resources,manualCall} from './mcp-workbench.js';
@@ -114,8 +116,8 @@ async function mcp(list,rpc,reload,threadId){
     const scope={server:name,...(threadId?{threadId}:{}),...(item?.environmentId?{environmentId:item.environmentId}:{})};
     const controls=row(node('strong',name),node('small',item?.authStatus||'尚未连接'));
     if(item?.environmentId)controls.append(node('small',item.environmentId));
-    if(config?.editable&&!['cage_memory','cage_station'].includes(name))controls.append(button('编辑',()=>edit(config)));
-    if(name==='cage_memory')controls.append(node('small','在常规 → 本地共享记忆中切换服务'));
+    if(config?.editable&&!managedServers.includes(name))controls.append(button('编辑',()=>edit(config)));
+    const hint=pluginViews.find(v=>v.manifest.contributes.mcp?.name===name)?.serviceHint;if(hint)controls.append(node('small',hint));
     else if(name==='cage_station')controls.append(node('small','工作站内置服务'));
     else if(config)controls.append(button('移除',async()=>{
       if(!canReplace(editor))return;

@@ -1,3 +1,4 @@
+import {parseBridgeMessage} from './plugin-wire.js';
 import {historyLimit} from './history-tools.js';
 import { request } from 'node:http';
 import { request as secureRequest } from 'node:https';
@@ -115,7 +116,7 @@ export function forwardSocket(client, {profile,path}, conversations) {
   client.on('message', (data,binary) => {
     if(conversations && path.split('?')[0]==='/ws'){
       let message;
-      try { message=JSON.parse(data.toString()); } catch { return close(); }
+      try { message=parseBridgeMessage(data.toString()); } catch { return close(); }
       // An event stream belongs to the worker WebSocket, never to an HTTP request.
       const stream=['host/voice','host/files','host/migration','host/remote'].includes(message?.method)||message?.method==='host/mcp'&&['subscribe','unsubscribe'].includes(message.params?.action);
       if(message?.type==='rpc'&&!stream){

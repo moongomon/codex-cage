@@ -95,6 +95,7 @@ export function temporaryChat(rpc,source,model){
   const stop=button('停止',async()=>{await call('stop');await poll()},failed);
   const retry=button('重新读取',poll);
   stop.hidden=retry.hidden=true;
+  if(source)dialog.append(node('small','Only recent conversation text is included. Attachments, tool results and hidden memory context are excluded.'));
   dialog.append(node('small','使用当前账号额度。关闭后释放临时会话，不进入 WebUI 历史、队列或长期记忆。'),log,input,send,stop,retry,status);
   dialog.onclose=()=>{
     clearTimeout(timer);

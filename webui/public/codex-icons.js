@@ -2,6 +2,7 @@
 // Lucide is ISC licensed; see THIRD_PARTY_NOTICES.md in this project.
 export const codexIconNodes = {
   arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  bookMarked: '<path d="M4 19.5V5a3 3 0 0 1 3-3h13v20H7a2.5 2.5 0 0 1 0-5h13"/><path d="M10 2v10l3-2 3 2V2"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   circleHelp: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 1 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
   command: '<path d="M18 9a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3Z"/>',

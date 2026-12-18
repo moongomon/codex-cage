@@ -1,0 +1,58 @@
+#generalPreferences .memory-learning{padding:12px;border:1px solid var(--app-border);border-radius:10px;overflow-wrap:anywhere}
+#generalPreferences .memory-learning article{padding-top:10px;border-top:1px solid var(--app-border);white-space:pre-wrap}
+#generalPreferences .memory-learning :is(article,section)>*+*,#generalPreferences .memory-learning>*+*{margin-top:8px}
+#generalPreferences .memory-learning textarea{width:100%;min-height:80px}
+/* Memory center reuses the settings controls and the shared memory list. */
+#memoryCenter{width:min(700px,94vw);max-width:94vw;height:min(680px,88dvh);overflow:hidden;gap:14px}
+#memoryTitle{display:flex;align-items:center;gap:8px}
+#memoryCenter :is([data-memory-body],.memory-content){min-height:0;flex:1;display:flex;flex-direction:column;gap:12px}
+#memoryCenter .memory-page{transition:none;overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;padding:2px 4px 8px 2px}
+#memoryCenterButton[hidden],[data-plugin-action][hidden],#memoryCenter [hidden],#generalPreferences .memory-entry .tool-row[hidden]{display:none}
+#memoryCenter .memory-tabs{display:flex;gap:3px;flex:none;padding:3px;border-radius:11px;background:var(--app-input)}
+.memory-tabs .memory-tab{flex:1;min-width:0;min-height:var(--control-height);padding:4px;border-radius:8px;font-weight:500;font-size:13px;text-align:center;color:var(--app-text-secondary)}
+.memory-tabs .memory-tab:is(:hover,[aria-selected=true]){color:var(--app-text)}
+.memory-tabs .memory-tab[aria-selected=true]{background:var(--app-panel);box-shadow:0 1px 4px #0002}
+#memoryCenter .memory-status{flex:none;font-size:12px;color:var(--app-success);overflow:auto;max-height:5em}
+#memoryCenter .tool-error{color:var(--app-danger)}
+#memoryCenter :is(.memory-status,.tool-row):empty{display:none}
+#memoryCenter :is(.settings-row,.settings-row strong){font-size:13px}
+#memoryCenter small{font-size:12px;line-height:1.55}
+#memoryCenter .settings-row{padding:14px 0;gap:12px;min-width:0}
+#memoryCenter .settings-row>span:first-child{min-width:0}
+#memoryCenter .settings-toggle-row input{width:30px;height:20px;right:0;pointer-events:auto;z-index:1;cursor:pointer}
+#memoryCenter .settings-toggle-row:has(input:focus-visible) .settings-switch{outline:2px solid var(--control-focus);outline-offset:2px}
+#memoryCenter .memory-number{display:flex;flex-direction:column;gap:4px;flex:none;width:108px;padding:3px;overflow:visible}
+#memoryCenter .memory-number .tool-row{flex-wrap:nowrap;gap:4px}
+#memoryCenter .memory-number small{width:84px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums}
+#memoryCenter .memory-number input{flex:none;width:84px;text-align:right;font-variant-numeric:tabular-nums}
+.memory-thresholds .dialog-actions{margin-top:16px}
+#memoryCenter textarea{width:100%;min-height:68px;display:block}
+.memory-compose{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.memory-compose .tool-row{justify-content:space-between}
+.memory-compose select,.memory-toolbar select{max-width:min(50%,165px)}
+#memoryCenter .memory-info{gap:4px}
+.memory-counts{margin-inline-end:auto;gap:5px;flex-wrap:wrap}
+.memory-counts data{font-variant-numeric:tabular-nums;margin-inline-end:8px}
+.memory-entry,#memoryCenter .memory-learning article{padding:12px 0;border-bottom:1px solid var(--app-border-default);overflow-wrap:anywhere}
+.memory-entry:first-child{border-top:1px solid var(--app-border-default)}
+.memory-entry>*+*,#memoryCenter .memory-learning :is(article,section)>*+*,#memoryCenter .memory-learning>*+*{margin-top:8px}
+.memory-entry textarea{margin-bottom:6px}
+.memory-entry[data-enabled=false]>div:nth-child(2){color:var(--app-text-secondary)}
+#memoryCenter .memory-entry .tool-row:first-child small:first-child{padding:1px 6px;border-radius:5px;background:var(--app-input);color:var(--app-text)}
+#memoryCenter .memory-priority{color:var(--app-link)}
+#memoryCenter :is(.memory-entry,.memory-info) .cage-action{padding:3px 7px;color:var(--app-text-secondary)}
+#memoryCenter .memory-learning article{white-space:pre-wrap}
+#memory-page-automation{gap:0}
+#memory-page-service small{display:block}
+@media(max-width:520px){
+  #memoryCenter{padding:12px}
+  #memoryCenter :is(input,textarea,select){font-size:16px}
+  #memoryCenter .memory-info{row-gap:8px}
+  #memoryCenter .memory-counts{flex-basis:100%}
+  #memoryCenter .memory-tabs{flex-wrap:wrap}
+  #memoryCenter .memory-tab{flex-basis:40%}
+}
+@media(max-width:420px){
+  #memory-page-service select,#memoryCenter .memory-toolbar input{flex-basis:100%}
+  #memoryCenter .memory-toolbar select{max-width:100%}
+}

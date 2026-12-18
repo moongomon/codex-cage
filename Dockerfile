@@ -9,17 +9,14 @@ RUN set -eux; \
 COPY --chmod=755 scripts/network-retry.sh /usr/local/bin/cage-retry
 RUN cage-retry npm install -g node-gyp --prefix /usr/local
 
-# Install the offline multilingual encoder once per image, outside all account homes.
-COPY webui/memory-requirements.txt /opt/cage-memory/
-RUN set -eu; \
-    dir=/opt/cage-memory; \
-    model=https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78; \
-    cage-retry /usr/bin/python3 -m pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes --target "$dir/lib" -r "$dir/memory-requirements.txt"; \
-    cage-retry download "$dir/model_quantized.onnx" f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193 "$model/onnx/model_quantized.onnx"; \
-    cage-retry download "$dir/tokenizer.json" 0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39 "$model/tokenizer.json"; \
-    chmod 644 "$dir/model_quantized.onnx" "$dir/tokenizer.json"
-COPY webui/memory-encoder.py /opt/cage-memory/
-RUN --network=none echo '["local inference"]' | /usr/bin/python3 -IS /opt/cage-memory/memory-encoder.py /opt/cage-memory >/dev/null
+# Trusted build-time assets. No workstation or home directory is mounted.
+COPY webui/plugins/ /tmp/cage-plugins/
+RUN set -eu; for dir in /tmp/cage-plugins/*/assets; do \
+    if [ -f "$dir/install.sh" ]; then sh "$dir/install.sh" "$dir"; fi; \
+    done
+RUN --network=none set -eu; for dir in /tmp/cage-plugins/*/assets; do \
+    if [ -f "$dir/verify.sh" ]; then sh "$dir/verify.sh" "$dir"; fi; \
+    done; rm -rf /tmp/cage-plugins
 
 ARG CODEX_VERSION=0.177.3
 COPY vendor/codex-${CODEX_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/codex-release.tar.gz
