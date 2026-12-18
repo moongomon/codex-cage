@@ -42,7 +42,7 @@ function stationId(directory){
   requireRule(uuid.test(id),'plugin_unavailable');
   return id;
 }
-const names={'candidate-save':'candidateSave','candidate-reject':'candidateReject','candidate-clear':'candidateClear',
+const names={'organization-switch':'organizationSwitch','organization-undo':'organizationUndo','candidate-save':'candidateSave','candidate-reject':'candidateReject','candidate-clear':'candidateClear',
   'auto-undo':'autoUndo','history-review':'historyReview','provider-switch':'switch'};
 const operations=manifest.contributes.operations;
 const action=id=>names[id]??id;
@@ -71,6 +71,8 @@ function inputFor(op,p){
       }
       requireRule(positive(p.id)&&opaque(p.dataRevision)&&!('pinned' in p||'enabled' in p));break;
     case 'candidate-reject':fields(p,['id','dataRevision']);break;
+    case 'organization-switch':fields(p,['enabled','dataRevision']);requireRule(typeof p.enabled==='boolean');break;
+    case 'organization-undo':fields(p,['id','dataRevision']);break;
     case 'candidate-clear':fields(p,['dataRevision']);break;
     case 'provider-switch':fields(p,['enabled']);requireRule(typeof p.enabled==='boolean');break;
     case 'history-review':fields(p,['days']);requireRule(p.days===30);break;
@@ -121,7 +123,7 @@ function snapshot(service){
     learning:service.learn.snapshot(),thresholds:service.store.thresholds()};
 }
 function dataRevision({items,learning,enabled}){
-  return hash([items,enabled,learning?.candidates,learning?.autoIds,learning?.pending]);
+  return hash([items,enabled,learning?.candidates,learning?.autoIds,learning?.pending,learning?.organization]);
 }
 function page(data,{cursor,limit=50},revision){
   const dataRev=dataRevision(data);
@@ -216,7 +218,7 @@ export class MemoryOperations{
       requireRule(typeof requestId==='string'&&uuid.test(requestId)&&typeof p.confirmed==='boolean');
       const prior=this.lookup(requestId,digest);
       if(prior)return {...result,receipt:prior};
-      if(config||['history-review','delete','auto-undo','import','candidate-clear','candidate-reject','provider-switch'].includes(op)||input?.keepBothId)
+      if(config||['organization-switch','organization-undo','history-review','delete','auto-undo','import','candidate-clear','candidate-reject','provider-switch'].includes(op)||input?.keepBothId)
         requireRule(p.confirmed,'plugin_confirmation');
     }
     if(p.source)await this.host.authorize({source:p.source,generation:p.expectedGeneration,revision:p.expectedRevision},op);

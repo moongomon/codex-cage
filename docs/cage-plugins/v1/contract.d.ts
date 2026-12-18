@@ -178,6 +178,8 @@ export type MemoryInputs = {
   'provider-switch': {enabled:boolean}
   'candidate-save': (Destination | {scope?:never; threadId?:never; target?:never}) & {id:number; text:string; dataRevision:string} & SimilarityApproval
   'candidate-reject': {id:number; dataRevision:string}
+  'organization-switch': {enabled:boolean; dataRevision:string}
+  'organization-undo': {id:number; dataRevision:string}
   'candidate-clear': {dataRevision:string}
   'auto-undo': NoteRef
   'history-review': {days:30}

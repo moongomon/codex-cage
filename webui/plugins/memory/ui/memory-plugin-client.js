@@ -1,6 +1,6 @@
 import {pluginClient,pluginTransport} from '../../../public/plugin-client.js';
 const id='cage.memory';
-const operations={candidateSave:'candidate-save',candidateReject:'candidate-reject',candidateClear:'candidate-clear',
+const operations={organizationSwitch:'organization-switch',organizationUndo:'organization-undo',candidateSave:'candidate-save',candidateReject:'candidate-reject',candidateClear:'candidate-clear',
   autoUndo:'auto-undo',historyReview:'history-review',switch:'provider-switch'};
 function destination({scope,target,text,pinned,enabled},thread){
   const item={scope,text};
@@ -94,7 +94,7 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
         else input.threadId=thread?.id;
       }
       if(action==='import')input.items=input.items.map(item=>destination(item,thread));
-      if(operation.startsWith('candidate-'))input.dataRevision=dataRevision;
+      if(operation.startsWith('candidate-')||operation.startsWith('organization-'))input.dataRevision=dataRevision;
     }
     let reply;
     try{

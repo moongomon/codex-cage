@@ -40,6 +40,8 @@
       {"id": "provider-switch", "effect": "write", "when": {"modes": ["socket"]}},
       {"id": "candidate-save", "effect": "write", "when": {"modes": ["builtin"]}},
       {"id": "candidate-reject", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "organization-switch", "effect": "write", "when": {"modes": ["builtin"]}},
+      {"id": "organization-undo", "effect": "write", "when": {"modes": ["builtin"]}},
       {"id": "candidate-clear", "effect": "write", "when": {"modes": ["builtin"]}},
       {"id": "auto-undo", "effect": "write", "when": {"modes": ["builtin"]}},
       {"id": "history-review", "effect": "job", "when": {"modes": ["builtin"]}}

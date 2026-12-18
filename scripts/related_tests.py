@@ -15,7 +15,7 @@ DEPLOY = "ops/codex-cage-deploy"
 UNITS = {
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
-    "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery",
+    "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery memory-organization",
     "extensions": "extensions ui-core server-security model-limits settings-catalog mcp-workbench extension-catalog",
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
@@ -119,6 +119,7 @@ EXTRA = {
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
     "memory-discovery": "memory",
+    "memory-organization": "memory",
     "memory-learning": "memory",
     "memory-learner-worker": "memory",
     "memory-review": "memory",
@@ -473,7 +474,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return browser_commands
     if level == "resilience":
-        units.intersection_update({"cage-plugins", "memory-plugin", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery"})
+        units.intersection_update({"cage-plugins", "memory-plugin", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

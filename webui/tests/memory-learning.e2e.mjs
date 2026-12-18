@@ -11,7 +11,7 @@ import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 const manual={id:1,version:1,scope:'global',target:'',enabled:true,text:'Save'};
 const auto={...manual,id:2,version:3,text:'Concise replies'};
 const candidate={id:7,scope:'project',target:'/workspace/another',text:'<b>Use Bun</b>',state:'conflict',count:2,evidence:['Save','<img src=x>']};
-const learning={enabled:true,pending:0,autoIds:[2],candidates:[candidate,{...candidate,id:8,text:'Second suggestion',state:'pending'}]};
+const learning={organization:{enabled:false,undoId:0},enabled:true,pending:0,autoIds:[2],candidates:[candidate,{...candidate,id:8,text:'Second suggestion',state:'pending'}]};
 const snapshot={provider:'builtin',capture:true,enabled:true,learning,items:[manual,auto]};
 let failSave=true;
 await withPanel((method,p)=>{
@@ -32,6 +32,8 @@ await withPanel((method,p)=>{
       break;
     case 'historyReview':learning.pending=3;break;
     case 'candidateClear':learning.pending=0;learning.candidates=[];break;
+    case 'organizationSwitch':learning.organization={enabled:p.enabled,undoId:1};break;
+    case 'organizationUndo':assert.equal(p.id,1);learning.organization={enabled:false,undoId:0};break;
     case 'learningSwitch':learning.enabled=p.enabled;break;
     case 'capture':snapshot.capture=p.capture;break;
     case 'provider':snapshot.provider=p.provider;break;
@@ -50,6 +52,12 @@ await withPanel((method,p)=>{
     await view.waitFor();
   };
   await open('zh-CN','本地共享记忆');
+  page.once('dialog',d=>d.accept());
+  await click(view,'开启整理');
+  await text(view,'暂停整理').waitFor();
+  page.once('dialog',d=>d.accept());
+  await click(view,'撤销最近一次整理');
+  await text(view,'开启整理').waitFor();
   const first=view.locator('article').first();
   await text(first,'请核对冲突').waitFor();
   await text(first,candidate.text).waitFor();

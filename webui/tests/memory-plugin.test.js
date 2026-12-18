@@ -331,3 +331,19 @@ fault('socket receipt after worker loss becomes unknown without replay, even acr
   }
   check.equal(calls,1);
 }));
+
+test('organization operations require consent and current shared data',()=>fixture(async(a,b)=>{
+  const {entry}=await a.api.get(id);
+  await a.api.run(entry,'import',{items:[{scope:'global',text:'中文回答，先给结论'}]},write());
+  const {dataRevision}=await a.api.read(entry,'list',{limit:100});
+  const input={enabled:true,dataRevision};
+  await check.rejects(a.api.run(entry,'organization-switch',input,{...write(),confirmed:false}));
+  await a.api.run(entry,'organization-switch',input,write());
+  await b.service.learn.drain();
+  check.equal((await b.notes()).length,2);
+  await check.rejects(a.api.run(entry,'organization-switch',{...input,enabled:false},write()));
+  const data=await a.api.read(entry,'list',{limit:100});
+  const undo={id:data.learning.organization.undoId,dataRevision:data.dataRevision},w=write();
+  for(let i=0;i<2;i++)await a.api.run(entry,'organization-undo',undo,w);
+  check.deepEqual((await b.notes()).map(n=>n.text),['中文回答，先给结论']);
+}));

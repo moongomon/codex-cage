@@ -26,6 +26,8 @@ The bundled `cage.memory` plugin handles memory settings, commands, recall and l
 
 Search and filter notes by scope, edit, disable, delete, import or export them. Use **Memories** to undo a learned preference. Under **Automation**, inspect suggestions and manage automatic recall, capture and learning. History review runs only on request. **Thresholds** controls semantic retrieval, similarity warnings and learning criteria for all accounts using the same built-in local database.
 
+**Continuous organization** under **Automation** is off by default. It requires built-in recall, capture and learning. Within each scope it splits, normalizes and merges fully recognized preferences for response language, detail and conclusion order. It leaves conditional, conflicting, disabled and automatically learned notes intact. Shared accounts can undo the latest batch until a result is edited or deleted. Undo pauses organization.
+
 In the sidebar, the person with an arrow opens the conversation as the target user, even when that’s your current account. For shared conversations, the person with a lightning bolt opens it with the most available quota. This checks shared accounts on demand using the same ranking as **Quota first**. Left-click either button for a new tab or right-click to stay in the current tab.
 
 <details>

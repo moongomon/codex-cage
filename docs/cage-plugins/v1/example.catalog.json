@@ -12,7 +12,7 @@
       "generation": "example-activation-7",
       "views": [],
       "commands": ["remember"],
-      "operations": ["list", "add", "edit", "delete", "import", "candidate-save", "candidate-reject", "candidate-clear", "auto-undo", "history-review"]
+      "operations": ["list", "add", "edit", "delete", "import", "candidate-save", "candidate-reject", "organization-switch", "organization-undo", "candidate-clear", "auto-undo", "history-review"]
     },
     {
       "id": "example.clock",

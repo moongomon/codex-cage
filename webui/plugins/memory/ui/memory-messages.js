@@ -1,4 +1,12 @@
 export const messages={
+  "Continuous organization": "持续整理",
+  "While learning is active, split and merge recognized response preferences locally across shared accounts. Only the latest batch can be undone.": "自动学习运行时，在本地拆分、统一措辞并合并共享账号中可识别的回答偏好。仅可撤销最近一批。",
+  "Pause organization": "暂停整理",
+  "Enable organization": "开启整理",
+  "Organize existing and future memories on all shared workstations?": "要为所有共享工作站整理已有和将来保存的记忆吗？",
+  "Conflicting preferences were left unchanged.": "有冲突的偏好已保留原文。",
+  "Undo latest organization": "撤销最近一次整理",
+  "Restore the previous wording and pause organization?": "恢复整理前的措辞并暂停持续整理吗？",
   "Memory settings changed. Refresh and try again.": "记忆设置已变化，请刷新后重试。",
   "Memory service unavailable.": "记忆服务不可用。",
   "Save status unknown. Refresh before trying again.": "保存结果待确认，请先刷新核对。",

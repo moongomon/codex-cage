@@ -52,7 +52,7 @@ export async function memoryRequest(call,params,notify,current=()=>true){
   return result;
 }
 
-function memoryLearning({enabled,candidates=[],pending=0,error},update,labels,targets,t,available,center){
+function memoryLearning({enabled,organization,candidates=[],pending=0,error},update,labels,targets,t,available,center){
   const panel=node('section',null,'memory-learning');
   const toggle=()=>{
     if(!enabled||confirm(t('Stop learning on all shared workstations and clear unconfirmed observations? Saved memories will remain.')))
@@ -64,6 +64,21 @@ function memoryLearning({enabled,candidates=[],pending=0,error},update,labels,ta
   else{
     controls.append(node('strong','Automatic learning'),button(enabled?'Disable learning':'Enable learning',toggle));
     panel.append(controls,node('small',help));
+  }
+  if(organization){
+    const section=node('section');
+    section.append(node('strong','Continuous organization'),
+      node('small','While learning is active, split and merge recognized response preferences locally across shared accounts. Only the latest batch can be undone.'),
+      button(organization.enabled?'Pause organization':'Enable organization',()=>{
+        if(organization.enabled||confirm(t('Organize existing and future memories on all shared workstations?')))
+          return update({action:'organizationSwitch',enabled:!organization.enabled});
+      }));
+    if(organization.conflicts)section.append(node('small','Conflicting preferences were left unchanged.'));
+    if(organization.undoId)section.append(button('Undo latest organization',()=>{
+      if(confirm(t('Restore the previous wording and pause organization?')))
+        return update({action:'organizationUndo',id:organization.undoId});
+    }));
+    panel.append(section);
   }
   if(error)panel.append(node('small',error==='pressure'?'Learning paused while the host is busy.':
     error==='unavailable'?'Learning is temporarily unavailable.':ui`${error}`));

@@ -1,3 +1,4 @@
+import {setupOrganization,organization,organize,manageOrganization} from './memory-organization.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {cosine} from './memory-ranking.js';
 import {planNotes} from './memory-dedup.js';
@@ -46,12 +47,13 @@ CREATE TRIGGER IF NOT EXISTS learning_disabled AFTER UPDATE ON settings WHEN new
  DELETE FROM memory_jobs;
  DELETE FROM memory_candidates WHERE note IS NULL;
 END;`;
-const controls=['learningSwitch','candidateClear','candidateSave','candidateReject','autoUndo','historyReview'];
+const controls=['organizationSwitch','organizationUndo','learningSwitch','candidateClear','candidateSave','candidateReject','autoUndo','historyReview'];
 
 export class Learning {
   constructor(store){
     this.store=store;
     this.db=store.db;
+    setupOrganization(this.db);
     this.db.exec('CREATE TABLE IF NOT EXISTS learning_retractions(turn TEXT PRIMARY KEY, stamp INTEGER)');
     if(!this.db.query("SELECT name FROM sqlite_master WHERE name='learning_disabled'").get())
       this.db.transaction(()=>this.db.exec(setup)).immediate();
@@ -62,6 +64,7 @@ export class Learning {
       if(legacy())this.db.exec('ALTER TABLE memory_candidates ADD COLUMN minimum INTEGER NOT NULL DEFAULT 3');
     }).immediate();
   }
+  organize(){return organize(this)}
   active(){
     return this.db.query(`SELECT epoch FROM learning_config l JOIN settings s USING(id)
       JOIN preferences USING(id) JOIN memory_clock USING(id)
@@ -74,7 +77,7 @@ export class Learning {
       WHERE c.note IS NULL GROUP BY c.id ORDER BY c.stamp DESC`).all();
     for(const c of candidates)c.evidence=db.query('SELECT stamp FROM memory_evidence WHERE candidate=? ORDER BY stamp DESC LIMIT 5')
       .all(c.id).map(r=>new Date(r.stamp).toISOString());
-    return {enabled:!!db.query('SELECT enabled FROM learning_config').get().enabled,candidates,
+    return {organization:organization(db),enabled:!!db.query('SELECT enabled FROM learning_config').get().enabled,candidates,
       autoIds:db.query('SELECT note FROM memory_candidates WHERE note IS NOT NULL').all().map(r=>r.note),
       pending:db.query('SELECT count(*) n FROM memory_jobs').get().n,error:this.error||''};
   }
@@ -99,7 +102,8 @@ export class Learning {
   manage(p,similar){
     const db=this.db;
     if(!controls.includes(p.action))return this.store.change(p,similar);
-    if(p.action==='learningSwitch'&&typeof p.enabled==='boolean')
+    if(p.action.startsWith('organization'))manageOrganization(db,p);
+    else if(p.action==='learningSwitch'&&typeof p.enabled==='boolean')
       db.query('UPDATE learning_config SET enabled=?').run(+p.enabled);
     else if(p.action==='candidateClear'){
       db.exec('DELETE FROM memory_jobs; DELETE FROM memory_candidates WHERE note IS NULL; UPDATE memory_clock SET epoch=epoch+1');
@@ -283,6 +287,14 @@ export class Learning {
     return scores;
   }
   async drain(){
+    // A full library must not starve unrelated learning jobs.
+    let failure;
+    try{this.organize()}catch(error){failure=error}
+    const count=await this.processJobs();
+    if(failure)throw failure;
+    return count;
+  }
+  async processJobs(){
     const db=this.db,now=Date.now(),owner=randomUUID(),epoch=this.active();
     if(epoch===undefined)return 0;
     if(!db.query('SELECT 1 FROM memory_jobs WHERE until<=? LIMIT 1').get(now)){
