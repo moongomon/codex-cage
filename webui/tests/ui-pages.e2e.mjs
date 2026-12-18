@@ -50,7 +50,8 @@ await withPanel(fixture,async page=>{
     if(!await dialog.isVisible()){await page.click('#accountButton');await page.click('#accountSettings')}
     for(const id of ids){
       const nav=page.locator('[data-settings-page="'+id+'"]');
-      if(device==='mobile'&&!await nav.isVisible())await dialog.locator('.settings-mobile-back:visible').first().click();
+      // The resize handler opens the current page before mobile navigation is available.
+      if(device==='mobile')await dialog.locator('.settings-mobile-back:visible').first().click();
       await nav.click();
       const content=dialog.locator('[data-settings-content]:visible').first();
       await content.waitFor();

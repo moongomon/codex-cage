@@ -96,7 +96,8 @@ try{
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.state.active={id:'external-thread',name:'External thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:null};api.syncTurnSnapshot({id:'external-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerConflictMode=true;window.__composerConflictCallStart=window.__composerRpcCalls.length});
   await page.locator('#prompt').fill('Keep this message when the CLI owns the task.');
   await page.click('#sendButton');
-  await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('show'));
+  // The CLI can already be showing an unrelated startup warning.
+  await page.locator('#toast.show').filter({hasText:'currently running in another Codex app or CLI'}).waitFor();
   const conflict=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,toast:document.querySelector('#toast')?.textContent?.trim(),activeId:globalThis.__codexWebuiDebug.state.active?.id,calls:window.__composerRpcCalls.slice(window.__composerConflictCallStart).map(call=>call.method),mode:document.querySelector('#sendButton')?.dataset.submitMode}));
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;window.__composerConflictMode=false;api.state.active={id:'stale-thread',name:'Stale thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};api.syncTurnSnapshot({id:'stale-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerStaleMode=true;window.__composerStaleTurnId='stale-turn';window.__composerStaleSteerAttempted=false;window.__composerStaleCallStart=window.__composerRpcCalls.length;document.querySelector('#toast')?.classList.remove('show')});
   await page.locator('#prompt').fill('Continue after the previous turn already finished.');
