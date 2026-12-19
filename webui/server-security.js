@@ -33,7 +33,7 @@ const BROWSER_RPC_METHODS = new Set([
   "thread/revert",
   "host/edit",
   "host/thread/import", "host/thread/project", "host/thread/live",
-  "host/queue", "host/nativeQueue", "host/nativeProjects",
+  "host/continuation", "host/queue", "host/nativeQueue", "host/nativeProjects",
   "host/project",
   "host/text",
   "host/skill",

@@ -18,7 +18,7 @@ try{
   matched.updatedAt=first.updatedAt+1;
   let quota={};
   let offline=true,partial=false;
-  const retries=[],fileRequests=[],quotaReads=[];
+  const archives=[],retries=[],fileRequests=[],quotaReads=[];
   let delayRead,delayAuth,failInitialList=false;
   async function startRetry(){
     const ready=Promise.withResolvers();
@@ -60,7 +60,7 @@ try{
           turns:[...(thread===matched&&partial?[{status:'completed',id:'extra',items:[
             {type:'commandExecution',id:'early',command:'pwd',aggregatedOutput:'/workspace',status:'completed',sharedHistory:true}
           ]}]:[]),{status:'completed',id:'turn1',cageFileOwner:'default',cageFileCwd:'/workspace/original',items:[{type:'userMessage',id:'item1',content:[{type:'text',text:'the needle'}]},
-            ...(thread===matched?[{id:'past-result',type:'agentMessage',sharedHistory:true,text:'[旧报告](./report.txt)'}]:[]),
+            ...(thread===matched?[{id:'past-result',type:'agentMessage',sharedHistory:true,text:'[旧报告](./report.txt) [旧下载](sandbox:/tmp/output.zip)'}]:[]),
             ...(thread===matched&&!offline?[{id:'original',type:'commandExecution',command:'cat README.md',aggregatedOutput:'old content',status:'completed',sharedHistory:true}]:[])
           ]},...(thread===matched?[{status:'completed',id:'writer',items:[
             {type:'userMessage',id:'item2',content:[{type:'text',text:'当前问题'}]},
@@ -95,6 +95,15 @@ try{
   await page.context().route('**/*',async route=>{
     const path=new URL(route.request().url()).pathname;
     const json=data=>route.fulfill({json:data});
+    if(path.endsWith('/api/files/archive')){
+      const url=new URL(route.request().url());
+      const key=[path,url.searchParams.get('turn'),url.searchParams.get('path')].join(':');
+      if(route.request().method()==='POST'){
+        archives.push(key);
+        return route.abort('failed'); // persisted, but acknowledgement lost
+      }
+      return route.fulfill({status:archives.includes(key)?200:204});
+    }
     if(path.endsWith('/api/files/download')){
       const url=new URL(route.request().url());
       fileRequests.push([route.request().method(),path,url.searchParams.get('path')]);
@@ -255,6 +264,12 @@ try{
     await page.keyboard.press('Escape');
   }
   assert.match(await page.getByRole('link',{name:'图表',exact:true}).getAttribute('data-image-src'),/^\/_profiles\/two\/api\/images\/local/);
+  const retain=page.locator('a[data-file-download="/tmp/output.zip"] + .delivery-keep');
+  page.once('dialog',dialog=>dialog.accept());
+  await retain.first().click();
+  await page.waitForFunction(()=>document.querySelector('a[data-file-download="/tmp/output.zip"] + .delivery-keep')?.disabled);
+  assert.equal(await retain.last().isEnabled(),true);
+  assert.deepEqual(archives,['/_profiles/default/api/files/archive:turn1:/tmp/output.zip']);
   const download=page.waitForEvent('download');
   await page.getByRole('link',{name:'归档',exact:true}).click();
   const artifact=await download;

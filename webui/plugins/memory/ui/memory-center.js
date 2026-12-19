@@ -4,7 +4,7 @@ import {ui,uiValue} from '../../../public/ui-values.js';
 const tabs={library:'Memories',automation:'Automation',thresholds:'Thresholds',service:'Service'};
 const limits=[
   ['recall','Semantic recall','Higher values reduce matches based on meaning alone. Keyword matches and priority recall still apply.',88.5],
-  ['similar','Similar memory warning','Lower values prompt you to review more possible duplicates before saving.',93.5],
+  ['similar','Similar memory warning','Lower values flag more possible duplicates and group more messages into recurring topics.',93.5],
   ['conversations','Conversations required','Learning needs independent conversations across multiple UTC dates. Changes apply to new evidence.',3],
   ['related','Learning similarity check','Lower values send more preferences similar to existing notes for review instead of saving automatically.',90]
 ];

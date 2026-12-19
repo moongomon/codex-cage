@@ -220,11 +220,12 @@ export class MemoryService {
     if(!note){
       if(!p.threadId||prefs.provider!=='builtin'||this.learn.active()!==prefs.epoch)return;
       const rule=discover(p.input[0].text,p.cwd);
-      if(!rule){if(previous&&p.expectedTurnId===id)this.pending.set(id,previous);return;}
+      const sample=rule?null:this.learn.sample(p.input[0].text,p.cwd);
+      if(!rule&&!sample){if(previous&&p.expectedTurnId===id)this.pending.set(id,previous);return;}
       const root=p.cageThreadRoot||this.store.root(p.threadId);
       if(this.pending.size>=256)this.pending.delete(this.pending.keys().next().value);
       const entries=previous?.entries||[];
-      if(entries.length<32)entries.push({epoch:prefs.epoch,rule,root,id,stamp:Date.now()});
+      if(entries.length<32)entries.push({epoch:prefs.epoch,rule,sample,root,id,stamp:Date.now()});
       this.pending.set(id,{...previous,threadId:p.threadId,epoch:prefs.epoch,entries});
       return;
     }
@@ -246,7 +247,7 @@ export class MemoryService {
     for(const job of this.writing)if(removed.has(job.id)&&(!job.threadId||job.threadId===threadId))job.cancelled=true;
     this.learn.invalidate(this.store.root(threadId),ids);
   }
-  async completed({threadId,turn}){
+  async completed({threadId,turn},active=()=>true){
     const next=this.pending.get(turn.id);
     if(threadId&&next?.threadId&&threadId!==next.threadId)return;
     this.pending.delete(turn.id);
@@ -260,13 +261,22 @@ export class MemoryService {
       const write=db.transaction(()=>{
         entered=true;
         if(this.prefs().epoch!==next.epoch)return;
-        for(const entry of next.entries||[])this.learn.enqueue(entry);
+        for(const entry of next.entries||[])if(entry.rule)this.learn.enqueue(entry);
         if(db.query('SELECT enabled FROM settings').get().enabled===1)
           for(const note of next.notes||[])this.learn.explicit(note);
       });
       // Yield the event loop between attempts. Never replay a transaction
       // after its body started or after an edit invalidated this receipt.
       try{
+        const samples=(next.entries||[]).filter(e=>e.sample);
+        if(samples.length){
+          try{
+            await this.learn.collect(samples,()=>{
+              if(job.cancelled||!active())throw Error('Cancelled');
+            });
+          }catch{if(!job.cancelled&&active())this.learn.error='unavailable'}
+          if(!next.notes?.length&&!next.entries.some(e=>e.rule))return;
+        }
         const deadline=performance.now()+15000;
         let delay=2;
         while(!job.cancelled){

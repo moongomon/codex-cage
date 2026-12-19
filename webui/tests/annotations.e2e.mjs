@@ -4,7 +4,11 @@ import { launchOptions } from './browser-runtime.mjs';
 const dir=import.meta.dir+'/../public/';
 const bundle=async name=>(await Bun.build({entrypoints:[dir+name+'.js'],target:'browser',format:'iife'})).outputs[0];
 const app=await bundle('app'), preview=await bundle('preview');
-let upload, sent, answers;
+let upload, sent, answers, starts=0;
+const models=['alpha','beta'].map(model=>({
+  model,displayName:model,defaultReasoningEffort:'low',
+  supportedReasoningEfforts:['low','high'].map(reasoningEffort=>({reasoningEffort}))
+}));
 const site=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
   if(new URL(req.url).pathname==='/desktop')return new Response('<video></video>',{headers:{'Content-Type':'text/html'}});
   if(new URL(req.url).pathname==='/preview.js')return new Response(preview);
@@ -15,12 +19,17 @@ const host=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   if(path==='/api/auth/status')return Response.json({authenticated:true});
   if(path==='/api/config')return Response.json({defaultCwd:'/tmp',home:'/tmp',browserUrl:site.url.href.replace('127.0.0.1','localhost')+'desktop'});
   if(path==='/api/files/upload'){
-    upload=await req.bytes(); return Response.json({path:'/tmp/preview.png'});
+    upload=await req.bytes(); return Response.json({path:'/tmp/attachment-fixture/preview.png'});
   }
   if(path==='/api/codex/respond'){answers=await req.json();return Response.json({});}
   if(path==='/api/rpc'){
     const payload=await req.json();
-    if(payload.method==='turn/start')sent=payload.params;
+    if(payload.method==='model/list')return Response.json({type:'rpc/result',result:{data:models}});
+    if(payload.method==='turn/start'){
+      sent=payload.params;
+      starts++;
+      return Response.json({type:'rpc/result',result:{turn:{id:'answer',status:'inProgress',items:[]}}});
+    }
     return Response.json({type:'rpc/result',result:{data:[]}});
   }
   if(path==='/app.bundle.js')return new Response(app);
@@ -37,8 +46,16 @@ try{
   await page.waitForFunction(()=>!!window.__codexWebuiDebug?.state.config);
   await page.evaluate(()=>{
     const {state}=window.__codexWebuiDebug;
-    Object.assign(state,{connected:true,planMode:true,selectedModel:'fixture',transport:'sse',active:{id:'t',cwd:'/tmp',turns:[],canAcceptDirectInput:true}});
+    Object.assign(state,{connected:true,transport:'sse',active:{id:'t',cwd:'/tmp',turns:[],canAcceptDirectInput:true}});
   });
+  await page.evaluate(()=>window.__codexWebuiDebug.loadInitial());
+  await page.click('#modelButton');
+  await page.click('#modelSubmenuButton');
+  await page.click('[data-model="beta"]');
+  await page.click('#modelButton');
+  await page.click('.model-effort-row[data-value="high"]');
+  await page.fill('#prompt','/plan');
+  await page.locator('[data-autocomplete-id="plan"]').click();
   await page.click('#openPreview');
   await page.click('#containerBrowser');
   await page.locator('#remoteGuide').waitFor();
@@ -88,9 +105,21 @@ try{
   assert.equal(upload[0],137);
   assert.match(await page.inputValue('#prompt'),/#login/);
   assert.equal(sent,undefined);
+  assert.equal(await page.locator('#composerContextTray > *').count(),1);
   await page.click('#sendButton');
-  await page.waitForTimeout(200);
-  assert.deepEqual(sent.input[1],{type:'localImage',path:'/tmp/preview.png'});
+  await page.waitForFunction(()=>document.querySelector('#sendButton').dataset.turnId==='answer');
+  assert.equal(starts,1);
+  assert.equal(sent.model,'beta');
+  assert.equal(sent.effort,'high');
+  assert.equal(sent.collaborationMode.settings.model,'beta');
+  assert.equal(sent.collaborationMode.settings.reasoning_effort,'high');
+  assert.equal(sent.threadId,'t');
+  assert.match(sent.input[0].text,/改成蓝色/);
+  assert.match(sent.input[0].text,/这里加一行/);
+  assert.equal(await page.inputValue('#prompt'),'');
+  assert.equal(await page.inputValue('#effortSelect'),'high');
+  assert.equal(await page.textContent('#modelLabel'),'beta');
+  assert.deepEqual(sent.input[1],{type:'localImage',path:'/tmp/attachment-fixture/preview.png'});
   assert.equal(sent.collaborationMode.mode,'plan');
   await page.evaluate(()=>window.__codexWebuiDebug.request({id:12,method:'item/tool/requestUserInput',params:{
     threadId:'t',turnId:'r',questions:[{id:'q',question:'颜色？',options:[{label:'蓝',description:'blue'}]}]

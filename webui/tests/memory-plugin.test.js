@@ -3,6 +3,7 @@ import {test,spyOn} from 'bun:test';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {check,generated,fc,fault,rules,temporary,matrix} from './resilience/support.js';
+import {validate} from '../plugins/memory/local-memory.js';
 import {MemoryService} from '../plugins/memory/memory-mcp.js';
 import {MemoryHost as WorkstationPlugins} from '../plugins/memory/memory-host.js';
 import {activatePlugin} from '../plugin-runtime.js';
@@ -346,4 +347,110 @@ test('organization operations require consent and current shared data',()=>fixtu
   const undo={id:data.learning.organization.undoId,dataRevision:data.dataRevision},w=write();
   for(let i=0;i<2;i++)await a.api.run(entry,'organization-undo',undo,w);
   check.deepEqual((await b.notes()).map(n=>n.text),['中文回答，先给结论']);
+}));
+
+const socketPath='--socket=/run/testing-service-blue/daemon-service.sock';
+const editNote=({id,version,enabled},text)=>({id,version,enabled,text});
+
+rules('edits report actionable reasons, leave rejected records untouched and recover after restart',()=>fixture(async(a,b,open)=>{
+  const {entry}=await a.api.get(id);
+  await a.api.run(entry,'import',{items:[
+    {scope:'global',text:'默认用中文回答。'},
+    {scope:'global',text:'待编辑',pinned:true},
+    {scope:'global',text:'已停用',enabled:false},
+    {scope:'project',threadId:'t',target:'/demo',text:'新主题'}
+  ]},write());
+  const initial=await b.notes();
+  const [project,disabled,live,language]=initial;
+  const duplicate='存在重复或不可用的记忆。';
+  const conflict='修改内容与其他偏好冲突，原记忆未更改。';
+  const length='记忆内容需为 1–600 字。';
+  const sensitive='内容可能含敏感信息，未保存。';
+  const cases=[
+    [live,language.text,duplicate],[live,'Reply in Chinese.',duplicate],
+    [disabled,language.text,duplicate],[live,disabled.text,duplicate],
+    [live,'请用英语回答',conflict],[live,'先给结论，回答时用英文',conflict],
+    [live,'  ',length],[disabled,'🌿'.repeat(301),length],
+    [live,'password=sample',sensitive],[disabled,'私钥：样例',sensitive],
+    [live,socketPath+' '+'z'.repeat(40),sensitive],
+    [live,'--socket=/run/demo/'+'a'.repeat(40)+'.sock',sensitive]
+  ];
+  for(const [row,value,message] of cases){
+    const w=write();
+    await check.rejects(a.api.run(entry,'edit',editNote(row,value),w),{code:'plugin_invalid',message});
+    await check.rejects(a.api.receipt(id,w.requestId),{code:'plugin_unknown'});
+    check.deepEqual(await b.notes(),initial);
+  }
+  // Another target can contain the same text. A disabled edit stays disabled.
+  const changed=await a.api.run(entry,'edit',editNote(disabled,project.text),write());
+  check.equal(changed.receipt.outcome,'committed');
+  const next='启动方式 '+socketPath+' status';
+  const w=write(),input=editNote(live,next);
+  const {receipt}=await a.api.run(entry,'edit',input,w);
+  const expected=[project,{...disabled,text:project.text,version:2},{...live,text:next,version:2},language];
+  check.deepEqual(await b.notes(),expected);
+  const peer=await b.api.get(id);
+  await check.rejects(b.api.run(peer.entry,'edit',editNote(live,'stale'),write()),
+    {code:'plugin_stale',message:'记忆已变化，请刷新后重试。'});
+  a.host.close();
+  const restarted=open('a');
+  check.deepEqual(await restarted.api.receipt(id,w.requestId),receipt);
+  check.deepEqual((await restarted.api.run(entry,'edit',input,w)).receipt,receipt);
+  check.deepEqual(await restarted.notes(),expected);
+}));
+
+fault('an edit never exposes database errors and a failed receipt rolls back the changed record',()=>fixture(async(a,b)=>{
+  const {entry}=await a.api.get(id);
+  await a.api.run(entry,'add',{text,scope:'global',pinned:true},write());
+  const initial=await b.notes(),db=a.host.operations.db,w=write();
+  const input=editNote(initial[0],'New text, no extra fields');
+  db.exec("CREATE TRIGGER edit_fault BEFORE INSERT ON plugin_memory_receipts BEGIN SELECT RAISE(ABORT,'private diagnostic'); END");
+  for(let retry=0;retry<2;retry++){
+    await check.rejects(a.api.run(entry,'edit',input,w),e=>{
+      check.equal(e.code,'plugin_unavailable');
+      check(!e.message.includes('private diagnostic'));
+      check(!e.message.includes(input.text));
+      return true;
+    });
+    check.deepEqual(await b.notes(),initial);
+    await check.rejects(a.api.receipt(id,w.requestId),{code:'plugin_unknown'});
+  }
+  db.exec('DROP TRIGGER edit_fault');
+  await a.api.run(entry,'edit',input,w);
+  check.deepEqual(await b.notes(),[{...initial[0],text:input.text,version:2}]);
+}));
+
+generated('short path components stay literal but never hide credentials',fc.record({
+  base:fc.constantFrom('/run/','/home/','/var/','/opt/'),
+  option:fc.constantFrom('','--socket=','--config='),
+  component:fc.integer({min:13,max:23}),
+  credential:fc.integer({min:40,max:120})
+}),({base,option,component,credential})=>{
+  const path=option+base+('a'.repeat(component)+'/').repeat(3)+'daemon.sock';
+  const opaque='b'.repeat(credential);
+  check.equal(validate(path),path);
+  for(const value of [path+' '+opaque,opaque+' '+path,option+base+'daemon/'+opaque+'.sock',
+    path+' api_key=fixture',path+' password=fixture',path+' 令牌',path+' sk-'+'x'.repeat(12)])
+    check.throws(()=>validate(value),/敏感/);
+});
+
+fault('busy and full libraries reject edits atomically and allow a corrected retry',()=>fixture(async(a,b)=>{
+  const {entry}=await a.api.get(id);
+  const items=Array.from({length:1000},(_,i)=>({scope:'global',text:'记录'+i}));
+  await a.service.change({action:'import',items});
+  const before=await b.notes(),target=before.at(-1);
+  const edit=text=>a.api.run(entry,'edit',editNote(target,text),write());
+  a.service.store.db.exec('PRAGMA busy_timeout=20');
+  const db=b.service.store.db;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    await check.rejects(edit('普通修改'),{code:'plugin_busy'});
+  }finally{db.exec('ROLLBACK')}
+  check.deepEqual(await b.notes(),before);
+  // Splitting a compound preference would require one more row. Even its
+  // first clause must roll back, leaving the original version valid.
+  await check.rejects(edit('用中文回答；回复简洁。'),{code:'plugin_invalid',message:'最多保存 1000 条记忆。'});
+  check.deepEqual(await b.notes(),before);
+  await edit('普通修改');
+  check.deepEqual(await b.notes(),[...before.slice(0,-1),{...target,text:'普通修改',version:target.version+1}]);
 }));

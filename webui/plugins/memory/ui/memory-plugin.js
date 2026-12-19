@@ -9,14 +9,28 @@ export function rememberCommand(input){
   if(match)return {scope:match[1]?.toLowerCase()||'global',text:match[2]||''};
 }
 
+// Keep the same explanations in the dialog, settings and slash command.
+// The legacy bridge returns the same safe messages without a plugin code.
+const memoryProblems=new Map([
+  ['记忆内容需为 1–600 字。','Enter nonblank text, up to 600 characters.'],
+  ['内容可能含敏感信息，未保存。','This memory may contain sensitive information. Remove any credentials before saving.'],
+  ['修改内容与其他偏好冲突，原记忆未更改。','This edit conflicts with another preference. The original memory is unchanged.'],
+  ['存在重复或不可用的记忆。','A memory already exists or is unavailable. No changes were saved.'],
+  ['记忆已变化，请刷新后重试。','This memory changed elsewhere. Refresh before trying again.'],
+  ['记忆库已达 240 KB，请先清理旧条目。','The memory library is full (240 KB). Remove unused notes before saving.'],
+  ['最多保存 1000 条记忆。','The library holds up to 1,000 memories. Remove unused notes before saving.']
+]);
+
 // Keep the unsaved input intact on cancellation or a stale confirmation.
 export async function memoryRequest(call,params,notify,current=()=>true){
   const t=globalThis.__codexWebuiI18n.t;
   async function send(input){
     try{return await call(input)}
     catch(error){
-      if(error.message==='修改内容与其他偏好冲突，原记忆未更改。')throw Error(t('This edit conflicts with another preference. The original memory is unchanged.'));
-      if(error.message==='存在重复或不可用的记忆。')throw Error(t('A memory already exists or is unavailable. No changes were saved.'));
+      const message=memoryProblems.get(error.message);
+      if(message)throw Error(t(message));
+      if(error.code==='plugin_busy')throw Error(t('Memory is busy. Refresh and check your changes before retrying.'));
+      if(error.code==='plugin_unavailable')throw Error(t('Memory service unavailable.'));
       throw error;
     }
   }
@@ -52,7 +66,7 @@ export async function memoryRequest(call,params,notify,current=()=>true){
   return result;
 }
 
-function memoryLearning({enabled,organization,candidates=[],pending=0,error},update,labels,targets,t,available,center){
+function memoryLearning({enabled,organization,semantic,candidates=[],pending=0,error},update,labels,targets,t,available,center){
   const panel=node('section',null,'memory-learning');
   const toggle=()=>{
     if(!enabled||confirm(t('Stop learning on all shared workstations and clear unconfirmed observations? Saved memories will remain.')))
@@ -68,11 +82,17 @@ function memoryLearning({enabled,organization,candidates=[],pending=0,error},upd
   if(organization){
     const section=node('section');
     section.append(node('strong','Continuous organization'),
-      node('small','While learning is active, split and merge recognized response preferences locally across shared accounts. Only the latest batch can be undone.'),
+      node('small','Group similar user messages locally and show recurring topics for review. Also organize known response preferences. Only the latest organization can be undone.'),
       button(organization.enabled?'Pause organization':'Enable organization',()=>{
-        if(organization.enabled||confirm(t('Organize existing and future memories on all shared workstations?')))
+        if(organization.enabled||confirm(t('Organize memories and store local embeddings and one example per recurring topic for all shared accounts to review?')))
           return update({action:'organizationSwitch',enabled:!organization.enabled});
       }));
+    if(semantic&&organization.enabled)section.append(
+      node('strong','Semantic statistics'),
+      row(node('small',ui`Messages analyzed ${semantic.messages}`),
+        node('small',ui`Independent conversations ${semantic.conversations}`),
+        node('small',ui`Topics in multiple conversations ${semantic.recurring}`)),
+      node('small','Counts cover retained samples from the last 30 days. Suggestions also require the conversation threshold and two UTC dates.'));
     if(organization.conflicts)section.append(node('small','Conflicting preferences were left unchanged.'));
     if(organization.undoId)section.append(button('Undo latest organization',()=>{
       if(confirm(t('Restore the previous wording and pause organization?')))
@@ -95,21 +115,28 @@ function memoryLearning({enabled,organization,candidates=[],pending=0,error},upd
       return update({action:'candidateClear'});
   }));
   if(!candidates.length)panel.append(node('small','No suggestions yet'));
-  function suggestion({id,text,scope,target,count,state,evidence=[]}){
+  function suggestion({id,text,scope,target,count,state,pattern,evidence=[]}){
     const card=node('article');
     const meta=row(node('small',labels[scope]),ui`${target}`,node('small',ui`Independent conversations ${count}`));
     if(state==='conflict')meta.prepend(node('strong','Review conflict'));
-    if(state==='confirm')meta.prepend(node('strong','Ready for review'));
+    if(pattern){
+      meta.prepend(node('strong','Recurring topic'));
+      meta.append(node('small',ui`UTC dates ${pattern.days}`),
+        node('small',ui`Mean similarity ${pattern.similarity+'%'}`));
+      card.append(meta,node('small','One example from related conversations. Similar messages may disagree. Edit to describe what to remember.'));
+    }
+    else if(state==='confirm')meta.prepend(node('strong','Ready for review'));
     if(state==='observing')meta.prepend(node('small','Collecting evidence'));
-    card.append(meta,node('div',ui`${text}`));
+    if(!pattern)card.append(meta);
+    card.append(node('div',ui`${text}`));
     if(state==='conflict')card.append(node('small','Saving or declining closes all suggestions on this topic. Check existing notes first.'));
     if(evidence.length)card.append(group('View evidence',...evidence.map(value=>{
       const stamp=new Date(value);
       return node('div',ui`${Number.isFinite(stamp.getTime())&&stamp.toISOString()===value?stamp:value}`);
     })));
-    const actions=row(button('Save memory',()=>update({action:'candidateSave',id,text,scope,target})),
+    const actions=row(...(pattern?[]:[button('Save memory',()=>update({action:'candidateSave',id,text,scope,target}))]),
       button('Edit',()=>{
-        const editor=field('Edit suggestion',text,'textarea');
+        const editor=field('Edit suggestion',pattern?'':text,'textarea');
         editor.maxLength=600;
         const available={...targets,[scope]:target};
         const select=choice('Memory scope',Object.entries(labels).filter(([k])=>k==='global'||available[k]),scope);
@@ -210,11 +237,9 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
         if(params.action==='list'&&container.querySelector('.skeleton'))container.replaceChildren();
         const messages={
           '记忆设置已变化，请刷新后重试。':'Settings changed elsewhere. Refresh before trying again.',
-          '记忆已变化，请刷新后重试。':'This memory changed elsewhere. Refresh before trying again.',
           '无效的记忆阈值。':'Check the threshold values.',
           '请先启用内置本地记忆。':'Thresholds require the built-in memory service.',
-          '本地记忆已关闭。':'Memory is off',
-          '记忆内容需为 1–600 字。':'Enter a memory of up to 600 characters.'
+          '本地记忆已关闭。':'Memory is off'
         };
         if(e.code==='plugin_stale'||e.code==='plugin_disabled')
           return center.report(t('Settings changed elsewhere. Refresh before trying again.'),true);

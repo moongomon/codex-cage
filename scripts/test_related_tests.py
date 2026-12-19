@@ -134,6 +134,7 @@ class Selection(unittest.TestCase):
         fast = json.loads((selector.WEB / "package.json").read_text())["scripts"]["test:states"]
         self.assertEqual(set(commands[0].split()[2:]), {p for p in fast.split() if p.endswith(".test.js")})
         self.assertIn("./tests/account-sort.test.js",commands[0])
+        self.assertIn("./tests/auto-continue.test.js",commands[0])
         self.assertIn("test_enrollment_state_graph",fast)
         self.assertNotIn("turn-working.test.js",commands[0])
         self.assertNotIn("resilience/terminal.test.js",commands[0])
@@ -188,7 +189,8 @@ class Selection(unittest.TestCase):
             "scripts/account_update.py",
         )
         self.assertEqual(sum("i18n.test.ts" in cmd for cmd in plan), 1)
-        self.assertEqual(len(plan), 4)
+        self.assertEqual(len(plan), 5)
+        self.assertEqual(sum("test_delivery_check.py" in cmd for cmd in plan), 1)
         self.assertTrue(any("test_feature_resilience.py" in cmd for cmd in plan))
         self.assertTrue(any("test_continuation.py" in cmd for cmd in plan))
 

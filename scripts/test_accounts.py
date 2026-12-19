@@ -47,6 +47,47 @@ class Accounts(unittest.TestCase):
         self.assertNotIn('a'*64,json.dumps(b))
         self.assertNotIn('b'*64,json.dumps(a))
 
+    def test_per_worker_recovery_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'recovery.json'
+            source.write_text('{}')
+            source.chmod(0o644)
+            for shared in (False, True):
+                for owner in (0, 1):
+                    rows=[dict(r) for r in self.rows]
+                    rows[1]['shared']=shared
+                    rows[0]['sharedHome']=shared
+                    rows[owner]['recovery']=str(source)
+                    doc=build(self.base, rows)
+                    accounts.compose(doc, 'config', '-q')
+                    expected=('codex-workstation','worker-work')[owner]
+                    for name, service in doc['services'].items():
+                        if name != expected:
+                            self.assertNotIn(str(source), json.dumps(service))
+                            continue
+                        mount,=[v for v in service['volumes'] if v['target']=='/etc/cage/recovery.json']
+                        self.assertEqual(mount, dict(type='bind', source=str(source), target='/etc/cage/recovery.json',
+                                                     read_only=True, bind={'create_host_path':False}))
+                    del rows[owner]['recovery']
+                    self.assertNotIn(str(source),json.dumps(build(self.base, rows)))
+
+    def test_only_explicit_trusted_host_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'recovery.json'
+            source.write_text('{}')
+            source.chmod(0o666)
+            link=Path(tmp)/'link.json'
+            link.symlink_to(source)
+            for path in (None, [], '', 'relative', tmp, str(source), str(source)+'-missing'):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    build(self.base,[self.rows[0],dict(self.rows[1],recovery=path)])
+            source.chmod(0o644)
+            for path in (str(link), str(source)):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    if path==str(source):
+                        self.base['services'][PRIMARY]['volumes'][1]['source']=tmp
+                    build(self.base,[self.rows[0],dict(self.rows[1],recovery=path)])
+
     def test_shared_project_only(self):
         self.rows[1]['shared']=True
         s=build(self.base,self.rows)['services']
@@ -80,6 +121,39 @@ class Accounts(unittest.TestCase):
         self.rows[1]['sharedHome']=True
         with self.assertRaises(ValueError):
             build(self.base,self.rows)
+
+    def test_delivery_check_before_each_compose_replacement(self):
+        import account_update  # Load deployment helpers before patching subprocess.
+        from delivery_check import RISK, UNKNOWN
+        for mode in ('deploy','up','apply'):
+            for state,warning in [('running',RISK),('stopped',UNKNOWN),('absent',None)]:
+                with self.subTest(mode=mode,state=state), tempfile.TemporaryDirectory() as tmp:
+                    events=[]
+                    registry=Path(tmp)/'registry'
+                    registry.write_text(json.dumps(self.rows[:1]))
+                    registry.chmod(0o600)
+                    def lookup(cmd, **kw):
+                        if 'config' in cmd:
+                            return json.dumps(self.base)
+                        self.assertEqual(cmd[:2],['docker','ps'])
+                        return 'abcdabcdabcd' if state=='running' or (state=='stopped' and '--all' in cmd) else ''
+                    def run(cmd, **kw):
+                        if 'exec' in cmd:
+                            return subprocess.CompletedProcess(cmd,10 if state=='running' else 1)
+                        return subprocess.CompletedProcess(cmd,0)
+                    def compose(doc, *args):
+                        if args[0]=='up':
+                            events.append('switch')
+                    with (patch.object(accounts,'ROOT',Path(tmp)), patch.object(accounts,'REGISTRY',registry),
+                          patch.object(accounts,'override_files',return_value=[]),
+                          patch.dict(os.environ,XDG_STATE_HOME=tmp), patch('sys.argv',['accounts',mode]),
+                          patch('account_broker.start_local'), patch('account_update.Handoff') as handoff,
+                          patch.object(accounts,'compose',side_effect=compose),
+                          patch('subprocess.check_output',side_effect=lookup), patch('subprocess.run',side_effect=run),
+                          patch('builtins.print',side_effect=lambda msg,**kw: events.append(msg))):
+                        handoff.return_value.path.exists.return_value=False
+                        accounts.main()
+                    self.assertEqual(events,([warning] if warning else [])+['switch'])
 
     def test_new_profile_defaults_and_migration(self):
         with tempfile.TemporaryDirectory() as tmp:

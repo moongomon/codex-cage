@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import {join} from 'node:path';
-import {validate} from './local-memory.js';
+import {MemoryInputError,validate} from './local-memory.js';
 import manifest from './ui/cage-memory.manifest.json' with {type:'json'};
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -180,6 +180,8 @@ export class MemoryOperations{
   async rpc(p){
     try{return await this.dispatch(p)}
     catch(e){
+      if(e instanceof MemoryInputError)
+        throw Object.assign(e,{code:e.kind==='changed'?'plugin_stale':'plugin_invalid'});
       if(e.code?.startsWith('plugin_'))throw e;
       if(e.code==='SQLITE_BUSY')requireRule(false,'plugin_busy');
       requireRule(false,/变化|刷新/.test(e.message)?'plugin_stale':e.code?'plugin_unavailable':'plugin_invalid');

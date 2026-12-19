@@ -77,3 +77,52 @@ fault('old submit settles after clear and replacement without consuming new opti
   gate.resolve();await old;
   check.deepEqual(api.current().next.schema,{type:'object'});
 });
+
+generated('changes before delivery cannot replace a prepared model or its options',
+  fc.array(fc.constantFrom('switch','save','clear','restore'),{minLength:1,maxLength:40}),async actions=>{
+    let model='alpha';
+    const api=modelPreferences({preferences:storage(),selected:()=>({model}),scope:()=>1,changed(){}});
+    api.save({summary:'concise'},{tier:'default'});
+    const dispatch=api.prepare({model,effort:'high'});
+    let replacement=false;
+    for(const action of actions){
+      if(action==='switch')model='beta';
+      if(action==='restore')model='alpha';
+      if(action==='save'){api.save({summary:'none'},{schema:{type:'object'}});replacement=true}
+      if(action==='clear'){api.clear();replacement=false}
+    }
+    const pending=api.current();
+    const sent=await dispatch(p=>p);
+    check.deepEqual(sent,{model:'alpha',effort:'high',summary:'concise',serviceTierForTurn:'default'});
+    check.equal(api.current(),replacement?pending:null);
+  });
+
+rules('prepared options survive rejection and only a confirmed consuming send uses them',async()=>{
+  for(const [consume,accepted,changed] of matrix([true,false],[true,false],[true,false])){
+    let model='a';
+    const api=modelPreferences({preferences:storage(),selected:()=>({model}),scope:()=>1,changed(){}});
+    api.save({summary:'detailed'},{tier:'default'});
+    const dispatch=api.prepare({model},consume);
+    if(changed)model='b';
+    const sent=[];
+    const send=dispatch(p=>{sent.push(p);if(!accepted)throw Error('rejected')});
+    if(accepted)await send;else await check.rejects(send,/rejected/);
+    check.deepEqual(sent,[{model:'a',summary:'detailed',...(consume?{serviceTierForTurn:'default'}:{})}]);
+    model='a';
+    check.equal(!!api.current(),!(consume&&accepted));
+  }
+});
+
+fault('two pending preparations cannot spend one override twice, even after a late receipt',async()=>{
+  const api=modelPreferences({preferences:storage(),selected:()=>({model:'a'}),scope:()=>1,changed(){}});
+  api.save({},{tier:'default'});
+  const gate=Promise.withResolvers(),sent=[];
+  const first=api.prepare({model:'a'}),second=api.prepare({model:'a'});
+  const send=p=>{sent.push(p);return gate.promise};
+  const receipt=first(send);
+  await check.rejects(second(send));
+  gate.resolve();await receipt;
+  await check.rejects(second(send));
+  check.deepEqual(sent,[{model:'a',serviceTierForTurn:'default'}]);
+  check.equal(api.current(),null);
+});

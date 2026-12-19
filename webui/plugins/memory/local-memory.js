@@ -6,10 +6,36 @@ import {Database} from 'bun:sqlite';
 import {mkdirSync,chmodSync,readFileSync} from 'node:fs';
 import {join,normalize,isAbsolute} from 'node:path';
 
-const sensitive=/密码|口令|私钥|密钥|令牌|password|passwd|secret|token|api[ _-]?key|bearer\s|BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{10,}|:\/\/[^/\s]+:[^/\s]+@|[a-zA-Z0-9/+_=-]{40,}/i;
+// Only these fixed reasons may be sent to a plugin client. They never
+// include note text, provider messages, database errors or local paths.
+const problems={
+  length:'记忆内容需为 1–600 字。',
+  sensitive:'内容可能含敏感信息，未保存。',
+  duplicate:'存在重复或不可用的记忆。',
+  conflict:'修改内容与其他偏好冲突，原记忆未更改。',
+  changed:'记忆已变化，请刷新后重试。',
+  bytes:'记忆库已达 240 KB，请先清理旧条目。',
+  count:'最多保存 1000 条记忆。'
+};
+export class MemoryInputError extends Error{
+  constructor(kind){
+    super(problems[kind]);
+    this.kind=kind;
+  }
+}
+
+const sensitive=/密码|口令|私钥|密钥|令牌|password|passwd|secret|token|api[ _-]?key|bearer\s|BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{10,}|:\/\/[^/\s]+:[^/\s]+@/i;
+// An absolute path can span several short components, including an option
+// such as --socket=/run/… . Never strip or truncate a possible credential.
+function opaqueValue(text){
+  for(const [value] of text.matchAll(/[a-zA-Z0-9/+_=-]{40,}/g)){
+    if(!/^(?:--[a-z][a-z0-9-]{0,23}=)?\/(?:etc|home|mnt|opt|run|srv|tmp|usr|var|workspace)\/(?:[a-z][a-z0-9_-]{0,23}\/)+[a-z][a-z0-9_-]{0,23}\/?$/.test(value))return true;
+  }
+  return false;
+}
 export function validate(text){
-  if(typeof text!=='string'||!text.trim()||text.length>600)throw Error('记忆内容需为 1–600 字。');
-  if(sensitive.test(text))throw Error('内容可能含敏感信息，未保存。');
+  if(typeof text!=='string'||!text.trim()||text.length>600)throw new MemoryInputError('length');
+  if(sensitive.test(text)||opaqueValue(text))throw new MemoryInputError('sensitive');
   return text.trim();
 }
 function destination(scope,target=''){
@@ -141,16 +167,16 @@ export class LocalMemory {
         const fresh=parts.filter(part=>part.status==='new');
         // A disabled duplicate cannot stand in for part of a live preference.
         if(parts.length>1&&parts.some(part=>part.id&&rows.some(r=>r.id===part.id&&!r.enabled)))
-          throw Error('存在重复或不可用的记忆。');
+          throw new MemoryInputError('duplicate');
         if(exclude){
           // An edit must not erase the original on a partial conflict.
-          if(parts.some(part=>part.status==='conflict'))throw Error('修改内容与其他偏好冲突，原记忆未更改。');
-          if(!fresh.length)throw Error('存在重复或不可用的记忆。');
+          if(parts.some(part=>part.status==='conflict'))throw new MemoryInputError('conflict');
+          if(!fresh.length)throw new MemoryInputError('duplicate');
         }
         if(fresh.length){
           const valid=({id,version})=>rows.some(r=>r.enabled&&r.id===id&&r.version===version);
           const approved=p.keepBothId===undefined?[]:[{id:p.keepBothId,version:p.keepBothVersion},...p.alsoKeep??[]];
-          if(!approved.every(valid))throw Error('记忆已变化，请刷新后重试。');
+          if(!approved.every(valid))throw new MemoryInputError('changed');
           // Another workstation can change the cutoff while encoding. Only
           // compare scores against the setting visible under the write lock.
           const cutoff=this.thresholds().similar/100;
@@ -209,11 +235,16 @@ export class LocalMemory {
         if(action==='edit'){
           text=validate(p.text);
           row=db.query('SELECT scope,target,text,enabled FROM notes WHERE id=? AND version=?').get(id,version);
+          // Disabled edits skip semantic planning but still share the exact
+          // uniqueness constraint. Check it under the same write lock.
+          if(row&&p.enabled===false&&row.text!==text&&db.query(
+            'SELECT 1 FROM notes WHERE scope=? AND target=? AND text=? AND id<>?'
+          ).get(row.scope,row.target,text,id))throw new MemoryInputError('duplicate');
           if(row&&!row.enabled&&p.enabled===true&&row.text===text){
             // Resuming a legacy note should neither rewrite it nor activate a conflict.
             const parts=planNotes(text,scoped(row.scope,row.target,id));
-            if(parts.some(part=>part.status==='conflict'))throw Error('修改内容与其他偏好冲突，原记忆未更改。');
-            if(parts.some(part=>part.status==='duplicate'&&part.id))throw Error('存在重复或不可用的记忆。');
+            if(parts.some(part=>part.status==='conflict'))throw new MemoryInputError('conflict');
+            if(parts.some(part=>part.status==='duplicate'&&part.id))throw new MemoryInputError('duplicate');
           }
           if(row&&p.enabled===true&&row.text!==text){
             const [first,...rest]=manual(row.scope,row.target,text,id);
@@ -227,7 +258,7 @@ export class LocalMemory {
         const result=action==='delete'?db.query('DELETE FROM notes WHERE id=? AND version=?').run(id,version):
           db.query('UPDATE notes SET text=?,enabled=?,version=version+1 WHERE id=? AND version=?')
             .run(text,Number(p.enabled===true),id,version);
-        if(!result.changes)throw Error('记忆已变化，请刷新后重试。');
+        if(!result.changes)throw new MemoryInputError('changed');
         if(db.query("SELECT 1 FROM sqlite_master WHERE name='memory_candidates'").get()){
           db.query('INSERT OR IGNORE INTO memory_suppressions SELECT subject FROM memory_candidates WHERE note=?').run(id);
           db.query('DELETE FROM memory_candidates WHERE subject IN (SELECT subject FROM memory_candidates WHERE note=?)').run(id);
@@ -249,8 +280,8 @@ export class LocalMemory {
       }
       const items=db.query(`SELECT n.*,r.topic AS automatic,(p.note IS NOT NULL OR r.note IS NOT NULL) AS pinned
         FROM notes n LEFT JOIN rules r ON r.note=n.id LEFT JOIN pins p ON p.note=n.id ORDER BY n.id DESC`).all();
-      if(Buffer.byteLength(JSON.stringify(items))>240000)throw Error('记忆库已达 240 KB，请先清理旧条目。');
-      if(items.length>1000)throw Error('最多保存 1000 条记忆。');
+      if(Buffer.byteLength(JSON.stringify(items))>240000)throw new MemoryInputError('bytes');
+      if(items.length>1000)throw new MemoryInputError('count');
       return {...status,enabled:!!db.query('SELECT enabled FROM settings').get().enabled,
         items:items.map(r=>({...r,enabled:!!r.enabled,pinned:!!r.pinned}))};
     });

@@ -11,7 +11,7 @@ from storage_guidance import BEGIN, END, GUIDANCE, install, render
 
 class StorageGuidance(unittest.TestCase):
     def test_paths_and_rebuild(self):
-        for path in ('/home/dev/Tasks/', '/workspace', '/tmp', '/var/tmp', '/mnt/data'):
+        for path in ('sandbox:/home/dev/Tasks/', '仅临时处理时不归档', '/home/dev/Tasks/', '/workspace', '/tmp', '/var/tmp', '/mnt/data'):
             self.assertIn(path, GUIDANCE)
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

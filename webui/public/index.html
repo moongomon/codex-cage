@@ -136,6 +136,7 @@
         <div class="composer-autocomplete" id="composerAutocomplete" role="listbox" aria-label="Composer suggestions" hidden></div>
         <div id="composerProgress" role="status" aria-atomic="true" hidden></div>
         <div class="composer-context-tray" id="composerContextTray" aria-label="Attached context" hidden></div>
+        <div id="autoContinueStatus" role="status" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Do anything" aria-label="Task prompt"></textarea>
         <div class="composer-footer">
           <div class="composer-left">
@@ -153,6 +154,7 @@
               <div class="model-menu" id="modelMenu" role="menu" hidden></div>
               <select id="effortSelect" class="sr-only" aria-label="Reasoning effort"><option value="medium">medium</option></select>
             </div>
+            <button type="button" class="composer-text-button" id="autoContinue" aria-pressed="false" aria-label="Auto-switch accounts and continue" aria-describedby="autoContinueStatus" hidden><span class="icon-slot" data-icon="switchAccount"></span><span class="control-label">Auto-switch accounts and continue</span></button>
           </div>
           <div class="composer-right">
             <span class="context-usage" id="contextUsage" role="img" tabindex="0" aria-label="Context usage" hidden>

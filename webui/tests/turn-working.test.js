@@ -26,6 +26,7 @@ test('late enqueue responses cannot restore delivered rows, and reconnect reload
     const api=window.__codexWebuiDebug;
     Object.assign(api.state,{connected:true,transport:'sse',config:{defaultCwd:'/tmp',home:'/tmp'},
       active:{id:'one',cwd:'/tmp',canAcceptDirectInput:true,turns:[]}});
+    api.state.models=[{model:'fixture',isDefault:true}];api.renderModels();
     const list=window.document.querySelector('#pendingTurns');
     const pending={threadId:'one',revision:1,items:[{id:'a',text:'README'}]};
     const empty={threadId:'one',revision:2,items:[]};
@@ -232,6 +233,7 @@ test('drafts survive navigation, failed sends and missing files without crossing
     w.eval(await build.outputs[0].text());
     const api=w.__codexWebuiDebug;
     Object.assign(api.state,{connected:true,transport:'sse',config:{defaultCwd:'/tmp',home:'/tmp'}});
+    api.state.models=[{model:'fixture',isDefault:true}];api.renderModels();
     const input=$('#prompt');
     const type=value=>{input.value=value;input.dispatchEvent(new w.Event('input'))};
     expect(await api.openThread('one')).toBe(true);

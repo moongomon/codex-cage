@@ -79,6 +79,8 @@ RUN rm -f /usr/bin/code-server /usr/local/bin/code-server && \
     done
 COPY --from=codex-bin /tmp/bin/ /usr/local/bin/
 COPY --from=dependencies --chown=1001:1001 /app/node_modules/ /app/node_modules/
+COPY scripts/recovery.py /usr/local/lib/
+COPY scripts/recovery.supervisord.conf /etc/supervisor/conf.d/cage-recovery.conf
 COPY scripts/storage_guidance.py scripts/storage-guidance.md /usr/local/lib/
 COPY --chmod=755 scripts/start.sh /usr/local/bin/entrypoint.sh
 COPY proxy/codex-webui.supervisord.conf /etc/supervisor/conf.d/codex-webui.conf

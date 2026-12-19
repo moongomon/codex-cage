@@ -13,6 +13,8 @@ prepare() {
 start() {
   prepare
   ./scripts/fetch-vendor.sh
+  python3 -IB ops/codex-cage-deploy/delivery_check.py 2>/dev/null ||
+    echo 'Warning: temporary file check unavailable. 临时文件检查不可用，重建工作站可能丢失文件。' >&2
   compose up -d --build --wait --wait-timeout 210
   compose port codex-workstation 8899
 }

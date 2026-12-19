@@ -202,6 +202,10 @@ body{background:var(--app-main);color:var(--app-text)}
 .message-text pre{border-color:var(--app-border-default);background:color-mix(in srgb,var(--app-text) 6%,var(--app-main));color:var(--app-text)}
 .message-text pre code{border:0;background:transparent;color:inherit}
 .message-text a{color:var(--app-link)}
+.message-text .delivery-keep{display:inline-flex;align-items:center;min-height:24px;margin-inline:5px;padding:1px 7px;font-size:.8em;color:var(--app-link);border:1px solid currentColor;border-radius:8px;background:transparent;vertical-align:middle}
+/* Keep the localized action out of the selectable reply and its file name. */
+.message-text .delivery-keep::before{content:attr(aria-label)}
+.message-text .delivery-keep:disabled{color:inherit;opacity:.72;border-color:transparent}
 .message-text .file-citation{display:inline;max-width:100%;overflow-wrap:anywhere;color:var(--app-link);font:inherit;text-decoration:none}
 .message-text .file-citation:hover{text-decoration:underline}
 .message-text .file-citation:focus-visible{outline:1px solid currentColor;outline-offset:2px;border-radius:2px}
@@ -1212,6 +1216,15 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
    the desktop column here would briefly squeeze the model picker to zero. */
 .mobile-device .app-shell,.mobile-device .topbar{transition:none}
 .composer-footer{container:composer-controls / inline-size}
+#autoContinue[hidden]{display:none}
+#autoContinue{flex:none}
+#autoContinue[aria-pressed=true]{color:var(--app-text);background:color-mix(in srgb,var(--success) 18%,transparent)}
+#autoContinue[aria-pressed=true] .icon-slot{color:var(--success)}
+#autoContinueStatus{padding:8px 14px 0;color:var(--app-text-secondary);font-size:12px}
+@container composer-controls (max-width:660px){
+  #autoContinue{width:28px;justify-content:center;padding:0}
+  #autoContinue .control-label{display:none}
+}
 .composer-right{flex-shrink:0}
 .model-trigger #effortLabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
 @container composer-controls (max-width:580px){

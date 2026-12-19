@@ -1,3 +1,5 @@
+import {highestQuotaProfile,orderedAccounts,quotaScore} from './account-quota.js';
+export {highestQuotaProfile,orderedAccounts,quotaScore};
 import {ui,uiValue,uiList,plain} from './ui-values.js';
 import {resetSummary} from './credit-summary.js';
 import {skeleton,node,button,dialogHeader,choice,row} from './panel-kit.js';
@@ -37,16 +39,6 @@ async function profileData(profile, path, body) {
 const rpc = async (profile,method,params = {}) =>
   (await profileData(profile,'/api/rpc',{id:1,method,params})).result;
 
-export async function highestQuotaProfile(profiles,read){
-  const ranked=await Promise.all(profiles.filter(profile=>profile.shared===true).map(async profile=>{
-    try{
-      const score=quotaScore(await read(profile));
-      return {profile,score,available:score>0};
-    }catch{return {profile,score:0,available:false}}
-  }));
-  return orderedAccounts(ranked,'available').find(row=>row.available)?.profile;
-}
-
 export function stationActivity(rows,latestUpdate){
   let last=0;
   const running=[];
@@ -59,22 +51,6 @@ export function stationActivity(rows,latestUpdate){
     });
   }
   return {last,running};
-}
-
-export function orderedAccounts(cards,mode){
-  if(mode==='default')return cards;
-  return [...cards].sort((a,b)=>
-    (b.score??0)-(a.score??0)||Number(b.available)-Number(a.available));
-}
-
-export function quotaScore(usage){
-  const limits=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
-  function remaining(minutes){
-    const used=[limits?.primary,limits?.secondary].find(w=>w?.windowDurationMins===minutes)?.usedPercent;
-    return Number.isFinite(used)&&used>=0&&used<=100?100-used:0;
-  }
-  // Normalize subtraction noise so equal caps keep addition order.
-  return Number(Math.min(remaining(300),remaining(10080)*100/15.65).toPrecision(14));
 }
 
 export function accountAvailable(usage){
@@ -182,23 +158,26 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     address.searchParams.set('account',target.id);
     return summary?threadAddress(address.href,summary,target):address;
   };
-  const visit = (target, summary) => {
+  const visit = (target, summary, follow=false) => {
     const currentThread=state.active;
-    const keep=!summary && current.shared && target.shared && currentThread?.cageShared;
+    const keep=!summary && current.shared && target.shared && (currentThread?.cageShared||follow);
     if (keep) {
       const thread=currentThread.cageRoot||currentThread.id;
-      summary={id:thread,cageOwner:currentThread.cageOwner||current.id};
+      const owner=follow?target.id:currentThread.cageOwner||current.id;
+      summary={id:thread,cageOwner:owner};
       const scroll=document.getElementById('conversation');
-      if (state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
+      if (!follow && state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
       sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
-        id:thread,owner:currentThread.cageOwner||current.id,top:scroll.scrollTop,windowStart:state.turnWindow?.start,
+        id:thread,owner,top:scroll.scrollTop,windowStart:state.turnWindow?.start,
         bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=2,
         draft:prompt.value,images:[...markedImages],attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
       }));
     } else if ((prompt.value.trim() || state.attachments?.length) && !confirm(t('Your draft will stay with the original account in this browser. Switch accounts?'))) return;
     localStorage.setItem('cage:last',target.id);
-    location.assign(addressFor(target,summary).href);
+    const href=addressFor(target,summary).href;
+    if(follow)location.replace(href);
+    else location.assign(href);
   };
   const body=node('div',null,'account-pages');
   function page(title) {
@@ -736,6 +715,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   return {
     openHighestQuota,
     openAsWriter:visit,
+    async followWriter(id,stillCurrent){
+      const directory=profiles.some(p=>p.id===id)?profiles:await fetchProfiles();
+      const target=directory.find(p=>p.id===id&&p.shared===true);
+      if(!target)throw Error('Shared account unavailable');
+      if(stillCurrent())visit(target,null,true);
+    },
     openWriterTab(target,summary){
       window.open(addressFor(target,summary).href,'_blank','noopener');
     },

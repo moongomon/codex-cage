@@ -83,7 +83,7 @@ export function memoryPorts({memory,home,appRoot,request,exclude=()=>false,manag
       },
       'turn.finished':async event=>{
         if(!service)return;
-        await service.completed(event);
+        await service.completed(event,()=>!closed);
         learning();
       },
       'history.invalidated':({threadId,ids})=>db().invalidate(threadId,ids)
@@ -100,7 +100,7 @@ export function memoryPorts({memory,home,appRoot,request,exclude=()=>false,manag
           const value=await request(method,p);
           check();
           return value;
-        },exclude);
+        },exclude,check);
         check();
         learning();
       }

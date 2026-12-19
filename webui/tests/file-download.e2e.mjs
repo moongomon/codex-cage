@@ -1,5 +1,5 @@
 import { createServer } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
@@ -10,6 +10,7 @@ const freePort=()=>new Promise((resolvePort,reject)=>{const probe=createServer()
 const port=await freePort();
 const base=`http://127.0.0.1:${port}`;
 const fixtureRoot=mkdtempSync(join(tmpdir(),'codex-webui-download-'));
+mkdirSync(join(fixtureRoot,'codex'),{mode:0o700});
 const fixture=join(fixtureRoot,"agent's result.txt");
 const body='downloaded from the Codex conversation\n';
 writeFileSync(fixture,body);
@@ -57,7 +58,7 @@ try{
     artifactRoot=mkdtempSync('/mnt/data/cage-download-');
   } catch(error) {
     if(!['ENOENT','EACCES','EROFS'].includes(error.code))throw error;
-    artifactRoot=fixtureRoot;
+    artifactRoot=mkdtempSync('/tmp/cage-download-');
   }
   const report='<!doctype html><h1>Generated</h1><!--'+'a'.repeat(2*1024*1024)+'-->'+
     '<button onclick="this.textContent=window.origin">Show origin</button>';
@@ -70,6 +71,29 @@ try{
     api.state.active={id:'artifact-thread',cwd:'/tmp',source:'local'};
     api.notify('item/completed',{turnId:'artifact-turn',item:{id:'artifact-answer',type:'agentMessage',phase:'final_answer',text:`[Report](sandbox:${dir}/result.html) [Chart](sandbox:${dir}/result.png) [Oversized](sandbox:${dir}/oversized.html)`}});
   },artifactRoot);
+  const keep=page.locator('a[data-file-download$="/result.html"] + .delivery-keep');
+  const checkLabel=async label=>{
+    const action=await keep.evaluate(el=>({label:el.getAttribute('aria-label'),
+      visible:getComputedStyle(el,'::before').content,reply:el.closest('.message-text').textContent}));
+    if(action.label!==label||action.visible!==JSON.stringify(label)||action.reply.includes(label))
+      throw Error('Retention action must remain visible and separate from the reply');
+  };
+  await checkLabel('Keep copy');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await keep.click();
+  const current=await page.getByRole('link',{name:'Report',exact:true}).getAttribute('href');
+  const archive=new URL(current,base);
+  archive.pathname='/api/files/archive';
+  archive.searchParams.set('turn','artifact-turn');
+  if((await fetch(archive,{method:'HEAD'})).status!==204)throw Error('Cancel retained a file');
+  page.once('dialog',dialog=>dialog.accept());
+  await keep.click();
+  await page.waitForFunction(()=>document.querySelector('.delivery-keep')?.ariaLabel==='Copy kept');
+  await checkLabel('Copy kept');
+  writeFileSync(join(artifactRoot,'result.html'),'replacement');
+  if(await (await fetch(new URL(current,base))).text()!==report)throw Error('Archived report changed');
+  rmSync(join(artifactRoot,'result.html'));
+  if(await (await fetch(new URL(current,base))).text()!==report)throw Error('Missing archived report');
   await page.getByRole('link',{name:'Report',exact:true}).click();
   const frame=page.frameLocator('#filePreviewContent iframe');
   await frame.getByRole('heading',{name:'Generated'}).waitFor();

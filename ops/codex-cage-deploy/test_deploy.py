@@ -23,6 +23,7 @@ class Deployment(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=str(base)))
         self.enterContext(patch.multiple(d,ROOT=root,STATE=state,LAST=state/'last',
             PAUSE=state/'pause',BLOCKED=state/'blocked',PENDING=state/'pending'))
+        self.check = self.enterContext(patch.object(d, "warn_deliveries"))
         self.session = self.enterContext(patch.object(d,"webui",return_value={"jobs":[],"data":[]}))
         self.real_run = d.run
         self.enterContext(patch.object(d,'run',side_effect=self.command))
@@ -71,6 +72,21 @@ class Deployment(unittest.TestCase):
         self.assertEqual(d.git('rev-parse','main'),self.docs)
         self.build.assert_not_called()
         self.switch.assert_not_called()
+        self.check.assert_not_called()
+
+    def test_preflight_warns_again_before_each_replacement(self):
+        events = []
+        self.check.side_effect = lambda workers: events.append(('check', workers))
+        self.switch.side_effect = lambda image, browser: events.append(('switch', image))
+        d.sync('--check')
+        self.assertEqual(d.git('rev-parse', 'main'), self.old)
+        self.assertFalse(d.PENDING.exists())
+        self.assertEqual(events, [('check', [d.APP])])
+        d.sync('--sync')
+        d.sync('--rollback')
+        self.assertEqual(events[1:], [('check', [d.APP]), ('switch', 'new-id'),
+                                      ('check', [d.APP]), ('switch', d.APP+'-id')])
+        self.assertEqual(d.git('rev-parse', 'main'), self.old)
 
     def test_stale_image_rebuilds_when_runtime_files_changed(self):
         # 宿主机上先提交再等自动部署时，远端与本地 HEAD 相同，但镜像还停在更早的提交。
@@ -156,6 +172,7 @@ class Deployment(unittest.TestCase):
         self.switch.assert_not_called()
         self.assertFalse(d.PENDING.exists())
         self.assertFalse(session.interrupts)
+        self.check.assert_not_called()
         self.assertEqual(d.git('rev-parse','main'),self.old)
 
     def test_dirty_checkout(self):
@@ -168,6 +185,7 @@ class Deployment(unittest.TestCase):
     def test_runtime_assets_and_unchanged_fixtures(self):
         for path in ('fonts/64-cage-cjk.conf', 'docs/cage-plugins/v1/clock.ts',
                      'scripts/storage-guidance.md', 'scripts/storage_guidance.py',
+                     'scripts/recovery.py', 'scripts/recovery.supervisord.conf',
                      'webui/plugins/example/guidance.md'):
             self.assertTrue(d.runtime(path), path)
         for path in ('docs/guide.md', 'webui/tests/app.test.ts', 'README.md'):

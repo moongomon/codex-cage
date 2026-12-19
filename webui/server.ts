@@ -14,7 +14,8 @@ import {workspaceConfig} from "./workspace-config.js";
 import {ThreadTitles,generateTitle} from './thread-titles.js';
 import {TemporaryThreads} from './temporary-threads.js';
 import {stationService} from "./station-mcp.js";
-import {recentThread,alreadySent} from './turn-pages.js';
+import {QuotaEvents} from './quota-events.js';
+import {recentThread,alreadySent,turnPage} from './turn-pages.js';
 import {RemoteHosts} from './remote-hosts.js';
 import {importThread} from "./thread-import.js";
 import {ThreadProjects} from './thread-projects.js';
@@ -52,6 +53,7 @@ import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } from "./terminal-service.js";
 import { readWorkspaceContext } from "./workspace-context.js";
 import { searchWorkspaceFiles } from "./file-search.js";
+import { DeliveryArchive } from "./delivery-archive.js";
 import { artifactError, resolveLocalFile } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { LiveSessionStore } from "./live-session-service.js";
@@ -136,6 +138,8 @@ const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
 const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+const deliveries=new DeliveryArchive(codexHome,[managedPasswordPath]);
+const quotaEvents=worker?new QuotaEvents(codexHome):null;
 const localAccount=new StationAccount(codexHome);
 const quotaHistory=worker?new QuotaHistory(codexHome):null;
 const accountHealth=worker?new AccountHealth(codexHome):null;
@@ -190,6 +194,7 @@ function startCodex() {
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
+    quotaEvents?.reset();
     connected = false;
     startupWarnings.clear();
     titles.reset();
@@ -324,6 +329,7 @@ async function nativeRequest(method: string, params: any = {}) {
             return;
           }
         }
+        if(method==='turn/start')quotaEvents?.accepted(params.threadId,value?.turn);
         if(attempt)plugins.resolve(attempt,value?.turn?.id||value?.turnId);
         resolvePromise(value);
       },
@@ -396,6 +402,7 @@ function handleCodex(message: any) {
     const rows=message.params.data;
     if(Array.isArray(rows))message.params.data=matchingRows(rows,indexedPaths(rows,codexSessionsRoot));
   }
+  quotaEvents?.observe(message);
   accountHealth?.observe(message);
   attention.observe(message);
   taskCenter.observe(message);
@@ -547,6 +554,18 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       if(message.method==='account/logout')localAccount.reset();
+      if(message.method==='host/continuation'){
+        if(!worker||!connected)throw Error('工作站未连接。');
+        if(params.threadId){
+          const live=quotaEvents!.latest(params.threadId,null);
+          if(live)return {type:'rpc/result',id,result:{turn:live,health:accountHealth?.snapshot()}};
+          const page=await turnPage(request,{threadId:params.threadId,limit:1,sortDirection:'desc',itemsView:'full'});
+          return {type:'rpc/result',id,result:{turn:quotaEvents!.latest(params.threadId,page.data[0]),health:accountHealth?.snapshot()}};
+        }
+        const signedIn=await profileAuthReady();
+        const usage=signedIn&&!accountHealth?.snapshot()?await localAccount.capture(request):null;
+        return {type:'rpc/result',id,result:{signedIn,health:accountHealth?.snapshot(),usage}};
+      }
       if(message.method==='account/rateLimits/read'){
         const result=await localAccount.capture(request,params.includeUsageHistory===true?quotaHistory:null,params.includeUsageHistory===true);
         return {type:'rpc/result',id,result};
@@ -1042,6 +1061,27 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
+  if (url.pathname === "/api/files/archive") {
+    res.setHeader("cache-control","no-store");
+    const turn=url.searchParams.get("turn"),path=url.searchParams.get("path");
+    try {
+      if(req.method==="HEAD"){
+        const file=deliveries.open(turn,path);
+        if(file)closeSync(file.fd);
+        res.writeHead(file?200:204);
+      }else if(req.method==="POST"&&req.headers["content-type"]==="application/json"){
+        const body=await readJsonBody(req,128);
+        if(body?.retain!==true)throw Error();
+        await deliveries.save(turn,path);
+        res.writeHead(204);
+      }else res.writeHead(405,{allow:"HEAD, POST"});
+    }catch(error){
+      const [status,reason]=artifactError(error);
+      res.writeHead(status,{"x-cage-file-error":reason});
+    }
+    res.end();
+    return;
+  }
   if (url.pathname === "/api/files/download" || url.pathname === "/api/images/local") {
     const image = url.pathname === "/api/images/local";
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -1058,7 +1098,9 @@ const server = createServer(async (req, res) => {
         artifact: { protectedPaths: [codexHome, managedPasswordPath] },
       };
       const path = url.searchParams.get("path");
-      const file = image ? resolveLocalImage(path, options) : resolveLocalFile(path, options);
+      const turn=url.searchParams.get("delivery");
+      const copy=turn?deliveries.open(turn,path,image):null;
+      const file = copy ?? (image ? resolveLocalImage(path, options) : resolveLocalFile(path, options));
       fd = file.fd;
       const disposition = image ? "inline" : 'attachment; filename="download"';
       res.writeHead(200, {
@@ -1334,6 +1376,10 @@ if (registry && existsSync(brokerSocket)) await registry.refresh().catch(()=>{
   console.warn("Account controller unavailable at startup, using configured profiles");
 });
 const historyServer=conversations ? serveHistory(conversations,host) : null;
+if(conversations){
+  const timer=setInterval(()=>{if(!shuttingDown)void conversations.auto.tick().catch(()=>{})},3000);
+  timer.unref();
+}
 if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);

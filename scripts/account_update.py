@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ops/codex-cage-deploy'))
 from continuation import Handoff, webui
+from delivery_check import UNKNOWN, warn_deliveries
 
 
 def save(path, data):
@@ -19,15 +21,34 @@ def save(path, data):
     tmp.replace(path)
 
 
-def container(project, service):
+def container(project, service, *, include_stopped=False, timeout=None):
     ids = subprocess.check_output([
-        'docker','ps','-q','--filter',f'label=com.docker.compose.project={project}',
+        'docker','ps','-q',*(['--all'] if include_stopped else []),'--filter',f'label=com.docker.compose.project={project}',
         '--filter',f'label=com.docker.compose.service={service}',
         '--filter','label=com.docker.compose.oneoff=False'
-    ], text=True).split()
+    ], text=True, timeout=timeout).split()
     if len(ids)>1:
         raise ValueError('Expected one container per account service')
     return ids[0] if ids else None
+
+
+def check_deliveries(project, workers):
+    # Resolve stopped containers too. A failed exec must yield an incomplete
+    # check warning, even when there are no live sessions to hand off.
+    deadline=time.monotonic()+2
+    try:
+        ids=[]
+        for name in workers:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                raise TimeoutError
+            worker=container(project,name,include_stopped=True,timeout=remaining)
+            if worker:
+                ids.append(worker)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print(UNKNOWN, flush=True)
+        return
+    warn_deliveries(ids)
 
 
 def update_workers(project, workers, replace, revision=None):
@@ -66,6 +87,7 @@ def update_workers(project, workers, replace, revision=None):
             for helper in running:
                 if not helper.prepare():
                     raise RuntimeError('Account state changed, update deferred')
+            check_deliveries(project,[name for name,_ in helpers])
             replace()
             if revision:
                 marker.write_text(revision+'\n')

@@ -20,11 +20,11 @@ UNITS = {
     "tasks": "task-center account-hub execution-events server-security",
     "goals": "goals server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
-    "accounts": "account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
+    "accounts": "auto-continue account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
     "history": "protocol-ui thread-import shared-conversations shared-activity history-mcp turn-working",
     "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
-    "files": "file-streams file-search file-service folders image-service",
+    "files": "delivery-archive file-streams file-search file-service folders image-service",
     "git": "project-service git-tools review-service review-state workspace-context",
     "schedules": "schedules station-mcp",
     "ui": "ui-values ui-core codex-surfaces codex-icons standard-controls",
@@ -37,7 +37,7 @@ UNITS = {
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
     "memory": "memory-learning memory-center cage-plugins memory-plugin",
-    "models": "model-options",
+    "models": "model-options model-send annotations",
     "bridge": "migration protocol-ui history-reader",
     "ui": "usability panel-resize controls dialog-loading ui-pages",
     "auth": "usability",
@@ -49,14 +49,16 @@ BROWSERS = {
     "tasks": "task-center execution-events",
     "goals": "goals",
     "working": "working-indicator",
-    "accounts": "native-remote enroll",
+    "accounts": "auto-continue native-remote enroll",
     "history": "history-drafts questions",
     "drafts": "history-drafts file-download composer-submit-state",
     "queue": "native-records history-drafts questions",
-    "files": "file-streams file-download image-gestures",
+    "files": "file-streams file-download history-drafts image-gestures",
 }
 EXTRA = {
     "live-service": "session files",
+    "delivery-archive": "files",
+    "delivery-links": "files",
     "file-streams": "files session",
     "live-panel": "session",
     "pcm-capture": "session",
@@ -119,6 +121,7 @@ EXTRA = {
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
     "memory-discovery": "memory",
+    "memory-patterns": "memory",
     "memory-organization": "memory",
     "memory-learning": "memory",
     "memory-learner-worker": "memory",
@@ -147,6 +150,9 @@ EXTRA = {
     "remote-hosts": "accounts",
     "account-routing": "accounts history tasks",
     "account-switcher": "accounts history",
+    "account-quota": "accounts",
+    "auto-continue": "accounts history",
+    "quota-events": "accounts",
     "account-enrollment": "accounts",
     "auth-bootstrap": "accounts auth",
     "profile-service": "accounts",
@@ -184,6 +190,8 @@ EXTRA = {
     "schedules": "schedules",
 }
 PYTHON = {
+    "delivery_check": (DEPLOY, "test_delivery_check.py"),
+    "recovery": ("scripts", "test_recovery.py"),
     "receipts": ("scripts", "test_receipts.py"),
     "ci_groups": ("scripts", "test_ci_groups.py"),
     "plugin_image": ("scripts", "test_plugin_image.py"),
@@ -205,7 +213,7 @@ HINTS = {
     "memory": ("cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
     "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
     "session": ("command-tools", "shortcuts", "copyreply", "exportconversation", "voicesessions", "host/voice", "realtime", "liveevent"),
-    "models": ("modeloptions", "modelpreferences", "host/preferences", "configuredrpc", "turn/settings/update", "configurationpanel"),
+    "models": ("turnmodelsettings", "startturnwithindicator", "modeloptions", "modelpreferences", "host/preferences", "configuredrpc", "turn/settings/update", "configurationpanel"),
     "extensions": ("extensioncatalog", "updatecatalog", "app/list/updated", "host/catalog", "mcpstreams", "mcpsubscribe", "mcpnotification", "mcp-workbench", "skillroots", "settingscatalog", "pluginview", "featureset", "skillsuggestions", "host/skill", "host/mcp", "persistent"),
     "tasks": ("taskcenter", "task-center", "/api/tasks"),
     "goals": ("goals.", "thread/goal/", "goalbutton"),
@@ -217,12 +225,12 @@ HINTS = {
         "activeturnid",
         "turn-clock",
     ),
-    "accounts": ("profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
+    "accounts": ("autocontinue", "host/continuation", "quotaevents", "profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
     "drafts": ("pauseturn", "continueturn", "observepause", "renderpause", "composerprogress", "draft", "attachment", "submitprompt", "host/edit"),
     "history": ("summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "cage/", "openthread", "thread/list"),
     "queue": ("stationactivity", "queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),
-    "files": ("host/files", "filestreams", "/api/files", "uploadroot", "filetree"),
+    "files": ("deliverylinks", "deliveryarchive", "host/files", "filestreams", "/api/files", "uploadroot", "filetree"),
     "schedules": ("schedules",),
     "terminal": ("terminal",),
     "browser": ("browserpanel", "browserurl"),
@@ -317,6 +325,14 @@ def plan(paths, scopes, level="related", *, ci=False):
             continue
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
             python.add(PYTHON["network_retry"])
+        if path == "scripts/accounts.py":
+            python.add(PYTHON["account_update"])
+        if path in ("cage", "scripts/accounts.py", "scripts/account_update.py", DEPLOY+"/deploy.py"):
+            python.add(PYTHON["delivery_check"])
+        if path == DEPLOY+"/delivery_check.py":
+            python.update((PYTHON["deploy"], PYTHON["account_update"]))
+        if path in ("scripts/accounts.py", "scripts/recovery.supervisord.conf", "Dockerfile", ".dockerignore"):
+            python.add(PYTHON["recovery"])
         if path == DEPLOY+"/deploy.py":
             python.add(PYTHON["continuation"])
             python.add(PYTHON["network"])
@@ -474,7 +490,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return browser_commands
     if level == "resilience":
-        units.intersection_update({"cage-plugins", "memory-plugin", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
+        units.intersection_update({"delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

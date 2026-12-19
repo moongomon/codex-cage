@@ -8,6 +8,8 @@ A self-hosted Codex web workspace
 
 Use the switcher at the bottom left to compare remaining five-hour and weekly quotas across accounts. All accounts, quotas and chats shown here are fictional.
 
+When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.
+
 After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
 
 Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Continue paused task** in the same tab, even after a refresh. This sends a new message in the same conversation asking Codex to check existing results before continuing. **Stop** ends the turn without offering continuation.
@@ -26,9 +28,19 @@ The bundled `cage.memory` plugin handles memory settings, commands, recall and l
 
 Search and filter notes by scope, edit, disable, delete, import or export them. Use **Memories** to undo a learned preference. Under **Automation**, inspect suggestions and manage automatic recall, capture and learning. History review runs only on request. **Thresholds** controls semantic retrieval, similarity warnings and learning criteria for all accounts using the same built-in local database.
 
+If an edit is blank, exceeds 600 characters, appears to contain credentials, or duplicates or conflicts with another preference, the built-in service explains why and keeps the draft in the editor. If another account changed the note, copy your draft before refreshing to compare versions. If the save status is unknown, refresh and check the note before submitting again.
+
 **Continuous organization** under **Automation** is off by default. It requires built-in recall, capture and learning. Within each scope it splits, normalizes and merges fully recognized preferences for response language, detail and conclusion order. It leaves conditional, conflicting, disabled and automatically learned notes intact. Shared accounts can undo the latest batch until a result is edited or deleted. Undo pauses organization.
 
+Enabling continuous organization also enables **Semantic statistics**. The bundled E5 encoder groups short user messages outside existing preference rules within each project. Messages without a project form a separate pool. History review requires an explicit request. Each sentence joins the closest matching group based on its first sample and the similar memory warning threshold (93.5% by default). Threshold changes affect future matches. Processing order can affect grouping.
+
+Only completed turns with a single user text are eligible. Long, multiline and potentially sensitive messages are filtered. Each logical conversation counts once per group, on its first matching UTC date. The default minimum is three conversations over two dates. Similarity is averaged per conversation and then across conversations, excluding the anchor conversation. Related messages can disagree. Edit and confirm an example to save a memory.
+
+The shared local database retains anchor vectors, source hashes, timestamps and scores. One excerpt per qualifying group becomes visible to all shared accounts. Filters may miss private content. Background cleanup expires samples after 30 days and removes groups whose anchor expires. Limits are 2,000 groups and 5,000 hits. Pausing organization clears semantic statistics and keeps saved memories.
+
 In the sidebar, the person with an arrow opens the conversation as the target user, even when that’s your current account. For shared conversations, the person with a lightning bolt opens it with the most available quota. This checks shared accounts on demand using the same ranking as **Quota first**. Left-click either button for a new tab or right-click to stay in the current tab.
+
+For a shared chat, turn on **Auto-switch accounts and continue** next to the reasoning effort selector. It defaults to off. If a turn fails because the account ran out of quota, the gateway continues the same chat with its history, even after you close the tab. It uses the lower of the remaining five-hour percentage and the weekly percentage scaled against 15.65%. Ties follow account order. The gateway skips signed-out accounts, accounts with response health warnings, zero scores and accounts already depleted in this chain. If an account develops a response health warning during an automatic continuation, the gateway interrupts that turn and waits for it to end before selecting another account. It stops when no eligible account remains. If delivery is uncertain, check the latest message before retrying. Turning the option off prevents future handoffs and leaves any accepted turn running.
 
 <details>
 <summary>View the account switcher</summary>
@@ -57,6 +69,18 @@ Linux x86-64 · Docker Compose v2+ · Bash 4+ · OpenSSL · curl · sha256sum
 Daily and weekly jobs catch up after polling delays under five minutes only when the scheduler observed the job eligible before its due time. A worker process exit or five consecutive inconclusive checks pause the job. Review the thread before resuming. Late results leave the schedule paused.
 
 Handoffs reuse exact history prefixes. Existing snapshots remain readable. Before downgrading, stop the gateway, back up the database, and run `bun history-format.js expand DATABASE` from the new version’s `webui` directory, replacing DATABASE with the handoff database path. The optional `compact` mode compresses existing snapshots offline. Conversion refuses to run with unresolved handoffs.
+
+## Workstation files
+
+Default deployments retain the mounted `/home/dev` and `/workspace` directories. Keep each task under `/home/dev/Tasks/` or in its project. Unmounted files in `/tmp`, `/var/tmp` and `/mnt/data` disappear on rebuild. Back up important files separately. Startup installs the [storage guidance](scripts/storage-guidance.md) in the Codex user instructions for new sessions, preserving unrelated instructions.
+
+Link directly to persistent files in new replies. For temporary files in assistant messages, select **Keep copy** before a rebuild and verify the current file before confirming. Reopen the same link in the conversation after the rebuild. The original workstation stores the first confirmed version per turn and path under `$CODEX_HOME/deliveries-v1`. Shared conversations still need that workstation online. This cannot recover deleted files or detect reuse of an old path before you save.
+
+The limit is 512 MiB per file. The service blocks links, common sensitive paths and some credential patterns. It cannot inspect every format or the contents of compressed archives. Exclude credentials, login state and temporary-only material. Copies do not expire when files or conversations are deleted. Administrators can stop the workstation, back up the archive and remove the archive directory. Links will then resolve to the current files again.
+
+Single-account startup and updates, multi-account startup, configuration changes and coordinated updates and the host updater check for temporary files before replacement. The time-limited check covers regular files under `/mnt/data` and common output formats modified within seven days under `/tmp` and `/var/tmp`. It skips persistent mounts, warns without logging filenames, and never copies files or blocks deployment. Install `delivery_check.py` alongside the [host updater](ops/codex-cage-deploy/README.md).
+
+Administrators can opt into [project setup and service recovery](docs/recovery.en.md) per workstation. A failed setup prevents the project service from starting. The web app starts independently.
 
 ## Remote access
 

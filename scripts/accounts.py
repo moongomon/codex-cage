@@ -65,6 +65,20 @@ def validate(entries):
                 raise ValueError('Use a browser HTTPS URL without credentials')
 
 
+def recovery_mount(source, base):
+    # This path comes only from the private administrator registry.
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        raise ValueError('Recovery requires an absolute host file path')
+    path = Path(source)
+    shared = [Path(v['source']).resolve() for service in base['services'].values()
+              for v in service.get('volumes', ()) if v['type']=='bind' and not v.get('read_only')]
+    if (not path.is_file() or path.resolve() != path or any(path.is_relative_to(root) for root in shared)
+            or path.stat().st_uid not in (0, os.geteuid()) or path.stat().st_mode & 0o022):
+        raise ValueError('Use a trusted recovery file outside writable bind mounts')
+    return dict(type='bind', source=source, target='/etc/cage/recovery.json',
+                read_only=True, bind={'create_host_path':False})
+
+
 def build(base, entries):
     validate(entries)
     app = base['services'][PRIMARY]
@@ -121,6 +135,8 @@ def build(base, entries):
                                   ('mihomo-'+key,'/home/dev/.config/mihomo')]:
                 volumes[source]={}
                 mounts.append({'type': 'volume','source': source,'target': target})
+        if 'recovery' in row:
+            worker['volumes'].append(recovery_mount(row['recovery'], base))
         client['network_mode'] = 'service:' + name
         client['depends_on'] = {name: {'condition':'service_started'}}
         services[name], services[desktop] = worker, client
@@ -267,6 +283,7 @@ def main():
         save(entries)
         print('Saved. Run ./cage accounts up on first use, or ./cage accounts apply for the existing image.')
     elif opt.cmd in ('up','apply','deploy','resume'):
+        workers=[service(resource(r)) for r in enabled()]
         def start():
             compose(config,'up','--no-build','-d','--wait','--wait-timeout','210')
         if opt.cmd in ('up','deploy'):
@@ -277,9 +294,11 @@ def main():
             revision=None
             if opt.cmd=='deploy' and (ROOT/'.git').exists() and not subprocess.check_output(['git','status','--porcelain']):
                 revision=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-            update_workers(config['name'],[service(resource(r)) for r in enabled()],
+            update_workers(config['name'],workers,
                            start if opt.cmd=='deploy' else None, revision)
         else:
+            from account_update import check_deliveries
+            check_deliveries(config['name'],workers)
             start()
         if opt.cmd!='resume':
             from account_broker import start_local

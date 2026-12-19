@@ -8,6 +8,18 @@ This template expects fixed container names matching the service names, existing
 
 Run with `--check` before enabling a host timer for `--sync`. The updater checks out runtime changes only after an isolated build, unit tests and a startup probe. The previous image and revision are retained for `--rollback`. A file named `paused` in the state directory suspends normal sync. Recovery of an interrupted switch takes precedence over that flag.
 
+## Check temporary files before a deployment
+
+Install `delivery_check.py` alongside the host copies of `deploy.py` and `continuation.py`. Update all three together. Run `--check` before a planned deployment so you can copy work to a persistent mount such as `/home/dev/Tasks/` or `/workspace`. The updater checks again before replacement, including rollback and recovery.
+
+The check looks for regular files under `/mnt/data` and common document, media or archive formats modified in the past seven days under `/tmp` or `/var/tmp`. It skips symbolic links and separately mounted storage other than tmpfs. It checks metadata only, logs no filenames or contents, and neither copies files nor verifies backups. A warning or a failed check does not block deployment. The host allows five seconds for each check.
+
+### 部署前检查临时文件
+
+将 `delivery_check.py` 与宿主机上的 `deploy.py`、`continuation.py` 放在同一目录，三个文件一起更新。计划部署前先运行 `--check`，留出时间把重要文件复制到 `/home/dev/Tasks/` 或 `/workspace` 等持久挂载目录。实际替换容器前会再次检查，回滚和故障恢复也会检查。
+
+检查范围包括 `/mnt/data` 下的普通文件，以及 `/tmp` 和 `/var/tmp` 下最近七天修改过的常见文档、媒体和压缩包。检查跳过符号链接和单独挂载的存储目录，仍检查临时文件系统 tmpfs。只读取元数据，不记录文件名或内容，不复制文件，也不核实备份。宿主机每次检查限时五秒，警告或检查失败均不阻止部署。
+
 ## Continue work across a deployment
 
 Install `continuation.py` beside the host copy of `deploy.py`. The helper uses Docker exec to call the WebUI inside the workstation. It does not require a connected browser.

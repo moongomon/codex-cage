@@ -1,3 +1,4 @@
+import {AutoContinue} from './auto-continue.js';
 import {pluginTargets,legacyMethods} from './cage-plugins.js';
 import {forwardModelFields} from './public/model-params.js';
 import {turnPage} from './turn-pages.js';
@@ -161,6 +162,7 @@ export class Conversations {
       );
       -- 2 is prepared only. 1 includes legacy deliveries of unknown outcome.
       DELETE FROM links WHERE pending=2;`);
+    this.auto=new AutoContinue(this,shareable);
   }
 
   historyQuery(profile,id,name,args) {
@@ -257,6 +259,7 @@ export class Conversations {
   async startBoundTurn(profile,params,expectedBase){
     const id=params.threadId,link=this.previous(id);
     if(expectedBase&&(!link?.needsContext||link.target!==expectedBase))throw Error(stale);
+    if(this.successor(id))throw Error(stale);
     if(!link)return this.call(profile,'turn/start',params);
     if(link.next!==profile.id||link.pending||this.successor(id))throw Error(stale);
     this.checkContributors(profile,link);
@@ -530,13 +533,20 @@ export class Conversations {
     if(handoff&&t.turns.some(turn=>turn.status==='inProgress'))throw Error(busy);
     const deferred=!!(link&&deferPrior);
     const prior=link&&!deferred?JSON.parse(link.history):[];
-    if(link?.pending && t.turns.some(turn=>turn.items?.some(item=>item.type==='userMessage'))) this.db.query('UPDATE links SET pending=0 WHERE target=?').run(id);
+    if(link?.pending===1){
+      const accepted=t.turns.find(turn=>turn.items?.some(item=>item.type==='userMessage'));
+      if(accepted)this.db.transaction(()=>this.auto.confirm(link.source,id,source.id,accepted))();
+    }
     const base=source.id===profile.id?t:{id,cwd:t.cwd,cagePreviousCwd:sharedDirectory(t.cagePreviousCwd)?t.cagePreviousCwd:undefined,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
     const visiblePrior=includeActivity===true?prior:displaySnapshot(prior,{left:2_000_000});
     const turns=visiblePrior.concat(source.id===profile.id?t.turns:preview?.visible??transcript(t.turns,source.id));
     const thread={...base,turns,name:t.name||link?.title||null,cageOwner:source.id,
       cageRoot:link?.root||id,cageShared:shareable(t)};
+    if(thread.cageShared&&this.auto.row(thread.cageRoot)){
+      thread.cageAutoContinue=true;
+      thread.cageAutoStatus=this.auto.row(thread.cageRoot).status;
+    }
     if(source.id!==profile.id) {
       const {digest,count,bytes}=context(textOnly(turns));
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
@@ -615,6 +625,7 @@ export class Conversations {
     const link=this.previous(id);
     if(link?.pending)throw Error('发送结果待确认，请重新打开会话。');
     const validate=()=>{
+      p.guard?.();
       this.checkContributors(target,link);
       if(this.source(target,source.id)!==source||this.successor(id))throw Error(stale);
     };
@@ -632,6 +643,7 @@ export class Conversations {
     validate();
     const snapshot=await this.handoffHistory(target,thread.turns,thread.cwd);
     validate();
+    if(p.verify){await p.verify();validate()}
     const history=context(snapshot,true);
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
       sessionStartSource:'startup',dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
@@ -646,19 +658,26 @@ export class Conversations {
       // Persist before delivery. A lost response must never reopen the old writer.
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,2)').run(id,created.id,
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',this.encodeHistory(link,snapshot));
+      let prior;
       try {
         const {additionalContext:preferences,...fields}=forwardModelFields(p.turn);
         const payload={...fields,threadId:created.id,cageThreadRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}};
         // A second hub may have recovered our preparation. Fence that sender.
-        if(!this.db.query('UPDATE links SET pending=1 WHERE source=? AND target=? AND pending=2').run(id,created.id).changes)throw Error(stale);
+        prior=this.db.transaction(()=>{
+          if(!this.db.query('UPDATE links SET pending=1 WHERE source=? AND target=? AND pending=2').run(id,created.id).changes)throw Error(stale);
+          return this.auto.prepare(thread.cageRoot,p.turn,p.automatic);
+        })();
         const result=await this.call(target,'turn/start',payload);
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
-        this.db.query('UPDATE links SET pending=0 WHERE source=?').run(id);
+        this.db.transaction(()=>this.auto.confirm(id,created.id,target.id,result.turn))();
         return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
-        this.db.query('DELETE FROM links WHERE source=? AND target=? AND pending=?').run(id,created.id,error.rejected?1:2);
+        this.db.transaction(()=>{
+          const removed=this.db.query('DELETE FROM links WHERE source=? AND target=? AND pending=?').run(id,created.id,error.rejected?1:2);
+          if(removed.changes&&error.rejected)this.auto.reject(prior);
+        })();
         if(error.rejected) {
           throw error;
         }
@@ -704,6 +723,7 @@ export class Conversations {
       if(this.profiles.get(profile.id)!==profile||this.source(profile,owner)!==source)throw Error(stale);
       const result=await this.call(source,method,params);
       if(method==='thread/delete')this.clearHistory(threadId);
+      if(method==='thread/archive')this.auto.forget(link?.root||threadId);
       if(method==='thread/readState/update')return {readState:sharedReceipt(result.readState)};
       if(method==='thread/fork'||method==='host/thread/import'){
         const copy=result.thread;
@@ -716,6 +736,7 @@ export class Conversations {
 
   clearHistory(id){
     const link=this.previous(id);
+    this.auto.forget(link?.root||id);
     if(link){
       this.db.query("UPDATE links SET history='[]',title='' WHERE root=?").run(link.root);
       this.db.query('DELETE FROM fork_history WHERE child=?').run(link.root);
@@ -753,7 +774,8 @@ export class Conversations {
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
       if(method.startsWith('cage/') && !profile.shared)throw Error('该账号使用独立工作区。');
-      if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params);
+      if(method==='cage/autoContinue')result=await this.auto.configure(profile,params);
+      else if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params);
       else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/action')result=await this.action(profile,params);
@@ -784,6 +806,7 @@ export class Conversations {
           if(this.successor(tid))throw Error(stale);
           if(this.db.query('SELECT pending FROM links WHERE target=?').get(tid)?.pending)
             throw Error('发送结果待确认，请重新打开会话。');
+          if(method==='turn/interrupt'&&params.turnId)this.auto.manualStop(profile,params);
           if(method==='host/edit'&&profile.shared){
             // Also handle tabs opened before the gateway learned about the fork.
             if(!this.previous(tid,true)){
@@ -795,17 +818,31 @@ export class Conversations {
             if(link){
               const thread=await this.idle(profile,tid);
               if(!shareable(thread))throw Error(stale);
-              return this.editShared(profile,params,link);
+              const result=await this.editShared(profile,params,link);
+              this.auto.sent(link.root,tid,profile,{...params.settings,cwd:thread.cwd},result.turn);
+              return result;
             }
           }
           if(method==='turn/start'){
             const thread=await this.idle(profile,tid);
             this.recoverFork(profile,thread);
-            return this.startBoundTurn(profile,params);
+            const {cageAutoContinue,...payload}=params;
+            if(cageAutoContinue===true&&(!profile.shared||!shareable(thread)))throw Error(stale);
+            const root=this.previous(tid,true)?.root||tid;
+            const send=async current=>{
+              const result=await this.startBoundTurn(profile,payload);
+              if(profile.shared&&shareable(thread)&&(!current||current())){
+                this.auto.sent(root,tid,profile,params,result.turn);
+              }
+              return result;
+            };
+            return cageAutoContinue===true?this.auto.enable(root,send):send();
           }
           if(method==='review/start')await this.idle(profile,tid);
           const result=await this.call(profile,method,params);
           if(method==='thread/delete')this.clearHistory(tid);
+          if(method==='thread/archive')this.auto.forget(this.previous(tid,true)?.root||tid);
+          if(method==='host/edit'&&result?.turn?.id)this.auto.sent(tid,tid,profile,params.settings||{},result.turn);
           return result;
         });
       }else if(method==='thread/list'&&params.cageStationActivity===true&&profile.shared){

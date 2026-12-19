@@ -100,7 +100,7 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
     try{
       reply=update?await api.configure(snapshot,next,write):await api.run(entry,operation,input,write);
     }catch(e){
-      if(e.code==='plugin_stale')throw stale();
+      if(e.code==='plugin_stale'&&e.message!=='记忆已变化，请刷新后重试。')throw stale();
       if(e.code?.startsWith('plugin_'))throw e;
       const receipt=await api.receipt(id,write.requestId).catch(()=>null);
       if(!receipt||receipt.outcome!=='committed')throw Error(t('Save status unknown. Refresh before trying again.'));

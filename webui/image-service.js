@@ -14,9 +14,13 @@ const IMAGE_TYPES = new Map([
   [".webp", "image/webp"],
 ]);
 
+export function imageContentType(path) {
+  return IMAGE_TYPES.get(extname(path).toLowerCase());
+}
+
 export function resolveLocalImage(input, options = {}) {
   const file = resolveLocalFile(input, { maxBytes: LOCAL_IMAGE_MAX_BYTES, ...options });
-  const contentType = IMAGE_TYPES.get(extname(file.path).toLowerCase());
+  const contentType = imageContentType(file.path);
   if (!contentType) {
     if (file.fd != null) closeSync(file.fd);
     throw Object.assign(new Error("Unsupported image type"), { code: "ENOENT" });

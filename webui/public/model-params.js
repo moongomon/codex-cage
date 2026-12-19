@@ -84,18 +84,28 @@ export function modelPreferences({preferences,scope,selected,changed}){
     pending=next?.tier||next?.schema||next?.skip?.length?{scope:scope(),model,next}:null;
     changed();
   }
-  async function submit(params,send,consume=true){
+  // Capture the options before thread creation or recovery. A successful
+  // steer never dispatches this callback and leaves one-shot options intact.
+  function prepare(params,consume=true){
     const model=selected();
-    if(!model||model.model!==params.model)return send(params);
+    if(!model||model.model!==params.model)return send=>send(params);
     const lease=consume?current():null;
-    if(lease?.sending)throw Error('下一轮参数正在提交中');
-    const settings=modelFields(model,read(model.model),lease?.next);
-    if(lease)lease.sending=true;
-    try{
-      const result=await send({...params,...settings});
-      if(lease&&lease===pending){pending=null;changed()}
-      return result;
-    }finally{if(lease)lease.sending=false}
+    const settings={...params,...modelFields(model,read(model.model),lease?.next)};
+    return async send=>{
+      if(lease?.sending||lease?.consumed)throw Error('下一轮参数正在提交中');
+      if(lease)lease.sending=true;
+      try{
+        const result=await send(settings);
+        if(lease){
+          lease.consumed=true;
+          if(lease===pending){pending=null;changed()}
+        }
+        return result;
+      }finally{if(lease)lease.sending=false}
+    };
   }
-  return {submit,save,read,current,clear(){pending=null;changed()}};
+  async function submit(params,send,consume=true){
+    return prepare(params,consume)(send);
+  }
+  return {prepare,submit,save,read,current,clear(){pending=null;changed()}};
 }

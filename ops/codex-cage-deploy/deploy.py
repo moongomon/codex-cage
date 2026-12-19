@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Host-owned updater for one Forgejo main branch. Do not run inside the workstation."""
 from continuation import Handoff, webui
+from delivery_check import warn_deliveries
 import fcntl
 import hashlib
 import json
@@ -459,6 +460,7 @@ def recover(record):
     move_main(new,old)
     app, browser = record['app'],record['browser']
     run('docker','image','tag',browser,BROWSER_TAG)
+    warn_deliveries([APP])
     recreate(app,browser)
     BLOCKED.write_text(new)
     PENDING.unlink(missing_ok=True)
@@ -469,7 +471,8 @@ def recover(record):
 def runtime(path):
     if path.startswith(('fonts/', 'docs/cage-plugins/v1/', 'webui/plugins/')):
         return True
-    if path in ('scripts/storage_guidance.py', 'scripts/storage-guidance.md'):
+    if path in ('scripts/storage_guidance.py', 'scripts/storage-guidance.md',
+                'scripts/recovery.py', 'scripts/recovery.supervisord.conf'):
         return True
     if path in ['scripts/start.sh','scripts/network-retry.sh','scripts/fetch-vendor.sh','Dockerfile','.dockerignore','docker-compose.yml']:
         return True
@@ -516,6 +519,7 @@ def sync(mode):
          'Browser tag differs from running image')
     if mode == '--check':
         build(target)
+        warn_deliveries([APP])
         log('Preflight passed; no checkout or restart')
         return
     if BLOCKED.exists() and BLOCKED.read_text().strip() == target:
@@ -562,6 +566,7 @@ def sync(mode):
     if not handoff().prepare():
         handoff().finish()
         return
+    warn_deliveries([APP])
     record = dict(old=old,new=target,app=app,browser=browser)
     write(PENDING,record)
     try:

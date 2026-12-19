@@ -1,3 +1,4 @@
+import {sample,collect,setupPatterns,expirePatterns} from './memory-patterns.js';
 import {setupOrganization,organization,organize,manageOrganization} from './memory-organization.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {cosine} from './memory-ranking.js';
@@ -57,6 +58,7 @@ export class Learning {
     this.db.exec('CREATE TABLE IF NOT EXISTS learning_retractions(turn TEXT PRIMARY KEY, stamp INTEGER)');
     if(!this.db.query("SELECT name FROM sqlite_master WHERE name='learning_disabled'").get())
       this.db.transaction(()=>this.db.exec(setup)).immediate();
+    setupPatterns(this.db);
     // Keep the evidence requirement in effect at promotion, including on
     // databases created before thresholds were configurable.
     const legacy=()=>!this.db.query("SELECT 1 FROM pragma_table_info('memory_candidates') WHERE name='minimum'").get();
@@ -72,12 +74,27 @@ export class Learning {
   }
   snapshot(){
     const db=this.db;
-    const candidates=db.query(`SELECT c.id,c.text,c.scope,c.target,c.state,count(*) count
+    const candidates=db.query(`SELECT c.id,c.text,c.scope,c.target,c.state,c.topic,count(*) count
       FROM memory_candidates c JOIN memory_evidence e ON e.candidate=c.id
       WHERE c.note IS NULL GROUP BY c.id ORDER BY c.stamp DESC`).all();
+    for(const c of candidates){
+      if(c.topic.startsWith('semantic:')){
+        c.pattern=db.query(`SELECT count(distinct cast(first/86400000 AS INTEGER)) days,
+          round(avg(CASE WHEN seed=0 THEN score END)*100,1) similarity FROM (
+          SELECT h.root,min(h.stamp) first,avg(h.score) score,max(h.turn=g.origin) seed
+          FROM semantic_hits h JOIN semantic_groups g USING(topic)
+          JOIN memory_observations o ON o.turn=h.turn AND o.candidate=?
+          WHERE h.topic=? GROUP BY h.root)`).get(c.id,c.topic);
+      }
+      delete c.topic;
+    }
     for(const c of candidates)c.evidence=db.query('SELECT stamp FROM memory_evidence WHERE candidate=? ORDER BY stamp DESC LIMIT 5')
       .all(c.id).map(r=>new Date(r.stamp).toISOString());
-    return {organization:organization(db),enabled:!!db.query('SELECT enabled FROM learning_config').get().enabled,candidates,
+    const state=organization(db);
+    const semantic=state.enabled?db.query(`SELECT count(*) messages,count(distinct root) conversations,
+      (SELECT count(*) FROM (SELECT topic FROM semantic_hits GROUP BY topic HAVING count(distinct root)>1)) recurring
+      FROM semantic_hits`).get():undefined;
+    return {organization:state,semantic,enabled:!!db.query('SELECT enabled FROM learning_config').get().enabled,candidates,
       autoIds:db.query('SELECT note FROM memory_candidates WHERE note IS NOT NULL').all().map(r=>r.note),
       pending:db.query('SELECT count(*) n FROM memory_jobs').get().n,error:this.error||''};
   }
@@ -96,6 +113,7 @@ export class Learning {
   }
   candidateNote(p,c=this.db.query('SELECT * FROM memory_candidates WHERE id=? AND note IS NULL').get(p.id)){
     if(!c)throw Error('候选已变化，请刷新。');
+    if(c.topic.startsWith('semantic:')&&(!p.text||p.text.trim()===c.text))throw Error('请先填写要保存的记忆。');
     return {action:'add',scope:p.scope??c.scope,target:p.target??c.target,text:p.text??c.text,pinned:true,
       keepBothId:p.keepBothId,keepBothVersion:p.keepBothVersion,alsoKeep:p.alsoKeep};
   }
@@ -124,6 +142,16 @@ export class Learning {
     return this.store.change({action:'list'});
   }
   static controls(action){return controls.includes(action)}
+  generation(){
+    return this.db.query('SELECT generation FROM semantic_generation JOIN organization_state USING(id) WHERE enabled=1').get()?.generation;
+  }
+  sample(text,cwd){
+    const generation=this.generation();
+    if(generation===undefined)return;
+    const value=sample(text,cwd);
+    if(value)return {...value,generation};
+  }
+  collect(entries,check){return collect(this,entries,check)}
   enqueue({id,root,rule,stamp,epoch}){
     const db=this.db;
     if(!id||!root||!rule||epoch!==this.active())return;
@@ -195,7 +223,7 @@ export class Learning {
         db.query('DELETE FROM notes WHERE id=?').run(c.note);
         c.note=null;
       }
-      if(!c.n){db.query('DELETE FROM memory_candidates WHERE id=?').run(c.id);continue}
+      if(!c.n||(!ready&&c.topic.startsWith('semantic:'))){db.query('DELETE FROM memory_candidates WHERE id=?').run(c.id);continue}
       let state=conflict?'conflict':ready||c.corrections>=2?'confirm':'observing';
       if(!conflict&&ready&&c.safe&&!c.note){
         const notes=db.query('SELECT id,text,enabled FROM notes WHERE scope=? AND target=?').all(c.scope,c.target);
@@ -239,11 +267,12 @@ export class Learning {
     const updated=db.query(`INSERT INTO memory_evidence VALUES(?,?,?,?) ON CONFLICT(candidate,root)
       DO UPDATE SET stamp=min(stamp,excluded.stamp),corrected=max(corrected,excluded.corrected)
       WHERE excluded.stamp<stamp OR excluded.corrected>corrected`).run(c.id,job.root,job.stamp,r.corrected);
-    if(updated.changes&&!db.query('SELECT note FROM memory_candidates WHERE id=?').get(c.id).note)this.evaluate(subject,related);
+    if(related!==null&&updated.changes&&!db.query('SELECT note FROM memory_candidates WHERE id=?').get(c.id).note)this.evaluate(subject,related);
   }
   clean(now){
     const db=this.db;
     if(db.query('UPDATE learning_config SET cleanup=? WHERE cleanup<?').run(now,now-3600000).changes){
+      expirePatterns(this,now);
       db.query('DELETE FROM learning_retractions WHERE stamp<?').run(now-31*day);
       db.query(`DELETE FROM memory_candidates WHERE note IS NULL AND (stamp<? OR (stamp<? AND
         (SELECT count(*) FROM memory_evidence WHERE candidate=memory_candidates.id)<2))`).run(now-90*day,now-30*day);

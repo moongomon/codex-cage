@@ -36,7 +36,7 @@ export async function withPanel(mock,run,api=()=>undefined){
             else result={data:[]};
           }
           ws.send(JSON.stringify({type:'rpc/result',id,result}));
-        }catch(e){ws.send(JSON.stringify({type:'rpc/error',id,error:recordFailure(errors,method,e)}))}
+        }catch(e){ws.send(JSON.stringify({type:'rpc/error',id,code:e.code,error:recordFailure(errors,method,e)}))}
       });
       ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
     });

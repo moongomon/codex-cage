@@ -11,7 +11,7 @@ import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
 const manual={id:1,version:1,scope:'global',target:'',enabled:true,text:'Save'};
 const auto={...manual,id:2,version:3,text:'Concise replies'};
 const candidate={id:7,scope:'project',target:'/workspace/another',text:'<b>Use Bun</b>',state:'conflict',count:2,evidence:['Save','<img src=x>']};
-const learning={organization:{enabled:false,undoId:0},enabled:true,pending:0,autoIds:[2],candidates:[candidate,{...candidate,id:8,text:'Second suggestion',state:'pending'}]};
+const learning={semantic:{messages:47,conversations:9,recurring:4},organization:{enabled:false,undoId:0},enabled:true,pending:0,autoIds:[2],candidates:[candidate,{...candidate,id:8,text:'Second suggestion',state:'confirm',pattern:{days:2,similarity:95.7}}]};
 const snapshot={provider:'builtin',capture:true,enabled:true,learning,items:[manual,auto]};
 let failSave=true;
 await withPanel((method,p)=>{
@@ -55,6 +55,8 @@ await withPanel((method,p)=>{
   page.once('dialog',d=>d.accept());
   await click(view,'开启整理');
   await text(view,'暂停整理').waitFor();
+  await text(view,'语义统计').waitFor();
+  assert((await view.textContent()).includes('47'));
   page.once('dialog',d=>d.accept());
   await click(view,'撤销最近一次整理');
   await text(view,'开启整理').waitFor();
@@ -64,7 +66,7 @@ await withPanel((method,p)=>{
   await text(first,'查看依据').click();
   for(const value of candidate.evidence)await text(first,value).waitFor();
   assert.equal(await first.locator('img,b').count(),0);
-  assert.deepEqual(await view.locator('data').allTextContents(),['2','0','2','2']);
+  assert.deepEqual(await view.locator('data').allTextContents(),['2','0','2','2','2']);
   await click(first,'编辑');
   await text(first.locator('small'),candidate.target).waitFor();
   const editor=first.getByLabel('修改候选记忆');
@@ -80,6 +82,12 @@ await withPanel((method,p)=>{
   await text(panel,'Reviewed').waitFor();
   assert.deepEqual(snapshot.items,[manual,auto,{...manual,id:3,scope:'session',target:'one',text:'Reviewed'}]);
   await text(first,'Second suggestion').waitFor();
+  await text(first,'重复话题').waitFor();
+  assert((await first.textContent()).includes('95.7%'));
+  assert.equal(await first.getByRole('button',{name:'保存记忆'}).count(),0);
+  await click(first,'编辑');
+  assert.equal(await first.getByLabel('修改候选记忆').inputValue(),'');
+  await click(first,'取消');
   page.once('dialog',d=>d.accept());
   await click(first,'不再建议');
   await text(view,'暂无候选记忆').waitFor();
