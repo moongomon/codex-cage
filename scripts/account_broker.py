@@ -65,7 +65,7 @@ def allocate(data, existing, limits, free=available):
     if type(shared) is not bool:
         raise ValueError('共享选项无效。')
     port = choose_port(data.get('port'), {e['port'] for e in existing}, limits, free)
-    return dict(id=key,name=name.strip(),port=port,shared=shared,secret=secrets.token_hex(32))
+    return dict(id=key,name=name.strip(),port=port,shared=shared,defaultPermission='full-access',secret=secrets.token_hex(32))
 
 
 def local_api(container, path, post=False):

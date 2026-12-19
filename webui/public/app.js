@@ -56,6 +56,10 @@ const preferences={
   setItem:(key,value)=>localStorage.setItem(preferenceKey(key),value),
   removeItem:key=>localStorage.removeItem(preferenceKey(key)),
 };
+function preferredPermissionMode(){
+  const saved=preferences.getItem('codex-webui-permission-mode');
+  return saved??(accounts?.current.defaultPermission==='full-access'?'full-access':'default');
+}
 const workingClock=turnClock(preferences);
 const apiFetch=(path,options)=>fetch(typeof path==='string'?accountPath(path):path,options);
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
@@ -65,7 +69,7 @@ const i18n=globalThis.__codexWebuiI18n||createI18n();
 globalThis.__codexWebuiI18n=i18n;
 globalThis.__codexWebuiDomI18n=globalThis.__codexWebuiDomI18n||createDomI18n(i18n);
 const t=(message,values)=>i18n.t(message,values);
-const state = { attachments:[], ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, models:[], selectedModel:'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferences.getItem('codex-webui-permission-mode')||'default', permissionProfiles:[], permissionVisibility:{autoReview:true,fullAccess:preferences.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], turnWindow:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, connected:false, config:{home:'',defaultCwd:'',projectless:false} };
+const state = { attachments:[], ws:null, events:null, transport:'connecting', wsFallbackTimer:null, rpcId:1, pending:new Map(), threads:[], active:null, models:[], selectedModel:'', workspaceContext:null, projectless:false, composerMode:'local', planMode:false, permissionMode:preferredPermissionMode(), permissionProfiles:[], permissionVisibility:{autoReview:true,fullAccess:preferences.getItem('codex-webui-permission-full-access')!=='false'}, goalMode:false, backgroundAgentsVisible:false, cloudStartingState:null, placeholderText:null, composerMentions:[], turnWindow:null, tokenUsage:new Map(), items:new Map(), turns:new Map(), activities:new Map(), activityItems:new Map(), sideTasks:new Map(), dividers:new Map(), changes:new Map(), requestCards:new Map(), motion:new Map(), turnDiffs:new Map(), activeReview:null, account:null, connected:false, config:{home:'',defaultCwd:'',projectless:false} };
 let folderBrowse={path:'~',parent:null,selected:null};
 const reviewPreferences=createReviewPreferences(JSON.parse(preferences.getItem('codex-webui-review-preferences')||'{}'));
 let reviewPatchState='undo';
@@ -557,7 +561,7 @@ function permissionModeDefinition(mode=state.permissionMode){if(permissionModes[
 function permissionModeAvailable(mode=state.permissionMode){const selected=permissionModeDefinition(mode);if(!selected||selected.allowed===false)return false;if(mode==='guardian-approvals')return autoReviewSupported();if(mode==='full-access')return state.permissionVisibility.fullAccess;return true}
 function normalizePermissionMode(){
   // Account and project capabilities arrive asynchronously. A temporary fallback must not erase the preference.
-  const wanted=preferences.getItem('codex-webui-permission-mode')||'default';
+  const wanted=preferredPermissionMode();
   state.permissionMode=permissionModeAvailable(wanted)?wanted:'default';
 }
 function selectedPermission(){normalizePermissionMode();return permissionModeDefinition()||{mode:'default',...permissionModes.default}}

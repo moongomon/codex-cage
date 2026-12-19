@@ -15,7 +15,7 @@ export function readProfiles(raw) {
   const entries = JSON.parse(raw);
   if (!Array.isArray(entries) || !entries.length) throw Error('Missing account profiles');
   const profiles = new Map();
-  for (const {id, name, host, port = 8899, secret, shared = false, browserPort} of entries) {
+  for (const {id, name, host, port = 8899, secret, shared = false, browserPort, defaultPermission} of entries) {
     if (!validAccountId(id) || profiles.has(id)
         || typeof name !== 'string' || !name.trim() || name.length > 60
         || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host)
@@ -24,13 +24,16 @@ export function readProfiles(raw) {
       throw Error('Invalid account profile');
     }
     const extra=Number.isInteger(browserPort)&&browserPort>=1024&&browserPort<=65535?{browserPort}:{};
+    if(defaultPermission==='full-access')extra.defaultPermission=defaultPermission;
     profiles.set(id, {id,name,host,port,secret,shared:shared === true,...extra});
   }
   return profiles;
 }
 
 export function publicProfiles(profiles) {
-  return [...profiles.values()].map(({id,name,shared,browserPort}) => ({id,name,shared,...(browserPort?{browserPort}:{})}));
+  return [...profiles.values()].map(({id,name,shared,browserPort,defaultPermission}) => ({
+    id,name,shared,...(browserPort?{browserPort}:{}),...(defaultPermission==='full-access'?{defaultPermission}:{})
+  }));
 }
 
 export function profileRoute(profiles, url, socket = false) {

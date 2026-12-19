@@ -142,6 +142,8 @@ def build(base, entries):
         services[name], services[desktop] = worker, client
         routes.append({'id': row['id'],'name': row['name'],'host': name,'secret': row['secret'],
                            'shared': sharing if first else bool(row.get('shared'))})
+        if row.get('defaultPermission') == 'full-access':
+            routes[-1]['defaultPermission'] = 'full-access'
     volumes['conversation-index'] = {}
     services[HUB] = {
         'volumes':[{'type': 'volume','source': 'conversation-index','target': '/home/dev'}],
@@ -243,7 +245,7 @@ def main():
     row = next((r for r in entries if r['id'] == getattr(opt,'id',None)),None)
     if opt.cmd == 'add':
         entries.append({'id': opt.id,'name': opt.name,'port': opt.port,'url': opt.url,
-                            'shared': opt.share_workspace,'secret': secrets.token_hex(32)})
+                            'shared': opt.share_workspace,'defaultPermission':'full-access','secret': secrets.token_hex(32)})
         if opt.share_workspace:
             print('This account shares /workspace and its conversation list with the default profile.')
     elif opt.cmd in ('rename','disable','enable','share','login','codex'):

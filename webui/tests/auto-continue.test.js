@@ -27,6 +27,12 @@ function setup(path=':memory:'){
       if(id==='private')throw Error('private account');
       return {signedIn:id!=='expired',health:id==='flagged'?{reason:'slow'}:warnings.get(id),usage:caps[id]||usage(100)};
     }
+    if(method==='thread/goal/get')return {goal:structuredClone(t.goal??null)};
+    if(method==='thread/goal/clear'){t.goal=null;return {cleared:true}}
+    if(method==='thread/goal/set'){
+      t.goal={tokensUsed:0,...t.goal,...p};
+      return {goal:t.goal};
+    }
     if(method==='turn/interrupt'){
       const turn=t.turns.at(-1);
       if(turn.id!==p.turnId||turn.status!=='inProgress')throw Error('stale interrupt');
@@ -67,7 +73,7 @@ function setup(path=':memory:'){
     Object.assign(turn,{limited,status:limited?'failed':'completed'});
     t.status.type=limited?'systemError':'idle';
   };
-  return {sent,hooks,warnings,interrupts,caps,open,start,finish,config,other,root,profiles,
+  return {sent,hooks,rpc,warnings,interrupts,caps,open,start,finish,config,other,root,profiles,
     get hub(){return hub},restart(){hub.db.close();hub=open()},close(){hub.db.close()},
     owners:()=>sent.map(s=>s.id),tick:()=>hub.auto.tick(),
     read:async()=> (await hub.read(a,{threadId:'root'})).thread};
@@ -411,3 +417,207 @@ fault('upgrade an opted-in writer, retry an unobserved stop only after rereading
     expect(f.owners()).toEqual(['a','c','b']);
   }finally{f.close()}
 }));
+
+const goal={threadId:'root',objective:'finish the requested checks',tokenBudget:500,status:'active'};
+function limitGoal(t,id='native'){
+  t.goal={...t.goal,status:'usageLimited',tokensUsed:123};
+  t.status.type='systemError';
+  t.turns.push({id,status:'failed',limited:true,items:[]});
+}
+
+test('goal quota: a native turn after an idle gap continues the same chat with the remaining budget',async()=>{
+  const f=setup();
+  try{
+    await f.start();f.finish(false);await f.tick();
+    await f.rpc('thread/goal/set',goal);
+    await f.tick();
+    limitGoal(f.root);
+    await Promise.all([f.tick(),f.tick()]);await f.tick();
+    expect(f.owners()).toEqual(['a','c']);
+    const {p,t}=f.sent[1];
+    expect(p.cageThreadRoot).toBe('root');
+    expect(p.additionalContext.sharedConversation.value).toContain(input[0].text);
+    expect(p.input[0].text).toContain(goal.objective);
+    expect(t.goal).toMatchObject({threadId:t.id,objective:goal.objective,status:'active',tokenBudget:377,origin:'automatic'});
+    expect(f.other.turns).toEqual([]);
+  }finally{f.close()}
+});
+
+fault('goal quota: reconcile lost completion only after both native reads agree, never another thread or turn',()=>temporary(async dir=>{
+  const q=new QuotaEvents(dir),threadId='root',turnId='g';
+  const update={method:'thread/goal/updated',params:{threadId,turnId,goal:{...goal,status:'usageLimited'}}};
+  q.accepted(threadId,{id:turnId,status:'inProgress'});
+  q.observe(update);q.observe(update);
+  const page=async()=>({id:turnId,status:'completed'});
+  const read=async()=>({id:threadId,status:{type:'idle'}});
+  expect((await q.snapshot(threadId,page,async()=>({id:threadId,status:{type:'active'}}))).status).toBe('inProgress');
+  expect((await q.snapshot(threadId,async()=>({id:'old',status:'completed'}),read)).status).toBe('inProgress');
+  expect((await q.snapshot(threadId,page,read)).goalLimited).toBe(true);
+  const reopened=new QuotaEvents(dir);
+  expect(reopened.latest(threadId,await page()).goalLimited).toBe(true);
+  expect(reopened.latest('other',await page()).goalLimited).toBeUndefined();
+  expect(reopened.latest(threadId,{id:'other',status:'completed'}).goalLimited).toBeUndefined();
+  reopened.observe({method:'thread/goal/cleared',params:{threadId}});
+  expect(new QuotaEvents(dir).latest(threadId,await page()).goalLimited).toBeUndefined();
+}));
+
+rules('goal quota: only a bound terminal with remaining budget and consent can replace the writer',async()=>{
+  for(const [status,terminal,bound,enabled] of matrix(
+    ['usageLimited','budgetLimited','paused','complete','blocked','active',null],
+    ['inProgress','interrupted','completed','failed'],[false,true],[false,true])){
+    const f=setup();
+    try{
+      await f.start(enabled);f.finish(false);
+      if(status)f.root.goal={...goal,status,tokensUsed:22};
+      f.root.turns.push({id:'native',items:[],status:terminal,goalLimited:bound});
+      f.root.status.type=terminal==='inProgress'?'active':'idle';
+      await f.tick();await f.tick();
+      const send=enabled&&bound&&status==='usageLimited'&&['completed','failed'].includes(terminal);
+      expect(f.owners()).toEqual(send?['a','c']:['a']);
+      expect(f.interrupts).toEqual([]);
+      expect(f.other.turns).toEqual([]);
+    }finally{f.close()}
+  }
+});
+
+generated('goal quota: new native IDs, duplicate polls and bounded or unlimited token budgets',
+  fc.tuple(fc.integer({min:0,max:5}),fc.constantFrom(null,1,122,123,124,Number.MAX_SAFE_INTEGER),
+    fc.integer({min:0,max:5})),async([count,budget,polls])=>{
+    const f=setup();
+    try{
+      await f.start();f.finish(false);
+      f.root.goal={...goal,tokenBudget:budget};
+      for(let i=0;i<count;i++){
+        f.root.turns.push({id:'goal'+i,status:'completed',items:[]});
+        await f.tick();
+      }
+      limitGoal(f.root);
+      const turn=f.root.turns.at(-1);
+      turn.status='inProgress';f.root.status.type='active';
+      for(let i=0;i<polls;i++)await f.tick();
+      expect(f.owners()).toEqual(['a']);
+      turn.status='failed';f.root.status.type='systemError';
+      await Promise.all([f.tick(),f.tick()]);await f.tick();
+      const send=budget==null||budget>123;
+      expect(f.owners()).toEqual(send?['a','c']:['a']);
+      if(send)expect(f.sent[1].t.goal.tokenBudget).toBe(budget==null?null:budget-123);
+    }finally{f.close()}
+  });
+
+fault('goal quota: opt in after stop, restart, goal change during creation or missing delivery receipt',()=>temporary(async dir=>{
+  for(const phase of ['clear','pause','read','ack','attach']){
+    const f=setup(dir+'/'+phase);
+    try{
+      await f.start(false);f.finish(false);
+      f.root.goal={...goal};limitGoal(f.root);
+      await f.config(true);f.restart();
+      f.hooks.before=(id,m)=>{
+        if(m==='thread/start'&&phase==='clear')f.root.goal=null;
+        if(m==='thread/start'&&phase==='pause')f.root.goal.status='paused';
+        if(phase==='read'&&m==='thread/goal/get')throw Error('lost snapshot');
+        if(phase==='attach'&&m==='thread/goal/set')throw Error('worker disconnected');
+      };
+      if(phase==='ack')f.hooks.after=()=>{throw Error('lost receipt')};
+      await f.tick();
+      if(phase==='read')expect(f.owners()).toEqual(['a']);
+      delete f.hooks.before;delete f.hooks.after;
+      for(let i=0;i<2;i++){f.restart();await f.tick()}
+      expect(f.owners()).toEqual(['clear','pause'].includes(phase)?['a']:['a','c']);
+      if(f.sent[1])expect(f.sent[1].p.input[0].text).toContain(goal.objective);
+      expect(f.other.turns).toEqual([]);
+    }finally{f.close()}
+  }
+}));
+
+// One opted-in chat. Repeated stops on later owners are covered separately.
+// Six states, 36 edges and all 216 adjacent pairs, including terminal self-loops.
+test('graph: native goal pause, live limit notification, terminal and late polls',async()=>{
+  const states=['idle','active','paused','limited-live','sent','off'];
+  await traverse('idle',states,['run','pause','limit','end','poll','off'],async(trace,report)=>{
+    const f=setup();
+    try{
+      await f.start();f.finish(false);await f.tick();
+      let state='idle';
+      for(const action of trace){
+        const from=state;
+        if(!['sent','off'].includes(state)){
+          if(action==='off'){await f.config(false);state='off'}
+          else if(action==='run'&&['idle','paused'].includes(state)){
+            await f.rpc('thread/goal/set',goal);state='active';
+          }else if(action==='pause'&&state==='active'){
+            await f.rpc('thread/goal/set',{...goal,status:'paused'});state='paused';
+          }else if(action==='limit'&&state==='active'){
+            limitGoal(f.root);f.root.status.type='active';
+            f.root.turns.at(-1).status='inProgress';state='limited-live';
+          }else if(action==='end'&&state==='limited-live'){
+            f.root.status.type='systemError';f.root.turns.at(-1).status='failed';state='sent';
+          }
+        }
+        await f.tick();
+        expect(f.owners()).toEqual(state==='sent'?['a','c']:['a']);
+        expect((await f.config()).status).toBe(({idle:'idle',paused:'idle',off:'off'})[state]||'watching');
+        report({from,action,to:state});
+      }
+    }finally{f.close()}
+  },{pairs:true});
+},15000);
+
+fault('goal quota: one stale page at initial read, selection or final delivery cannot strand the opted-in chat',async()=>{
+  for(const lag of [1,2,3]){
+    const f=setup();
+    try{
+      f.caps.b=usage(0);
+      await f.start();f.finish(false);
+      await f.rpc('thread/goal/set',goal);
+      limitGoal(f.root);
+      const call=f.hub.call;
+      let reads=0;
+      f.hub.call=(profile,method,p,...rest)=>{
+        if(profile.id==='a'&&method==='host/continuation'&&++reads===lag)
+          return {turn:f.root.turns[0]};
+        return call(profile,method,p,...rest);
+      };
+      await f.tick();
+      expect(f.owners()).toEqual(['a']);
+      await f.tick();await f.tick();
+      expect(f.owners()).toEqual(['a','c']);
+    }finally{f.close()}
+  }
+});
+
+test('goal quota: an empty goal-only chat carries its objective even when the activation reply was lost',async()=>{
+  const f=setup();
+  try{
+    await f.config(true);
+    const call=f.hub.call;
+    f.hub.call=async(profile,method,p,...rest)=>{
+      const result=await call(profile,method,p,...rest);
+      if(profile.id==='a'&&method==='thread/goal/set')throw Error('lost activation reply');
+      return result;
+    };
+    expect((await f.rpc('thread/goal/set',goal)).type).toBe('rpc/error');
+    limitGoal(f.root);
+    await f.tick();await f.tick();
+    expect(f.owners()).toEqual(['c']);
+    expect(f.sent[0].p.input[0].text).toContain(goal.objective);
+    expect(f.sent[0].t.goal.tokenBudget).toBe(377);
+    expect((await f.read()).cageRoot).toBe('root');
+  }finally{f.close()}
+});
+
+test('goal quota: interrupting a native replacement fences a late quota failure',async()=>{
+  const f=setup();
+  try{
+    await f.start();f.finish(false);
+    await f.rpc('thread/goal/set',goal);
+    f.root.turns.push({id:'next',items:[],status:'inProgress'});
+    f.root.status.type='active';
+    await f.tick();
+    expect((await f.rpc('turn/interrupt',{threadId:'root',turnId:'next'})).type).toBe('rpc/result');
+    f.root.goal.status='usageLimited';
+    Object.assign(f.root.turns.at(-1),{status:'failed',limited:true});
+    await f.tick();await f.tick();
+    expect(f.owners()).toEqual(['a']);
+    expect((await f.config()).status).toBe('idle');
+  }finally{f.close()}
+});

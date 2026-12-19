@@ -1,6 +1,6 @@
 import {fc,check,generated,rules,fault,matrix} from './support.js';
 import {accountPath,preferenceKey} from '../../public/account-routing.js';
-import {profileRoute,workerRpc} from '../../account-hub.js';
+import {profileRoute,workerRpc,readProfiles,publicProfiles} from '../../account-hub.js';
 generated('account route round trip preserves query and target',fc.integer({min:1,max:999999}),n=>{
   const id='profile-'+n,path='/api/health?cursor='+n;
   const route=profileRoute(new Map([[id,{id}]]),new URL(accountPath(path,id),'http://localhost'));
@@ -244,3 +244,21 @@ rules('station activity handles missing dates, shared roots and status',()=>{
     check.deepEqual(result.running,type==='active'?[{id:cageRoot||'a',title:'title'}]:[]);
   }
 });
+
+const account=(id,shared,defaultPermission)=>({id,name:id,shared,defaultPermission,host:'worker-'+id,secret:'a'.repeat(64)});
+const directory=rows=>publicProfiles(readProfiles(JSON.stringify(rows)));
+
+rules('only the exact full access default from the registry reaches shared or isolated profiles',()=>{
+  for(const [shared,value] of matrix([true,false],[undefined,null,false,true,{},'default','full-access','FULL-ACCESS'])){
+    const [legacy,fresh]=directory([account('legacy',shared),account('fresh',shared,value)]);
+    check.deepEqual(legacy,{id:'legacy',name:'legacy',shared});
+    check.deepEqual(fresh,{id:'fresh',name:'fresh',shared,...(value==='full-access'?{defaultPermission:value}:{})});
+  }
+});
+
+generated('reordering mixed legacy and new accounts leaves permission defaults bound to their own IDs',
+  fc.array(fc.tuple(fc.boolean(),fc.boolean()),{minLength:1,maxLength:50}),flags=>{
+    const rows=flags.map(([shared,fresh],i)=>account('user-'+i,shared,fresh?'full-access':undefined));
+    const actual=new Map(directory(rows.reverse()).map(p=>[p.id,p.defaultPermission]));
+    flags.forEach(([,fresh],i)=>check.equal(actual.get('user-'+i),fresh?'full-access':undefined));
+  });

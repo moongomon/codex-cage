@@ -47,6 +47,8 @@ class TestEnrollment(unittest.TestCase):
         reopened.process()
         self.assertEqual(reopened.status()['job']['id'],'8.Work+test@example.test')
         self.assertEqual(self.driver.rows[-1]['slot'],slot)
+        self.assertEqual(self.driver.rows[-1]['defaultPermission'],'full-access')
+        self.assertNotIn('defaultPermission',self.driver.rows[0])
 
     def test_email_selection_rules(self):
         for index,(custom,identity,expected) in enumerate([

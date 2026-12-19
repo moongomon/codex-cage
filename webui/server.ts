@@ -557,10 +557,11 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
       if(message.method==='host/continuation'){
         if(!worker||!connected)throw Error('工作站未连接。');
         if(params.threadId){
-          const live=quotaEvents!.latest(params.threadId,null);
-          if(live)return {type:'rpc/result',id,result:{turn:live,health:accountHealth?.snapshot()}};
-          const page=await turnPage(request,{threadId:params.threadId,limit:1,sortDirection:'desc',itemsView:'full'});
-          return {type:'rpc/result',id,result:{turn:quotaEvents!.latest(params.threadId,page.data[0]),health:accountHealth?.snapshot()}};
+          const threadId=params.threadId;
+          const turn=await quotaEvents!.snapshot(threadId,
+            async()=>(await turnPage(request,{threadId,limit:1,sortDirection:'desc',itemsView:'full'})).data[0],
+            async()=>(await request('thread/read',{threadId,includeTurns:false})).thread);
+          return {type:'rpc/result',id,result:{turn,health:accountHealth?.snapshot()}};
         }
         const signedIn=await profileAuthReady();
         const usage=signedIn&&!accountHealth?.snapshot()?await localAccount.capture(request):null;

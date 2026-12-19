@@ -14,6 +14,7 @@ export function usageLimit(error){
 export class QuotaEvents {
   active=new Map();
   ended=new Set();
+  goals=new Map();
   // A start response can precede turn/started, or arrive after completion.
   accepted(thread,turn){
     if(!thread||!turn?.id||turn.status!=='inProgress')return;
@@ -31,6 +32,13 @@ export class QuotaEvents {
     this.pending=new Set();
     this.file=join(home,'codex-cage','quota-stops.json');
     this.stops=new Map();
+    this.goalFile=join(home,'codex-cage','quota-goals.json');
+    try{
+      for(const pair of JSON.parse(readFileSync(this.goalFile,'utf8')).slice(-1024)){
+        if(Array.isArray(pair)&&pair.length===2&&pair.every(id=>typeof id==='string'&&id))
+          this.goals.set(...pair);
+      }
+    }catch{}
     try{
       const rows=JSON.parse(readFileSync(this.file,'utf8'));
       for(const pair of rows.slice(-1024)){
@@ -41,6 +49,16 @@ export class QuotaEvents {
   }
   observe({method,params:p}){
     const thread=p?.threadId,id=p?.turnId||p?.turn?.id;
+    // A goal can drive its own turns. Persist only the native binding, never
+    // the objective. A notification alone does not prove that the writer ended.
+    if(thread&&(method==='thread/goal/updated'||method==='thread/goal/cleared')){
+      if(p.goal?.status==='usageLimited'&&p.goal.threadId===thread&&p.turnId){
+        this.goals.set(thread,p.turnId);
+        if(this.goals.size>1024)this.goals.delete(this.goals.keys().next().value);
+      }else if(!this.goals.delete(thread))return;
+      try{saveState(this.goalFile,[...this.goals])}catch{/* retain live signal */}
+      return;
+    }
     if(!thread||!id||!['turn/started','error','turn/completed'].includes(method))return;
     const key=JSON.stringify([thread,id]);
     if(this.stops.has(key))return;
@@ -62,6 +80,19 @@ export class QuotaEvents {
     if(this.stops.size>1024)this.stops.delete(this.stops.keys().next().value);
     try{saveState(this.file,[...this.stops.values()])}catch{/* retain live signal */}
   }
+  async snapshot(thread,readTurn,readThread){
+    const live=this.active.get(thread);
+    if(live&&this.goals.get(thread)!==live)return this.latest(thread,null);
+    const turn=await readTurn();
+    // Reconcile a lost completion only against two native reads. An active
+    // writer or a replacement turn always wins over a stale page.
+    if(live&&turn?.id===live&&['failed','completed'].includes(turn.status)){
+      const current=await readThread();
+      if(current.id===thread&&['idle','systemError','notLoaded'].includes(current.status?.type)&&
+         this.active.get(thread)===live&&this.goals.get(thread)===live)this.active.delete(thread);
+    }
+    return this.latest(thread,turn);
+  }
   latest(thread,turn){
     // A turn page can transiently reconstruct an active turn as interrupted.
     // Prefer native lifecycle notifications over that provisional snapshot.
@@ -69,6 +100,8 @@ export class QuotaEvents {
     if(id)return {id,status:'inProgress',limited:false};
     if(!turn)return null;
     if(this.stops.has(JSON.stringify([thread,turn.id])))return {id:turn.id,status:'failed',limited:true};
-    return {id:turn.id,status:turn.status,limited:turn.status==='failed'&&usageLimit(turn.error)};
+    return {id:turn.id,status:turn.status,
+      ...(this.goals.get(thread)===turn.id?{goalLimited:true}:{}),
+      limited:turn.status==='failed'&&usageLimit(turn.error)};
   }
 }

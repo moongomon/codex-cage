@@ -298,3 +298,36 @@ try{
   assert.deepEqual(errors,[]);
   console.log('PASS separate account fields, quota sorting, browser handoff, pending authorization, cancellation and recovery');
 }finally{await browser.close();}
+
+// Fresh browser, one newly enrolled account and a pre-upgrade account.
+const {workbench}=await import('./offline-workbench.mjs');
+const directory=[{id:'fresh',name:'Fresh',shared:false,defaultPermission:'full-access'},
+  {id:'legacy',name:'Legacy',shared:false}];
+await workbench({profiles:directory,profileApi:()=>({})},async({page,calls})=>{
+  const mode=page.locator('#modeButton .control-label');
+  assert.equal(await mode.innerText(),'完全访问权限');
+  await page.fill('#prompt','fixture');
+  await page.click('#sendButton');
+  await page.locator('#sendButton[data-turn-id="answer"]').waitFor();
+  const request=method=>calls.find(c=>c.method===method).params;
+  assert.equal(request('thread/start').sandbox,'danger-full-access');
+  assert.equal(request('thread/start').approvalPolicy,'never');
+  assert.deepEqual(request('turn/start').sandboxPolicy,{type:'dangerFullAccess'});
+  assert.equal(request('turn/start').approvalPolicy,'never');
+  await page.click('#modeButton');
+  await page.click('[data-permission-mode="default"]');
+  const visit=async id=>{
+    await page.goto('https://cage-fixture.test/?account='+id);
+    await page.waitForFunction(()=>window.__codexWebuiDebug?.state.models.length>0);
+    assert.equal(await mode.innerText(),'请求审批');
+  };
+  await visit('legacy');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('cage:legacy:codex-webui-permission-mode')),null);
+  await visit('fresh');
+  await page.evaluate(()=>{
+    localStorage.removeItem('cage:fresh:codex-webui-permission-mode');
+    localStorage.setItem('cage:fresh:codex-webui-permission-full-access','false');
+  });
+  await visit('fresh');
+  console.log('PASS enrolled permissions apply to first send, respect saved choices and hidden full access, and leave legacy accounts alone');
+});

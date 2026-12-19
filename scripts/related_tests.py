@@ -18,7 +18,7 @@ UNITS = {
     "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery memory-organization",
     "extensions": "extensions ui-core server-security model-limits settings-catalog mcp-workbench extension-catalog",
     "tasks": "task-center account-hub execution-events server-security",
-    "goals": "goals server-security shared-conversations",
+    "goals": "goals auto-continue server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
     "accounts": "auto-continue account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
     "history": "protocol-ui thread-import shared-conversations shared-activity history-mcp turn-working",
@@ -151,8 +151,8 @@ EXTRA = {
     "account-routing": "accounts history tasks",
     "account-switcher": "accounts history",
     "account-quota": "accounts",
-    "auto-continue": "accounts history",
-    "quota-events": "accounts",
+    "auto-continue": "accounts history goals",
+    "quota-events": "accounts goals",
     "account-enrollment": "accounts",
     "auth-bootstrap": "accounts auth",
     "profile-service": "accounts",
@@ -162,7 +162,7 @@ EXTRA = {
     "turn-queue": "queue",
     "edit-service": "drafts history extensions queue",
     "edit-rollouts": "drafts history queue",
-    "shared-conversations": "history",
+    "shared-conversations": "history goals",
     "history-format": "history",
     "shared-activity": "history",
     "history-mcp": "history",
@@ -225,7 +225,7 @@ HINTS = {
         "activeturnid",
         "turn-clock",
     ),
-    "accounts": ("autocontinue", "host/continuation", "quotaevents", "profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
+    "accounts": ("preferredpermissionmode", "defaultpermission", "autocontinue", "host/continuation", "quotaevents", "profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
     "drafts": ("pauseturn", "continueturn", "observepause", "renderpause", "composerprogress", "draft", "attachment", "submitprompt", "host/edit"),
     "history": ("summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "cage/", "openthread", "thread/list"),
     "queue": ("stationactivity", "queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
@@ -368,7 +368,7 @@ def plan(paths, scopes, level="related", *, ci=False):
             scopes.add("memory")
         if path in ("scripts/accounts.py", "scripts/account_broker.py"):
             python.update((PYTHON["accounts"], PYTHON["account_broker"]))
-        if path in ("scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):
+        if path in ("scripts/accounts.py", "scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):
             python.add(PYTHON["account_broker"])
             scopes.add("accounts")
         if path == "scripts/account_update.py":

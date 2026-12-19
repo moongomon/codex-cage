@@ -4,6 +4,14 @@ import {forwardModelFields} from './public/model-params.js';
 const instruction='请在这个会话继续用户尚未完成的请求。先核对交接历史、工作区和已有结果，避免重复执行已完成的操作。仍需用户确认的事项请继续等待确认；任务已完成时只汇报结果。';
 const stale='会话已变化，请刷新后重试。';
 
+function resumeGoal(goal,turn){
+  if(goal?.status!=='usageLimited'||!turn?.id||!['failed','completed'].includes(turn.status)||
+     !(turn.goalLimited||turn.status==='failed'&&turn.limited)||!goal.objective?.trim())return;
+  const tokenBudget=goal.tokenBudget==null?null:goal.tokenBudget-goal.tokensUsed;
+  if(tokenBudget!==null&&(!Number.isSafeInteger(tokenBudget)||tokenBudget<=0||!Number.isSafeInteger(goal.tokensUsed)||goal.tokensUsed<0))return;
+  return {objective:goal.objective,tokenBudget};
+}
+
 function settings(turn){
   const {model,effort,collaborationMode,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,cwd}=turn;
   return {model,effort,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,cwd,
@@ -52,6 +60,18 @@ export class AutoContinue {
     row.status=status;
     return true;
   }
+  watchGoal(profile,tid,active){
+    // Setting a goal can launch a turn without a gateway turn/start. Fence
+    // any in-flight selection and watch this thread across native turn IDs.
+    const status=active?'watching':'idle';
+    this.db.query(`UPDATE auto_continue SET status=?,version=?,turn=NULL,interrupt_at=NULL
+      WHERE owner=? AND tid=? AND status!='uncertain'`).run(status,crypto.randomUUID(),profile.id,tid);
+  }
+  async goal(profile,threadId){
+    const {goal}=await this.hub.call(profile,'thread/goal/get',{threadId},AbortSignal.timeout(12000));
+    if(goal!==null&&goal?.threadId!==threadId)throw Error(stale);
+    return goal;
+  }
   manualStop(profile,{threadId,turnId}){
     // Human cancellation takes precedence over any pending health handoff.
     this.db.query(`UPDATE auto_continue SET status='idle',version=?
@@ -96,12 +116,13 @@ export class AutoContinue {
         if(thread.id!==tid||!this.shareable(thread)||link?.pending)throw Error(stale);
         const current=this.recent.get(tid);
         const {turn}=await this.latest(source,tid);
+        const goal=await this.goal(source,tid);
         if(!currentRequest()||h.successor(tid)||h.source(profile,source.id)!==source||this.row(root))throw Error(stale);
         h.checkContributors(profile,link);
-        const active=turn?.status==='inProgress'||turn?.limited;
+        const active=turn?.status==='inProgress'||turn?.limited||goal?.status==='active'||goal?.status==='usageLimited';
         const options=current?.owner===source.id&&current.turn===turn?.id?current.options:
           {cwd:thread.cwd,model:thread.model,approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',writableRoots:[thread.cwd],networkAccess:false}};
-        this.put(root,tid,source.id,active?'watching':'idle',active?turn.id:null,options);
+        this.put(root,tid,source.id,active?'watching':'idle',active?turn?.id:null,options);
       }));
     }
     return this.describe(root,tid,source.id);
@@ -186,7 +207,21 @@ export class AutoContinue {
     const {turn,health}=await this.latest(source,row.tid);
     if(!valid()||h.locks.has(row.tid))return;
     const stopping=row.status==='stopping'||row.status==='switching';
-    if(turn?.id!==row.turn){
+    const goal=turn?.status==='inProgress'&&turn.id===row.turn?null:await this.goal(source,row.tid);
+    if(!valid()||h.locks.has(row.tid))return;
+    const resume=resumeGoal(goal,turn);
+    if(!stopping&&(goal?.status==='active'||goal?.status==='usageLimited'&&turn?.status==='inProgress')){
+      // Native goal turns can be separated by idle gaps. Never interrupt
+      // an unconfirmed replacement on the strength of an account warning.
+      if(row.status!=='watching')this.move(row,'watching');
+      return;
+    }
+    if(!stopping&&!resume&&goal){
+      // A goal notification can beat the first page containing the new turn.
+      if(goal.status==='usageLimited'&&row.status!=='rechecking')return this.move(row,'rechecking');
+      return this.move(row,'idle');
+    }
+    if(!resume&&(!turn||turn.id!==row.turn)){
       // A paged snapshot may lag the start or interrupt receipt. Never
       // direct an interrupt at a replacement turn.
       if(stopping)return this.backoff(row);
@@ -203,10 +238,15 @@ export class AutoContinue {
       if(row.status==='rechecking')this.move(row,'watching');
       return;
     }
-    const healthSwitch=stopping||flagged&&turn.status==='failed';
+    const healthSwitch=!resume&&(stopping||flagged&&turn.status==='failed');
     const eligible=t=>t?.id===row.turn&&(healthSwitch?
       t.status==='failed'||t.status==='interrupted':t.status==='failed'&&t.limited);
-    if(!eligible(turn))return this.move(row,'idle');
+    if(!resume&&!eligible(turn))return this.move(row,'idle');
+    if(resume){
+      const {thread}=await h.call(source,'thread/read',{threadId:row.tid,includeTurns:false});
+      if(!valid()||h.locks.has(row.tid))return;
+      if(thread.id!==row.tid||!['idle','notLoaded','systemError'].includes(thread.status?.type))return this.backoff(row);
+    }
     if(!this.move(row,healthSwitch?'switching':'checking'))return;
     const reason=healthSwitch?'上一个账号出现响应异常。':'上一个账号的额度已耗尽。';
     const excluded=new Set([row.owner,...tried]);
@@ -223,7 +263,7 @@ export class AutoContinue {
     for(const {profile,score} of ranked){
       if(!score)continue;
       if(!valid())return;
-      let unavailable=false;
+      let unavailable=false,changed;
       const guard=()=>{
         if(!valid()||h.profiles.get(profile.id)!==profile||!profile.shared)throw Error(stale);
       };
@@ -234,19 +274,30 @@ export class AutoContinue {
           guard();
           await h.startSharedTurn(profile,{
             threadId:row.tid,root:row.root,owner:source.id,digest:thread.cageDigest,
-            turn:{...options,input:[{type:'text',text:reason+instruction}]},
+            turn:{...options,input:[{type:'text',text:reason+instruction+(resume?'\n继续原会话目标：'+resume.objective:'')}]},
+            resumeGoal:resume,
             automatic:row,guard,
             verify:async()=>{
-              let latest,remaining;
+              let latest,remaining,currentGoal;
               try{
-                [{turn:latest},remaining]=await Promise.all([this.latest(source,row.tid),this.candidate(profile)]);
+                [{turn:latest},remaining,currentGoal]=await Promise.all([this.latest(source,row.tid),this.candidate(profile),this.goal(source,row.tid)]);
               }catch(error){
                 unavailable=true;
                 unknown=true;
                 throw error;
               }
               if(!remaining)unavailable=true;
-              if(!eligible(latest)||!remaining)throw Error(stale);
+              const next=resumeGoal(currentGoal,latest);
+              const same=resume?latest?.id===turn.id&&next?.objective===resume.objective&&
+                next.tokenBudget===resume.tokenBudget&&currentGoal.updatedAt===goal.updatedAt:
+                eligible(latest)&&currentGoal?.status===goal?.status;
+              if(!same){
+                // A removed goal must not become an ordinary quota retry on
+                // the next poll. A stale turn page alone is safe to reread.
+                changed=resume&&currentGoal?.status!=='usageLimited'?'idle':'watching';
+                throw Error(stale);
+              }
+              if(!remaining)throw Error(stale);
               guard();
             }
           });
@@ -254,6 +305,7 @@ export class AutoContinue {
         return;
       }catch{
         if(!valid())return;
+        if(changed)return this.move(row,changed);
         if(!unavailable)blocked=true;
       }
     }

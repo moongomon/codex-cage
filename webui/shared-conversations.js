@@ -634,7 +634,7 @@ export class Conversations {
     const {thread}=await this.read(target,{...p,includeActivity:true},true);
     if(p.turn.cwd&&p.turn.cwd!==thread.cwd)throw Error('项目已变化，请重新打开会话后发送。');
 
-    if(thread.cageRoot!==p.root || !thread.cageCount || thread.cageDigest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
+    if(thread.cageRoot!==p.root || (!thread.cageCount&&!p.resumeGoal) || thread.cageDigest!==p.digest || thread.id!==id) throw Error('对话内容已变化，请重新打开并确认。');
     const {model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions}=p.turn;
     if(!input?.length || !model || (collaborationMode && collaborationMode.settings?.model!==model))
       throw Error('请选择目标账号可用的模型。');
@@ -655,6 +655,7 @@ export class Conversations {
       validate();
       if(latest.id!==id||latest.cwd!==thread.cwd||latest.cageDigest!==p.digest||
          !['idle','notLoaded','systemError'].includes(latest.status?.type))throw Error(stale);
+      if(p.resumeGoal){await p.verify();validate()}
       // Persist before delivery. A lost response must never reopen the old writer.
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,2)').run(id,created.id,
         thread.cageRoot,source.id,target.id,thread.name||thread.preview?.slice(0,110)||'',this.encodeHistory(link,snapshot));
@@ -672,6 +673,16 @@ export class Conversations {
         const result=await this.call(target,'turn/start',payload);
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.transaction(()=>this.auto.confirm(id,created.id,target.id,result.turn))();
+        // Setting an active goal on an idle thread starts another turn.
+        // Attach only to the confirmed live delivery. The input also carries
+        // the objective if the worker disconnects after accepting the turn.
+        if(p.resumeGoal){
+          try{
+            const {turn}=await this.auto.latest(target,created.id);
+            if(turn?.id===result.turn.id&&turn.status==='inProgress'&&this.auto.row(thread.cageRoot)?.tid===created.id)
+              await this.call(target,'thread/goal/set',{threadId:created.id,...p.resumeGoal,status:'active',origin:'automatic'});
+          }catch{/* Delivery is committed. Never repeat it to repair a lost goal acknowledgment. */}
+        }
         return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
         this.db.transaction(()=>{
@@ -839,7 +850,13 @@ export class Conversations {
             return cageAutoContinue===true?this.auto.enable(root,send):send();
           }
           if(method==='review/start')await this.idle(profile,tid);
+          // Arm before the RPC: the native goal may start even if its reply
+          // is lost. The scheduler checks the actual goal after lock release.
+          if(method==='thread/goal/set'&&params.status==='active')this.auto.watchGoal(profile,tid,true);
           const result=await this.call(profile,method,params);
+          if(method==='turn/interrupt'&&params.turnId||method==='thread/goal/clear'&&result?.cleared||
+             method==='thread/goal/set'&&result?.goal?.status==='paused')
+            this.auto.watchGoal(profile,tid,false);
           if(method==='thread/delete')this.clearHistory(tid);
           if(method==='thread/archive')this.auto.forget(this.previous(tid,true)?.root||tid);
           if(method==='host/edit'&&result?.turn?.id)this.auto.sent(tid,tid,profile,params.settings||{},result.turn);

@@ -169,6 +169,9 @@ class Accounts(unittest.TestCase):
                 entries=json.loads(registry.read_text())
                 self.assertTrue(entries[1]['shared'])
                 self.assertFalse(entries[2]['shared'])
+                routes=json.loads(build(self.base,entries)['services'][accounts.HUB]['environment']['CAGE_PROFILES'])
+                for rows in [entries,routes]:
+                    self.assertEqual([r.get('defaultPermission') for r in rows],[None,'full-access','full-access'])
                 with patch('sys.argv',['accounts','share','solo']):
                     accounts.main()
                 updated=json.loads(registry.read_text())
