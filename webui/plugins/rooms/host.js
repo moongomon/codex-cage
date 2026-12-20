@@ -7,6 +7,7 @@ import {roomsGrant} from '../../bundled-grants.js';
 import {manifest,actions} from './manifest.js';
 import {change,claim,configure,createRoom,fields,finish,requireRoom,runs,upgrade} from './workflow.js';
 import {joining,limits,ordered} from './graph.js';
+import {RoomRoutes} from './routing.js';
 import {assignment,execute} from './executor.js';
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -26,7 +27,7 @@ function scheduledRoom(row){
     Number.isInteger(r.budget)&&r.budget>=Math.max(1,r.attempts)&&r.budget<=limits.budget&&
     dictionary(r.bindings)&&dictionary(r.members)&&dictionary(r.results)&&Array.isArray(r.history)&&
     Number.isInteger(r.parallelism)&&r.parallelism>=1&&r.parallelism<=limits.parallelism);
-  const member=id=>Object.hasOwn(r.members,id)&&r.members[id]?.account&&r.bindings[id];
+  const member=id=>Object.hasOwn(r.members,id)&&(r.members[id]?.account===''?r.bindings[id]==='auto':r.members[id]?.account&&r.bindings[id]);
   requireRoom(Array.isArray(r.pending)&&r.pending.every(member)&&Array.isArray(r.tasks)&&
     r.tasks.length<=limits.tasks&&r.tasks.every(t=>member(t.member)&&Array.isArray(t.dependsOn))&&
     ordered(r.tasks)?.every((task,i)=>task===r.tasks[i]));
@@ -75,6 +76,7 @@ export class RoomsHost{
       CREATE INDEX IF NOT EXISTS rooms_owner ON rooms(owner,principal,updated);
       CREATE INDEX IF NOT EXISTS rooms_ready ON rooms(state,expires);
       CREATE TABLE IF NOT EXISTS receipts(principal TEXT,id TEXT,digest TEXT,reply TEXT,PRIMARY KEY(principal,id));`);
+    if(this.hub)this.routes=new RoomRoutes(this.db,options.call);
     if(!options.manual)this.timer=setInterval(()=>this.tick(),1500).unref();
   }
   snapshot(owner=local){
@@ -149,7 +151,7 @@ export class RoomsHost{
         else change(room,operation,input);
       }
       if(operation==='create'||operation==='configure'){
-        room.bindings=Object.fromEntries(Object.entries(room.members).map(([id,m])=>[id,this.principal(m.account)]));
+        room.bindings=Object.fromEntries(Object.entries(room.members).map(([id,m])=>[id,m.account===''?'auto':this.principal(m.account)]));
       }
       if(operation==='remove'){
         // Only the archived record. A room folder may contain the user's
@@ -203,7 +205,7 @@ export class RoomsHost{
           this.inflight.delete(token);
         }
         for(const {r,owner,principal} of queue){
-          const capacity=limits.parallelism-this.inflight.size-starts.length;
+          const capacity=limits.parallelism-held.size-starts.length;
           if(capacity<=0)break;
           if(r.attempts>=r.budget&&!joining(r)){r.status='paused';this.save(r,owner,principal);continue}
           const selected=[];
@@ -212,7 +214,7 @@ export class RoomsHost{
             for(const run of runs(r)){
               try{
                 const account=r.members[run.role].account;
-                requireRoom(this.principal(owner)===principal&&this.principal(account)===r.bindings[run.role]);
+                requireRoom(this.principal(owner)===principal&&(account===''?r.bindings[run.role]==='auto':this.principal(account)===r.bindings[run.role]));
                 selected.push({r,run,owner,principal});
               }catch{finish(r,run.token,{error:'account'})}
             }
@@ -227,24 +229,66 @@ export class RoomsHost{
   }
   async launch({r,run,owner,principal}){
     const {token,role}=run,controller=new AbortController();
-    // A process suspended between committing a claim and dispatching it
-    // may have lost the lease. Never start work for a superseded attempt.
-    try{
+    // Check the durable lease again after every network wait. An old
+    // coordinator must not dispatch or cool down a replacement's account.
+    const leased=()=>{
       const row=this.db.query('SELECT expires,data FROM rooms WHERE id=? AND principal=?').get(r.id,principal);
-      if(!row||row.expires<=this.clock()||this.inflight.has(token))return;
-      const current=JSON.parse(row.data);
-      if(!runs(current).some(t=>t.token===token))return;
-      if(current.status==='stopping'||this.principal(owner)!==principal||
-          this.principal(r.members[role].account)!==r.bindings[role])return;
+      if(!row||row.expires<=this.clock()||this.principal(owner)!==principal)return;
+      const room=JSON.parse(row.data);
+      if(room.status!=='stopping'&&runs(room).some(t=>t.token===token))return room;
+    };
+    try{
+      if(this.inflight.has(token)||!leased()||
+          (r.members[role].account!==''&&this.principal(r.members[role].account)!==r.bindings[role]))return;
     }catch{return}
     this.inflight.set(token,controller);
     const timeout=setTimeout(()=>controller.abort(),deadline).unref();
-    let outcome=unknown;
+    let outcome=unknown,account=r.members[role].account||owner,worker;
+    const auto=this.routes&&r.members[role].account===''&&!run.integrate;
     try{
-      const job=assignment(r,run);
-      outcome=await (this.options.runner?this.options.runner(job,controller.signal):
-        this.hub?remote(this.hub.get(job.member.account),job,controller.signal):this.execute(job,controller.signal));
-    }catch{/* Delivery may have happened even if there is no reply. */}
+      // Keep the identities from the start of this attempt. A retry may
+      // drop an account, never add an unverified replacement.
+      let pool=auto?[...this.hub.values()].filter(p=>p.shared===true)
+        .map(profile=>({profile,worker:identity(profile)})):[];
+      const valid=({profile,worker})=>!controller.signal.aborted&&this.hub.get(owner)?.shared&&
+        identity(this.hub.get(owner))===principal&&this.hub.get(profile.id)===profile&&profile.shared&&identity(profile)===worker;
+      while(this.db&&!controller.signal.aborted){
+        outcome=unknown;
+        if(auto){
+          const candidates=await this.routes.candidates(pool.filter(valid),r.members[role].model,valid);
+          if(!this.db||controller.signal.aborted)break;
+          const next=this.db.transaction(()=>{
+            const room=leased(),now=this.clock();
+            if(!room)return;
+            const live=runs(room).find(t=>t.token===token);
+            const selected=this.routes.choose(candidates.filter(valid),now);
+            if(!selected)return null;
+            live.account=selected.profile.id;
+            this.routes.touch(selected.worker,now);
+            this.save(room,owner,principal);
+            return selected;
+          }).immediate();
+          if(!next){
+            if(next===null)outcome={error:candidates.some(c=>c.unsupported)?'model':'quota'};
+            break;
+          }
+          account=next.profile.id;
+          worker=next.worker;
+          pool=pool.filter(c=>c.profile.id!==account);
+        }else worker=this.principal(account);
+        const job=assignment(r,run);
+        job.member={...job.member,account};
+        outcome=await (this.options.runner?this.options.runner(job,controller.signal):
+          this.hub?remote(this.hub.get(account),job,controller.signal):this.execute(job,controller.signal));
+        if(outcome?.error!=='limited'||!this.db||controller.signal.aborted)break;
+        const retry=this.routes&&this.db.transaction(()=>{
+          if(!leased()||this.principal(account)!==worker)return false;
+          this.routes.touch(worker,this.clock(),true);
+          return auto;
+        }).immediate();
+        if(!retry)break;
+      }
+    }catch{outcome=unknown}
     finally{clearTimeout(timeout)}
     this.inflight.delete(token);
     if(!this.db)return;
@@ -255,7 +299,7 @@ export class RoomsHost{
         if(controller.signal.aborted)outcome={error:'timeout'};
         if(this.db.query('SELECT expires FROM rooms WHERE id=?').get(room.id).expires<=this.clock())outcome=unknown;
         try{
-          if(this.principal(owner)!==principal||this.principal(room.members[role].account)!==room.bindings[role])outcome=unknown;
+          if(this.principal(owner)!==principal||worker&&this.principal(account)!==worker)outcome=unknown;
         }catch{outcome=unknown}
         finish(room,token,outcome);
         this.save(room,owner,principal);

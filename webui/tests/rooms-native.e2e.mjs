@@ -8,10 +8,12 @@ import {once} from 'node:events';
 import {pluginClient,pluginTransport} from '../public/plugin-client.js';
 import assert from 'node:assert/strict';
 import {change,claim,createRoom,finish} from '../plugins/rooms/workflow.js';
+import {RoomsHost} from '../plugins/rooms/host.js';
 import {assignment,execute} from '../plugins/rooms/executor.js';
 
 const home=mkdtempSync(join(tmpdir(),'rooms-native-')),project=join(home,'repo');
 const calls=[],children=[];
+let rejection;
 async function launch(extra){
   const socket=createServer().listen(0,'127.0.0.1');await once(socket,'listening');
   const port=socket.address().port;socket.close();await once(socket,'close');
@@ -35,6 +37,11 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   if(new URL(req.url).pathname!=='/v1/responses')return new Response('unknown',{status:404});
   const body=await req.json();
   calls.push(body);
+  if(rejection){
+    const error=rejection;
+    rejection=null;
+    return Response.json({error},{status:429});
+  }
   const id='resp_'+calls.length;
   const text=JSON.stringify({decision:'pass',text:'Checked fixture'});
   const tool=!body.input.some(i=>i.type==='function_call_output');
@@ -127,7 +134,7 @@ try{
     assert.fail('Timed out waiting for room');
   }
   const parallel=await executeRoom({title:'Store',project,goal:'Implement two independent features',parallelism:2,budget:3,
-    members:{catalog:{name:'Catalog',account:'two'},cart:{name:'Cart'},lead:{name:'Acceptance'}},
+    members:{catalog:{name:'Catalog',account:'two'},cart:{name:'Cart',account:'one'},lead:{name:'Acceptance',account:'one'}},
     tasks:[{id:'search',member:'catalog',title:'Search',access:'write'},
       {id:'basket',member:'cart',title:'Basket',access:'write'},
       {id:'review',member:'lead',title:'Review both',dependsOn:['basket','search'],evidence:true}]});
@@ -176,7 +183,40 @@ try{
   assert(prompt.includes('校对'));
   assert.equal((await post(' '.repeat(2*1024*1024)+body)).status,503);
   assert.equal(calls.length,18);
-  console.log('Rooms passed with two workers, nine CLI turns, parallel features, integrated output and long multilingual handoff');
+  // Exercise both real worker endpoints with synthetic quota readings.
+  // The second worker must be able to open the same token's write checkout.
+  let clock=0;
+  const coordinator=new RoomsHost({clock:()=>clock,home:join(home,'dispatch'),codexHome:home,browseRoots:[home],
+    hub:new Map(profiles.map(p=>[p.id,p])),manual:true,call:async(p,method)=>method==='model/list'?
+      {data:[{model:'gpt-5.5'}]}:{signedIn:true,usage:{rateLimits:{
+        primary:{windowDurationMins:300,usedPercent:p.id==='one'?0:40},
+        secondary:{windowDurationMins:10080,usedPercent:0}}}}});
+  try{
+    const request=(operation,input)=>coordinator.rpc({id:'cage.rooms',apiVersion:1,operation,input,
+      expectedRevision:'1',expectedGeneration:coordinator.snapshot('one').entry.generation,
+      ...(operation==='room'?{action:'read'}:{action:'run',confirmed:true,requestId:randomUUID()})},'one').output;
+    for(const limited of [false,true]){
+      rejection=limited?{type:'usage_limit_reached',code:'usage_limit_reached',message:'Usage limit',plan_type:'plus',resets_in_seconds:180}:
+        {type:'rate_limit_error',message:'slow down'};
+      clock+=60000;
+      const before=calls.length;
+      const created=request('create',{title:'Routing',goal:'Apply change',project,budget:1,
+        members:{develop:{name:'Builder',model:'gpt-5.5'}},tasks:[{id:'build',title:'Build',member:'develop',access:'write'}]});
+      request('start',created);coordinator.tick();
+      const read=()=>request('room',{id:created.id});
+      assert.equal(read().run.account,undefined);
+      for(let i=0;i<400&&read().status==='running';i++)await Bun.sleep(100);
+      const result=read();
+      assert.equal(result.attempts,1);
+      assert.equal(result.history.length,1);
+      assert.equal(result.status,limited?'review':'blocked',JSON.stringify(result.history));
+      assert.equal(result.history[0].account,limited?'two':'one');
+      assert.equal(calls.length-before,limited?3:1);
+      if(limited)assert.equal(readFileSync(join(result.history[0].workspace,'sample.txt'),'utf8'),'replacement\n');
+      assert.equal(readFileSync(join(project,'sample.txt'),'utf8'),'original\n');
+    }
+  }finally{coordinator.close()}
+  console.log('Rooms passed with real workers, parallel handoff, quota failover and ordinary 429 isolation');
 }finally{
   for(const child of children.reverse()){
     child.kill('SIGTERM');

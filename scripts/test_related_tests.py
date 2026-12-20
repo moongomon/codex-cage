@@ -23,7 +23,8 @@ class Selection(unittest.TestCase):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
     def test_room_coordinator_and_task_editor(self):
-        for path in ("webui/plugins/rooms/editor.js", "webui/tests/resilience/rooms-config.test.js",
+        for path in ("webui/plugins/rooms/routing.js", "webui/public/account-quota.js", "webui/quota-events.js",
+                     "webui/plugins/rooms/editor.js", "webui/tests/resilience/rooms-config.test.js",
                      "webui/shared-conversations.js", "webui/public/browser-plugins.js",
                      "webui/tests/rooms-native.e2e.mjs", "webui/tests/rooms-config-refresh.e2e.mjs",
                      "webui/tests/resilience/rooms-uncertain.test.js"):

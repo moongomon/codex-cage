@@ -116,7 +116,9 @@ await temporary(async home=>{
       await write('configure',config);
       return read();
     };
+    let models=[{model:'fast',displayName:'Same'},{model:'deep',displayName:'Same'},{model:'fast'},{model:'--bad'}];
     const rpc=async(method,p)=>{
+      if(method==='model/list')return {data:models};
       if(method!=='host/cagePlugins')return;
       if(intercept&&p.operation!=='list'){
         const next=intercept;intercept=null;
@@ -131,7 +133,12 @@ await temporary(async home=>{
     await withPanel(rpc,async(first,calls)=>{
       const a=await editor(first);
       await a.field('Member name').first().fill('Local writer');
+      assert.equal(await a.field('Use account').first().inputValue(),'');
       await a.field('Use account').first().selectOption('peer');
+      const model=a.field('Default model').first();
+      assert.deepEqual(await model.locator('option').allTextContents(),['Default model','Same (fast)','Same (deep)']);
+      await model.selectOption('deep');
+      models=[{model:'fast'}];
       await a.field('Task instructions').last().fill('Check the release');
       await withPanel(rpc,async second=>{
         const b=await editor(second);
@@ -153,6 +160,8 @@ await temporary(async home=>{
       const saved=await read();
       assert.equal(saved.members.writer.name,'Local writer');
       assert.equal(saved.members.writer.account,'peer');
+      assert.equal(saved.members.writer.model,'deep');
+      assert.equal(saved.members.lead.account,'');
       assert.equal(saved.tasks[1].instructions,'Check the release');
       assert.equal(saved.budget,40);
       assert.equal(saved.history.length,2);

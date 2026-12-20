@@ -137,6 +137,7 @@ export function claim(r,now,capacity=r.parallelism){
 function record(r,run,outcome){
   const {token,role,task,discussion,integrate}=run;
   const entry={role,token,task,discussion,integrate};
+  if(run.account)entry.account=run.account;
   const {base,text,decision,artifact,workspace,commands,usage}=outcome;
   let error=r.status==='stopping'?'interrupted':outcome.error;
   if(!error&&(!base||r.base&&r.base!==base))error='baseline';

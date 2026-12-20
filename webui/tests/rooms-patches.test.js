@@ -17,7 +17,7 @@ const features=[
   {id:'search',title:'Search',member:'alpha',access:'write'},
   {id:'export',title:'Export',member:'beta',access:'write'}
 ];
-const members={alpha:{name:'Ada'},beta:{name:'Lee',account:'peer'}};
+const members={alpha:{name:'Ada',account:'owner'},beta:{name:'Lee',account:'peer'}};
 const pass={decision:'pass',text:'Done'};
 const patch=entry=>join(dirname(entry.workspace),'candidate.patch');
 

@@ -1,3 +1,4 @@
+import {validModel} from './validation.js';
 import {assignAvatars} from './identity.js';
 import {avatarPicker} from './avatars.js';
 import {node,button,field,choice} from '../../public/panel-kit.js';
@@ -40,7 +41,7 @@ function edited(title,data,key,max,update,type='text'){
 
 // Temporary form state lives only in this panel. References use stable IDs,
 // so renaming a participant or task cannot silently reroute an assignment.
-export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,cancel}){
+export function roomEditor({body,alert,index,t,models,cwd,template,editing,write,warn,cancel}){
   let members={},tasks=[],dirty=false,serial=0;
   const name=field('Room name',editing?template.title:''),goal=field('Project goal',editing?template.goal:'','textarea');
   const project=field('Git project root',template?.project??cwd);
@@ -59,7 +60,7 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
   const newID=prefix=>{let id;do{id=prefix+(++serial)}while(Object.hasOwn(members,id)||tasks.some(x=>x.id===id));return id};
   const addMember=button('Add member',()=>{
     if(Object.keys(members).length>=limits.members)return;
-    members[newID('m')]={name:'',account:index.owner};dirty=true;draw();cards.lastChild.querySelector('input').focus();
+    members[newID('m')]={name:'',account:''};dirty=true;draw();cards.lastChild.querySelector('input').focus();
   },warn);
   const addTask=button('Add task',()=>{
     if(tasks.length>=limits.tasks)return;
@@ -87,7 +88,15 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
       select.setAttribute('aria-invalid',String(!allowed.has(task.reworkTo)));
     }
   }
+  const modelChoices=[];
+  let catalog;
+  function refreshModels(){
+    if(catalog===models())return;
+    catalog=models();
+    for(const update of modelChoices)update();
+  }
   function draw(){
+    modelChoices.length=0;catalog=null;
     assignAvatars(members);
     references.clear();cards.replaceChildren();taskList.replaceChildren();
     const ids=Object.keys(members);
@@ -95,12 +104,31 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
     addMember.hidden=ids.length>=limits.members;addTask.hidden=tasks.length>=limits.tasks;
     for(const id of ids){
       const m=members[id],card=node('section');
-      const account=rawChoice('Use account',index.accounts.map(a=>[a.id,a.name||t('Current account')]),m.account);
+      const accounts=[['','Automatic by quota'],...index.accounts.map(a=>[a.id,a.name||'Current account'])];
+      if(m.account&&!index.accounts.some(a=>a.id===m.account))accounts.push([m.account,'Account unavailable or changed.']);
+      const account=rawChoice('Use account',accounts,m.account);
+      for(const option of account.options)if(!index.accounts.find(a=>a.id===option.value)?.name)delete option.dataset.i18nIgnore;
+      const model=choice('Default model',[],null);
+      model.onchange=()=>{m.model=model.value};
+      modelChoices.push(()=>{
+        const choices=new Map([['','Default model']]);
+        for(const item of models()??[]){
+          if(validModel(item?.model)&&!choices.has(item.model))
+            choices.set(item.model,item.displayName&&item.displayName!==item.model?item.displayName+' ('+item.model+')':item.model);
+        }
+        if(m.model&&!choices.has(m.model))choices.set(m.model,m.model);
+        model.replaceChildren(...Array.from(choices,([value,title])=>{
+          const option=new Option(title,value);
+          if(value)option.dataset.i18nIgnore='';
+          return option;
+        }));
+        model.value=m.model??'';
+      });
       account.onchange=()=>{m.account=account.value};
       const effort=choice('Default effort',[['','Default effort'],['low','Low'],['medium','Medium'],['high','High'],['xhigh','Extra high']],m.effort);
       effort.onchange=()=>{m.effort=effort.value};
       card.append(avatarPicker(m,members,()=>{dirty=true}),grid(edited('Member name',m,'name',48,()=>rename('m'+id)),label('Use account',account),
-        edited('Default model',m,'model',80),label('Default effort',effort)),
+        label('Default model',model),label('Default effort',effort)),
         edited('Role instructions',m,'instructions',1500,null,'textarea'),
         row(button('Remove member',()=>{
           delete members[id];
@@ -147,12 +175,13 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
         },warn)));
       taskList.append(card);
     }
+    refreshModels();
     updateReworkOptions();
   }
   function asTeam(source,preset){
     const translated=!!preset;
     const members=Object.fromEntries(Object.entries(source.members).map(([id,m])=>[id,
-      translated?{name:t(m),account:index.owner}:{...m,name:m.name||t(presets.delivery.members[id]??id)}]));
+      translated?{name:t(m),account:''}:{...m,name:m.name||t(presets.delivery.members[id]??id)}]));
     const tasks=source.tasks.map(task=>({...task,title:translated?t(task.title):task.title,
       instructions:translated?t(task.instructions??''):task.instructions,dependsOn:[...task.dependsOn??[]],
       reworkTo:task.reworkTo??task.id,evidence:task.evidence??false,access:task.access??'read'}));
@@ -180,9 +209,9 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
     function invalid(message){alert.textContent=message;taskPanel.open=true}
     for(const el of [name,goal,budget,parallel])if(!el.value.trim()||!el.reportValidity()){el.focus();return}
     const people=Object.values(members);
-    if(!people.length||people.some(m=>!m.name?.trim()||['all','所有人','全体成员'].includes(m.name.trim().normalize('NFKC').toLowerCase())||!index.accounts.some(a=>a.id===m.account))||
+    if(!people.length||people.some(m=>!m.name?.trim()||['all','所有人','全体成员'].includes(m.name.trim().normalize('NFKC').toLowerCase())||m.account&&!index.accounts.some(a=>a.id===m.account))||
       new Set(people.map(m=>m.name.trim().normalize('NFKC').toLowerCase())).size!==people.length){
-      team.open=true;return invalid('Choose accounts and unique names for all members.');
+      team.open=true;return invalid('Give each member a unique name and check any fixed accounts.');
     }
     if(tasks.some(x=>!x.title.trim()||!members[x.member]))return invalid('Give each task a title and a member.');
     if(!project.value.trim()&&tasks.some(x=>x.access!=='read'||x.evidence))return invalid('Attach a Git project for writes or command evidence.');
@@ -206,11 +235,18 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
   body.replaceChildren(review,grid(label('Room name',name),label('Git project root',project)),label('Project goal',goal),
     group('room-presets',label('Room preset',layout),apply),
     group('room-settings',label('Collaboration',mode),label('Execution budget',budget),label('Concurrent tasks',parallel)),team,taskPanel,
+    node('small','Automatic routing balances work across shared accounts and switches on quota exhaustion. Choose a fixed account to opt out.'),
     node('small','Each run uses Codex quota. A shared team needs the same Git project and parent directory on all selected accounts.'),
     node('small','Leave the project empty for text-only work. Git changes stay in separate checkouts.'),
     group('room-line room-save',submit,...(cancel?[button('Cancel',cancel,warn)]:[])));
   body.scrollTop=0;
-  if(!editing){name.focus();return {}}
+  if(!editing){
+    name.focus();
+    return {refreshModels,refreshAccounts(list){
+      if(index.owner!==list.owner||JSON.stringify(index.accounts)===JSON.stringify(list.accounts))return;
+      index=list;draw();
+    }};
+  }
 
   function lock(message){
     submit.hidden=review.hidden=true;
@@ -257,5 +293,5 @@ export function roomEditor({body,alert,index,t,cwd,template,editing,write,warn,c
       'Latest configuration loaded. Review your draft before saving.';
     draw();
   }
-  return {id:template.id,lock,refresh};
+  return {id:template.id,lock,refresh,refreshModels};
 }

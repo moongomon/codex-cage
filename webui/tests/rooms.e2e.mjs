@@ -30,6 +30,12 @@ await temporary(async home=>{
       await panel.locator('textarea[aria-label="Project goal"]').fill('Build the fixture');
       await panel.locator('summary').filter({hasText:'Team settings'}).click();
       await panel.locator('input[aria-label="Member name"]').first().fill('Test & design');
+      const accounts=panel.locator('select[aria-label="Use account"]');
+      assert.deepEqual(await accounts.evaluateAll(rows=>rows.map(el=>el.value)),['','','','']);
+      const models=panel.locator('select[aria-label="Default model"]');
+      assert.equal(await models.count(),4);
+      assert.equal(await panel.locator('input[aria-label="Default model"]').count(),0);
+      await models.nth(2).selectOption('model');
       const picker=panel.locator('.room-picker').first();
       await picker.locator('summary').click();
       const choices=picker.locator('.room-faces button');
@@ -54,6 +60,8 @@ await temporary(async home=>{
       await panel.locator('.room-composer button').click();
       await panel.getByText('<b>Developer</b> test',{exact:true}).waitFor();
       assert.equal(jobs[0].run.discussion,true);
+      assert.equal(jobs[0].member.model,'model');
+      assert.equal(jobs[0].member.account,'local');
       assert.equal(await panel.locator('.room-agent .room-avatar').getAttribute('src'),portraits[2]);
       await action('start');
       await panel.locator('[data-operation=accept]').waitFor({timeout:12000});
@@ -96,7 +104,10 @@ await temporary(async home=>{
 // Build a workflow without relying on any built-in member or task IDs.
 await temporary(async home=>{
   const jobs=[],waiting=[];
-  const host=new WorkstationPlugins({home,codexHome:home,browseRoots:[home],runner:async job=>{
+  const hub=new Map(['local','peer'].map(id=>[id,{id,name:id,shared:true,secret:crypto.randomUUID()}]));
+  const call=async(p,method)=>method==='model/list'?{data:[{model:'model'}]}:{signedIn:true,usage:{rateLimits:{
+    primary:{windowDurationMins:300,usedPercent:p.id==='peer'?0:60},secondary:{windowDurationMins:10080,usedPercent:0}}}};
+  const host=new WorkstationPlugins({home,codexHome:home,browseRoots:[home],hub,call,runner:async job=>{
     jobs.push(job);
     if(jobs.length<=2)await new Promise(resolve=>waiting.push(resolve));
     return {base:'conversation',decision:'pass',text:'Report from '+job.member.name};
@@ -133,6 +144,7 @@ await temporary(async home=>{
       for(const name of ['One','Two','Reviewer']){
         await click('Add member');await field('Member name').last().fill(name);
       }
+      for(const option of await field('Default model').all())await option.selectOption('model');
       for(const title of ['Find sources','Estimate costs','Synthesis']){
         await click('Add task');
         await field('Task title').last().fill(title);
@@ -154,7 +166,10 @@ await temporary(async home=>{
       await click('Create room');
       await action('start').click();
       await action('pause').waitFor();
+      await panel.locator('.room-progress .room-meta').filter({hasText:'peer'}).waitFor({state:'attached'});
       assert.deepEqual(jobs.map(j=>j.member.name),['Source editor','Two']);
+      assert.deepEqual(jobs.map(j=>j.member.account),['peer','local']);
+      assert(jobs.every(j=>j.member.model==='model'));
       assert.equal(await panel.locator('.room-board .current').count(),2);
       waiting[1]();
       await panel.getByText('Report from Two',{exact:true}).waitFor();
@@ -162,6 +177,7 @@ await temporary(async home=>{
       waiting[0]();
       await action('accept').waitFor();
       assert.equal(jobs[2].spec.title,'Synthesis');
+      assert.equal(await panel.locator('article').filter({hasText:'Report from Source editor'}).getByText('peer',{exact:true}).count(),1);
       assert.deepEqual(Object.keys(jobs[2].delivered),jobs.slice(0,2).map(j=>j.spec.id));
       await panel.locator('.room-revision').selectOption({label:'Cost analysis'});
       await field('Room message').fill('Include operating costs');

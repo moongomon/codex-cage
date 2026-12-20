@@ -25,9 +25,18 @@ Enter a room name and goal. Select a **Room preset** and click **Apply preset** 
 
 In a new room, **Open discussion** and **Blank room** clear the inherited working directory. Switching presets preserves a path you entered or cleared manually. Clear **Git project root** for text-only work. File changes and command evidence require a Git repository with a commit. Use an absolute path or one beginning with `~/`. The project and its writable parent must be within the workstation's approved browse roots. The first valid report pins the baseline. Uncommitted changes and untracked dependencies stay out of the checkout.
 
+## Automatic account selection
+
+New members use **Automatic by quota**. Standalone and private accounts stay on the current worker. In shared rooms the gateway checks sign-in, account health and quota at dispatch. If you select a model, the worker must list it. The model menu comes from the current workstation. Refresh the room to reload the menu. A saved choice remains visible if it leaves the catalog.
+
+- The first assignment uses the same ranking as **Open as the user with the most quota**. Remaining five-hour quota determines the score, capped when weekly quota falls below 15.65%.
+- Across rooms, workers with fewer active assignments take priority. At equal load, workers used for automatic assignments in the last 15 seconds go last, oldest first. Quota breaks ties.
+- A confirmed quota rejection before work starts triggers a fresh check of the remaining workers. Each account gets at most one try per assignment. The rejected worker sits out automatic selection for 60 seconds. If none qualifies, the room shows the reason and waits. Ordinary rate limits, lost replies and runs with prior activity never trigger automatic replay.
+- History shows the worker selected for automatic assignments. Pinning a member to an account disables automatic routing and switching for that member. Existing rooms keep their assignments until you edit the configuration.
+
 ## Example with two parallel features
 
-1. Apply **Parallel features** and set **Concurrent tasks** to 2. Under **Team settings**, rename the members Search developer, Export developer and QA lead. Choose accounts, models, reasoning effort and role instructions. Blank model and effort fields use the executing CLI's defaults.
+1. Apply **Parallel features** and set **Concurrent tasks** to 2. Under **Team settings**, rename the members Search developer, Export developer and QA lead. Leave **Use account** on **Automatic by quota**. Optionally select a model and reasoning effort from the lists and add role instructions. The default options use the executing CLI's defaults.
 2. In **Task flow**, configure the following tasks. Include acceptance criteria in each task's instructions. For example, the export should contain only matching rows. Select prerequisites using checkboxes. Renaming a task updates its references.
 
 | Task | Assigned member | Prerequisites | File access | Return on rework |

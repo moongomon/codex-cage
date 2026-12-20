@@ -1,3 +1,4 @@
+import {usageLimit} from '../../quota-events.js';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {dirname,join} from 'node:path';
@@ -90,6 +91,17 @@ function environment(){
   const allowed=['PATH','HOME','CODEX_HOME','LANG','LC_ALL','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','SSL_CERT_FILE','SSL_CERT_DIR','TERM','USER','LOGNAME'];
   return Object.fromEntries(allowed.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
 }
+// A worker may release its checkout for another account only if the
+// terminal quota rejection precedes all items. Truncated output, an
+// ordinary 429, tool activity and interrupted processes are not proof.
+export function quotaRejection(output){
+  try{
+    const events=output.toString().trim().split('\n').map(line=>JSON.parse(line));
+    const last=events.pop();
+    return last?.type==='turn.failed'&&usageLimit(last.error)&&events.every(e=>
+      e.type==='thread.started'||e.type==='turn.started'||e.type==='error'&&usageLimit(e));
+  }catch{return false}
+}
 function command(bin,args,cwd,signal,input='',limit=maxPatch){
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
@@ -108,6 +120,8 @@ function command(bin,args,cwd,signal,input='',limit=maxPatch){
     child.stdin.end(input);
     child.on('close',code=>{
       signal.removeEventListener('abort',kill);
+      if(bin==='codex'&&code===1&&!signal.aborted&&!overflow&&quotaRejection(Buffer.concat(chunks)))
+        return reject(Object.assign(Error('Usage limit'),{reason:'limited'}));
       if(signal.aborted||overflow||code!==0)reject(Object.assign(Error('Room process failed'),
         {exitCode:code,reason:overflow?'limit':bin==='git'?'project':'execution'}));
       else resolve(Buffer.concat(chunks));
@@ -206,7 +220,12 @@ export async function execute(job,{browseRoots,home},signal,agent=codex){
       git:(...args)=>git(workspace,...args),
       apply:patch=>command('git',['apply','--cached','--binary','-'],workspace,signal,patch)});
     retain=run.integrate||access==='write'||access==='append';
-    const report=run.integrate?{decision:'pass',text:'Integrated patches'}:await agent(job,workspace,signal);
+    let report;
+    try{report=run.integrate?{decision:'pass',text:'Integrated patches'}:await agent(job,workspace,signal)}
+    catch(error){
+      if(error.reason==='limited')retain=false;
+      throw error;
+    }
     signal.throwIfAborted();
     let artifact;
     if(!run.integrate&&access!=='write'){

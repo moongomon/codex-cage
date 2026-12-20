@@ -1,4 +1,4 @@
-import {orderedAccounts,quotaScore} from './public/account-quota.js';
+import {orderedAccounts,continuationScore} from './public/account-quota.js';
 import {forwardModelFields} from './public/model-params.js';
 
 const instruction='请在这个会话继续用户尚未完成的请求。先核对交接历史、工作区和已有结果，避免重复执行已完成的操作。仍需用户确认的事项请继续等待确认；任务已完成时只汇报结果。';
@@ -164,7 +164,7 @@ export class AutoContinue {
   }
   async candidate(profile){
     const data=await this.hub.call(profile,'host/continuation',{},AbortSignal.timeout(12000));
-    return data?.signedIn===true&&!data.health?quotaScore(data.usage):0;
+    return continuationScore(data);
   }
   async tick(){
     const jobs=this.db.query("SELECT * FROM auto_continue WHERE status IN ('watching','checking','uncertain','rechecking','stopping','switching')").all();

@@ -16,6 +16,7 @@ export function clean(s,max){
 const optional=(s,max)=>s==null||s===''?'':clean(s,max);
 const identifier=id=>typeof id==='string'&&/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/.test(id)&&
   !(id in Object.prototype)&&!['user','note','all','revision','system'].includes(id);
+export const validModel=value=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(value);
 export function team(input,accounts,owner,legacy=false){
   requireRoom(input&&typeof input==='object'&&!Array.isArray(input));
   if(legacy)fields(input,Object.keys(presets.delivery.members));
@@ -26,10 +27,10 @@ export function team(input,accounts,owner,legacy=false){
     requireRoom(identifier(id));
     const m=legacy?input[id]??{}:input[id];
     fields(m,['name','instructions','account','model','effort','avatar']);
-    const account=m.account??owner;
-    requireRoom(accounts.includes(account),'plugin_forbidden');
+    const account=m.account??'';
+    requireRoom(account===''||accounts.includes(account),'plugin_forbidden');
     const model=m.model??'',effort=m.effort??'';
-    requireRoom(typeof model==='string'&&/^(?:[a-zA-Z0-9][a-zA-Z0-9._-]{0,79})?$/.test(model)&&
+    requireRoom((model===''||validModel(model))&&
       ['','low','medium','high','xhigh'].includes(effort));
     const name=legacy?optional(m.name,48):clean(m.name,48);
     const key=name.normalize('NFKC').toLowerCase();

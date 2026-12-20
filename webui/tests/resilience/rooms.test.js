@@ -1,3 +1,5 @@
+import {Database} from 'bun:sqlite';
+import {RoomRoutes} from '../../plugins/rooms/routing.js';
 import {test} from 'bun:test';
 import {randomUUID} from 'node:crypto';
 import {check,fc,fault,generated,rules,temporary} from './support.js';
@@ -189,9 +191,9 @@ test('graph: 49 room states, 882 edges and 15876 adjacent pairs',async()=>{
   },{pairs:true});
 },30000);
 
-function featureRoom(account='local'){
+function featureRoom(account='local',owner='local'){
   return {...data,budget:4,parallelism:2,
-    members:{backend:{name:'Server'},frontend:{name:'Client',account},audit:{name:'Review'}},
+    members:{backend:{name:'Server',account:owner},frontend:{name:'Client',account},audit:{name:'Review'}},
     tasks:[
       {id:'api',title:'API',member:'backend',access:'write'},
       {id:'ui',title:'UI',member:'frontend',access:'write'},
@@ -218,12 +220,12 @@ fault('a damaged active room cannot prevent another owner from dispatching after
   const hub=new Map(['one','two'].map(id=>[id,{id,name:id,shared:true,secret:id}]));
   const h=host(dir,{hub,clock:()=>time,runner});
   try{
-    const damaged=request(h,'create',featureRoom('one'),'one');
+    const damaged=request(h,'create',featureRoom('one','one'),'one');
     request(h,'start',damaged,'one');h.tick();
     check.equal(calls.length,2);
     h.db.query("UPDATE rooms SET data=json_remove(data,'$.results') WHERE id=?").run(damaged.id);
     time+=46000;
-    const other=request(h,'create',featureRoom('two'),'two');
+    const other=request(h,'create',featureRoom('two','two'),'two');
     request(h,'start',other,'two');h.tick();
     check.equal(calls.length,4);
     check.deepEqual(calls.slice(2).map(c=>c.job.member.account),['two','two']);
@@ -296,7 +298,7 @@ fault('worker replacement invalidates an outstanding reply and cannot inherit ro
   let h=open();
   const key=randomUUID(),receipt=(owner,requestId)=>h.rpc({...base,action:'receipt',requestId},owner).receipt;
   try{
-    const row=request(h,'create',featureRoom('peer'),'owner',key);
+    const row=request(h,'create',featureRoom('peer','owner'),'owner',key);
     const room=()=>read(h,row.id,'owner');
     check.deepEqual(receipt('peer',key),{requestId:key,outcome:'unknown'});
     const other=request(h,'create',data,'peer',key),untouched=read(h,other.id,'peer');
@@ -485,3 +487,142 @@ fault('a returning coordinator releases old workers when its peer recovered the 
     for(const row of next)check.equal(read(h,row.id).stage,'check');
   }finally{h.close()}
 }));
+
+const quota=(remaining,weekly=100)=>({signedIn:true,usage:{rateLimits:{
+  primary:{windowDurationMins:300,usedPercent:100-remaining},
+  secondary:{windowDurationMins:10080,usedPercent:100-weekly}}}});
+const directory=(...ids)=>new Map(ids.map(id=>[id,{id,name:id,secret:randomUUID(),shared:id!=='private'}]));
+function enqueue(h,count=1,member={}){
+  const row=request(h,'create',{...data,parallelism:4,members:{author:{name:'Writer',...member}},
+    tasks:Array.from({length:count},(_,i)=>({id:'job'+i,title:'Write',member:'author'}))});
+  request(h,'start',row);
+  return row.id;
+}
+fault('parallel rooms share probes, spread repeated roles and retain their own results after restart',()=>temporary(async dir=>{
+  const hub=directory('local','best','next','private','offline','sick','logout','wrong'),probes=[],jobs=[];
+  const call=async(p,method)=>{
+    probes.push([p.id,method]);
+    if(method==='model/list')return {data:[{model:p.id==='wrong'?'other':'chosen'}]};
+    if(p.id==='offline')throw Error('connection lost');
+    if(p.id==='sick')return {...quota(100),health:{reason:'unhealthy'}};
+    if(p.id==='logout')return {...quota(100),signedIn:false};
+    return p.id==='local'?quota(100,1):quota({best:95,next:90}[p.id]??100);
+  };
+  let now=0;
+  const open=()=>host(dir,{hub,call,clock:()=>now,runner:job=>new Promise(reply=>jobs.push({job,reply}))});
+  let h=open();
+  try{
+    const ids=[enqueue(h,2,{model:'chosen'}),enqueue(h,2,{model:'chosen'})];
+    h.tick();h.tick();await wait();
+    check.deepEqual(jobs.map(j=>j.job.member.account),['best','next','local','best']);
+    check.equal(probes.length,11);
+    check.equal(probes.some(([id])=>id==='private'),false);
+    for(const {reply} of jobs.slice().reverse())reply(report());
+    await wait();h.close();h=open();
+    for(const [i,id] of ids.entries()){
+      const room=read(h,id);
+      check.equal(room.members.author.account,'');
+      check.equal(room.status,'review');
+      check.deepEqual(new Set(Object.values(room.results)),new Set(jobs.slice(i*2,i*2+2).map(j=>j.job.run.token)));
+      check.throws(()=>read(h,id,'best'),{code:'plugin_forbidden'});
+    }
+    enqueue(h,1,{model:'chosen'});h.tick();await wait();
+    check.equal(jobs[4].job.member.account,'next');
+    jobs[4].reply(report());await wait();
+    now+=15000;
+    enqueue(h,1,{model:'chosen'});h.tick();await wait();
+    check.equal(jobs[5].job.member.account,'best');
+    jobs[5].reply(report());await wait();
+  }finally{h.close()}
+}));
+
+fault('a late quota rejection cannot cool down an account or replay an expired assignment',()=>temporary(async dir=>{
+  let now=0;
+  const hub=directory('local','best'),calls=[];
+  const open=()=>host(dir,{hub,clock:()=>now,call:p=>quota(p.id==='best'?95:10),
+    runner:job=>new Promise(reply=>calls.push({job,reply}))});
+  const a=open(),b=open();
+  try{
+    const id=enqueue(a);a.tick();await wait();
+    now=50000;b.tick();
+    check.equal(read(b,id).status,'unknown');
+    now+=65000;calls[0].reply({error:'limited'});await wait();
+    check.equal(calls.length,1);
+    const second=enqueue(b);b.tick();await wait();
+    check.equal(calls[1].job.member.account,'best');
+    calls[1].reply(report());await wait();
+    check.equal(read(b,second).status,'review');
+    check.equal(read(a,id).status,'unknown');
+  }finally{a.close();b.close()}
+}));
+
+fault('only a confirmed quota rejection can switch, with fresh eligibility and bounded attempts',()=>temporary(async dir=>{
+  let now=0;
+  const hub=directory('local','first','second'),sent=[];
+  let outcome='limited',withdraw=false;
+  const h=host(dir,{hub,clock:()=>now,call:p=>quota(({local:10,first:90,second:withdraw?0:60})[p.id]),
+    runner:job=>{
+      sent.push(job.member.account);
+      if(outcome==='disconnect')throw Error('lost response');
+      if(outcome==='pass')return report();
+      withdraw=true;
+      return {error:outcome};
+    }});
+  try{
+    const id=enqueue(h);h.tick();await wait();
+    check.deepEqual(sent,['first','local']);
+    check.equal(read(h,id).error,'quota');
+    check.equal(read(h,id).attempts,1);
+    outcome='disconnect';now+=60000;edit(h,id,'retry');h.tick();await wait();
+    check.deepEqual(sent,['first','local','first']);
+    check.equal(read(h,id).status,'unknown');
+    outcome='pass';edit(h,id,'retry');h.tick();await wait();
+    check.equal(read(h,id).status,'review');
+    check.equal(sent.length,4);
+    outcome='limited';
+    const fixed=enqueue(h,1,{account:'first'});h.tick();await wait();
+    check.equal(read(h,fixed).error,'limited');
+    check.equal(sent.length,5);
+  }finally{h.close()}
+}));
+
+function withRoutes(run){
+  const db=new Database(':memory:');
+  db.exec('CREATE TABLE rooms(state TEXT,expires INTEGER,data TEXT)');
+  try{return run(new RoomRoutes(db),db)}finally{db.close()}
+}
+const ranked=scores=>scores.map((score,i)=>({score,profile:{id:String(i)},worker:String(i)}));
+generated('bursts across arbitrary quota rankings distribute at most one extra request per eligible account',
+  fc.array(fc.integer({min:0,max:100}),{minLength:1,maxLength:16}),scores=>withRoutes((routes,db)=>{
+    const options=ranked(scores),counts=scores.map(()=>0);
+    for(let i=0;i<64;i++){
+      const selected=routes.choose(options,i);
+      if(!scores.some(Boolean)){check.equal(selected,undefined);break}
+      if(!i)check.equal(+selected.worker,scores.indexOf(Math.max(...scores)));
+      check(scores[selected.worker]>0);
+      counts[selected.worker]++;
+      routes.touch(selected.worker,i);
+      const eligible=counts.filter((_,j)=>scores[j]);
+      check(Math.max(...eligible)-Math.min(...eligible)<=1);
+    }
+    check(db.query('SELECT count(*) n FROM room_routes').get().n<=scores.length);
+  }));
+
+test('graph: quota routing through recent use, cooldown and recovery, 12 edges and 48 pairs',async()=>{
+  // Relative to a continuously available second choice, only the top
+  // account changes state. Dispatching it while limited is unreachable.
+  const states=['ready','recent','limited'],actions=['use','limit','burstEnd','reset'];
+  await traverse('ready',states,actions,(trace,step)=>withRoutes(routes=>{
+    let state='ready',now=0;
+    for(const action of trace){
+      const from=state;
+      if(action==='use'&&state!=='limited'){routes.touch('0',now);state='recent'}
+      if(action==='limit'){routes.touch('0',now,true);state='limited'}
+      if(action==='burstEnd'){now+=15000;if(state==='recent')state='ready'}
+      if(action==='reset'){now+=60000;state='ready'}
+      check.equal(routes.choose(ranked([100,10]),now).worker,state==='ready'?'0':'1');
+      check.equal(routes.choose(ranked([100,0]),now)?.worker,state==='limited'?undefined:'0');
+      step({action,from,to:state});
+    }
+  }),{pairs:true});
+});

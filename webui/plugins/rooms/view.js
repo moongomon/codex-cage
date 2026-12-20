@@ -20,6 +20,8 @@ const labels={plan:'Planner',develop:'Developer',test:'Tester',verify:'Verifier'
 const errors={conflict:'Patches conflict. Review the affected task and request a revision.',baseline:'Different project commits. Check the shared project and retry.',
   blocked:'A member needs your input.',artifact:'The candidate patch or tracked files changed. Review the delivery and request a revision.',
   project:'Check the Git root, committed HEAD, parent directory permissions and available disk space.',
+  model:'No available shared account could confirm support for this model.',
+  quota:'No shared account with available quota could be verified.',limited:'Account quota exhausted.',
   account:'Account unavailable or changed.',format:'The model did not provide a valid report.',
   evidence:'The report has no successful command evidence.',empty:'No code changes were delivered.',
   execution:'Codex could not complete the run. Check login, model and quota.',limit:'Output exceeded the size limit.'};
@@ -64,6 +66,7 @@ function historyItem(entry,room,locale,currentPatches){
   el.append(content);
   const task=entry.taskTitle??room.tasks.find(t=>t.id===entry.task)?.title;
   if(task)header.append(uiValue(task));
+  if(entry.account)header.append(meta('Use account',entry.account));
   if(entry.target){
     const recipient=entry.recipient??room.members[entry.target]?.name;
     header.append(recipient&& !['all','note','revision'].includes(entry.target)?uiValue(recipient):node('span',labels[entry.target]));
@@ -207,6 +210,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       if(id&&operation==='remove'){current=null;id=undefined;body.replaceChildren()}
       await refresh(id||current?.id,true);
     }
+    let roomModels;
     function newRoom(template,editing=false){
       if(!index||busy)return;
       const previous=current;
@@ -215,7 +219,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       remember(null);showRecent();
       body.classList.remove('chat');
       session++;loading=false;current=null;alert.replaceChildren();selector.value='';
-      editor=roomEditor({body,alert,index,t,template,editing,write,warn,cwd:state.active?.cwd??state.workspaceContext?.cwd??'',
+      editor=roomEditor({body,alert,index,t,models:()=>roomModels??state.models,template,editing,write,warn,cwd:state.active?.cwd??state.workspaceContext?.cwd??'',
         cancel:()=>{if(busy)return;if(!previous){close(true);return}editor=null;alert.replaceChildren();body.replaceChildren();remember(previous.id);void refresh(previous.id,true)}});
     }
     function render(room){
@@ -248,7 +252,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
         const card=node('section',null,working?'current':'');
         card.append(box('room-person',face(m.avatar),uiValue(displayName(role))));
         const account=index.accounts.find(a=>a.id===m.account);
-        card.append(box('room-meta',account?.name?uiValue(account.name):node('span',account?'Current account':'Account unavailable or changed.'),
+        card.append(box('room-meta',m.account===''?node('span','Automatic by quota'):account?.name?uiValue(account.name):node('span',account?'Current account':'Account unavailable or changed.'),
           m.model?uiValue(m.model):node('span','Default model')));
         if(active.some(a=>a.discussion&&a.role===role))card.append(node('small','Read-only discussion'));
         for(const task of tasks.filter(task=>task.member===role)){
@@ -428,7 +432,8 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
           const date=new Date(item.started);
           const task=tasks.find(t=>t.id===item.task);
           progress.append(line(item.integrate?node('strong','Patch integration'):uiValue(displayName(item.role)),
-            task?uiValue(task.title):node('span',''),node('span','Started at'),
+            task?uiValue(task.title):node('span',''),
+            ...(item.account?[meta('Use account',item.account)]:[]),node('span','Started at'),
             uiValue(date,date.toLocaleString(i18n.locale,{hour12:false})),meta('Execution ID',item.token)));
         }
         controls.append(progress);
@@ -450,6 +455,16 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       const token=session,entry=catalog.entry;
       loading=true;
       editor?.lock?.('Refreshing configuration…');
+      if(force&&editor){
+        // A failed catalog request must not block configuration recovery
+        // or replace the main composer's model selection.
+        void rpc('model/list',{limit:200}).then(result=>{
+          if(fresh(token)&&editor&&Array.isArray(result?.data)){
+            roomModels=result.data;
+            editor.refreshModels();
+          }
+        }).catch(()=>{});
+      }
       try{
         const list=await api.read(entry,'list',{});
         if(!fresh(token)||busy)return;
@@ -468,7 +483,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
         if(editor){
           // A new room (including one copied from a template) has no saved
           // version. Only refresh the exact room being edited.
-          if(!editor.id)return;
+          if(!editor.id)return editor.refreshAccounts(list);
           if(!list.rooms.some(r=>r.id===editor.id))return editor.lock('This room is unavailable. Choose another room.');
           const room=await api.read(entry,'room',{id:editor.id});
           if(!fresh(token)||busy)return;
@@ -531,14 +546,14 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       if(!restore&&!history.state?.cageRoom)history.pushState({...history.state,cageRoom:id||true},'');
       sidebar.setAttribute('aria-current','page');
       if(current&&current.id===id&&!editor){body.querySelector('textarea')?.focus();return}
-      session++;loading=busy=false;editor=current=null;
+      session++;loading=busy=false;editor=current=null;roomModels=undefined;
       body.replaceChildren();log.replaceChildren();alert.replaceChildren();
       title.removeAttribute('data-i18n-ignore');title.textContent='Agent rooms';
       remember(id);showRecent();
       selector.focus({preventScroll:true});
       void refresh(id,true);
       clearInterval(timer);
-      timer=setInterval(()=>{if(!editor&&!document.hidden)void refresh()},2000);
+      timer=setInterval(()=>{if(!document.hidden){if(editor)editor.refreshModels();else void refresh()}},2000);
     }
     function restorePane(){
       const id=history.state?.cageRoom;

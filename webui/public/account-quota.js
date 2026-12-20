@@ -23,3 +23,9 @@ export function quotaScore(usage){
   // Normalize subtraction noise so equal caps keep addition order.
   return Number(Math.min(remaining(300),remaining(10080)*100/15.65).toPrecision(14));
 }
+
+// Automatic continuation and room dispatch require an authenticated,
+// healthy worker in addition to a positive quota reading.
+export function continuationScore(data){
+  return data?.signedIn===true&&!data.health?quotaScore(data.usage):0;
+}

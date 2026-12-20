@@ -1,7 +1,7 @@
 import {test} from 'bun:test';
 import check from 'node:assert/strict';
 import {claim,createRoom,change,finish} from '../plugins/rooms/workflow.js';
-import {assignment} from '../plugins/rooms/executor.js';
+import {assignment,quotaRejection} from '../plugins/rooms/executor.js';
 
 const phases=['plan','develop','test','verify'];
 const data={title:'Fixture',goal:'A new feature',project:'/workspace/project'};
@@ -61,4 +61,22 @@ test('graph: every avatar pair reserves explicit choices and rejects collisions'
   }
   for(const avatar of [-1,24,1.5,'1',null,{},false])
     check.throws(()=>fresh({members:{a:{name:'Alpha',avatar}},tasks:[]}),{code:'plugin_invalid'});
+});
+
+test('only a terminal quota rejection before any work permits automatic room redelivery',()=>{
+  const limited={message:'You’ve hit your usage limit. Try again later.'};
+  const failed={type:'turn.failed',error:limited};
+  const stream=(...events)=>events.map(e=>JSON.stringify(e)).join('\n');
+  const prefix=[{type:'thread.started'},{type:'turn.started'},{type:'error',...limited}];
+  check(quotaRejection(stream(...prefix,failed)));
+  check(quotaRejection(stream({type:'turn.failed',error:{code:'usage_limit_reached'}})));
+  for(const event of [{type:'item.started'},{type:'item.completed',item:{type:'command_execution'}},
+    {type:'turn.completed'},{type:'error',message:'HTTP 429'},failed,null]){
+    check.equal(quotaRejection(stream(...prefix,event,failed)),false);
+  }
+  for(const output of [stream(...prefix),stream(failed)+'\n{','',stream({type:'turn.failed',error:{message:'HTTP 429'}})])
+    check.equal(quotaRejection(output),false);
+  const room=fresh({members:{develop:{account:'local'}}});
+  check.equal(room.members.plan.account,'');
+  check.equal(room.members.develop.account,'local');
 });
