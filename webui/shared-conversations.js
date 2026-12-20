@@ -543,7 +543,7 @@ export class Conversations {
     return {turns,missing};
   }
 
-  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false},handoff=false) {
+  writer(profile,threadId,owner){
     let id=threadId, sourceId=owner||profile.id;
     const visited=new Set();
     for (let next; (next=this.successor(id));) {
@@ -552,7 +552,33 @@ export class Conversations {
       sourceId=next.next;
       id=next.target;
     }
-    const source=this.source(profile,sourceId);
+    return {id,source:this.source(profile,sourceId)};
+  }
+
+  async compose(profile,{threadId,owner}){
+    // Local writers need no history, even when the URL refers to a former
+    // writer. A handoff still needs a live text digest, without activity.
+    if(this.profiles.get(profile.id)!==profile)throw Error(stale);
+    const {id,source}=this.writer(profile,threadId,owner);
+    if(source!==profile){
+      const {thread}=await this.read(profile,{threadId:id,owner:source.id,cageRecent:true});
+      if(this.profiles.get(profile.id)!==profile||this.successor(id))throw Error(stale);
+      const {cwd,status,cageRoot,cageOwner,cageShared,cageDigest,cageCount}=thread;
+      return {thread:{id,cwd,status,cageRoot,cageOwner,cageShared,cageDigest,cageCount}};
+    }
+    const {thread}=await this.call(profile,'thread/read',{threadId:id,includeTurns:false});
+    if(thread.id!==id||this.successor(id)||this.source(profile,profile.id)!==source)throw Error(stale);
+    this.recoverFork(profile,thread);
+    const link=this.previous(id,true);
+    if(link&&(link.next!==profile.id||link.pending))throw Error(stale);
+    if(link)this.checkContributors(profile,link);
+    const {cwd,status,canAcceptDirectInput}=thread;
+    return {thread:{id,cwd,status,canAcceptDirectInput,cageOwner:profile.id,
+      cageRoot:link?.root||id,cageShared:shareable(thread)}};
+  }
+
+  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false},handoff=false) {
+    const {id,source}=this.writer(profile,threadId,owner);
     const paged=cageRecent===true&&!handoff;
     const budget={left:2_000_000,handoff};
     const preview=paged&&source.id!==profile.id
@@ -830,6 +856,7 @@ export class Conversations {
       if(method==='cage/autoContinue')result=await this.auto.configure(profile,params);
       else if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params,null,partial);
       else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
+      else if(method==='cage/compose')result=await this.compose(profile,params);
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/action')result=await this.action(profile,params);
       else if(method==='cage/project'){

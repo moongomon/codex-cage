@@ -4,6 +4,10 @@ import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import {launchOptions} from './browser-runtime.mjs';
 
+const built=await Bun.build({entrypoints:[new URL('../public/history-preview.js',import.meta.url).pathname],
+  target:'browser',format:'esm',minify:true});
+assert(built.success);
+const early=await built.outputs[0].text();
 const base='http://cage-fixture.test/';
 const browser=await chromium.launch(launchOptions());
 const profiles=[
@@ -22,7 +26,7 @@ turns.forEach((turn,n)=>turn.items.unshift({id:'prompt-'+n,type:'userMessage',co
 turns.at(-1).items.unshift({id:'shell',type:'commandExecution',command:'echo local-only',
   aggregatedOutput:'local-only output',status:'completed'});
 
-async function scenario(run){
+async function scenario(run,expected=[]){
   const context=await browser.newContext({locale:'en-US',viewport:{width:1360,height:820}});
   const page=await context.newPage();
   page.setDefaultTimeout(8000);
@@ -55,7 +59,7 @@ async function scenario(run){
     if(path.includes('/api/'))return json({});
     if(!/^\/[a-z.0-9-]*$/.test(path))return route.fulfill({status:404});
     const file=path==='/'?'index.html':path.slice(1);
-    const body=await readFile(new URL('../public/'+file,import.meta.url)).catch(()=>null);
+    const body=file==='history-preview.bundle.js'?early:await readFile(new URL('../public/'+file,import.meta.url)).catch(()=>null);
     return route.fulfill({body:body||'',contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
   });
   function resultFor({method,params,account}){
@@ -63,6 +67,13 @@ async function scenario(run){
       case 'model/list':return {data:[{id:'model',model:'model',isDefault:true}]};
       case 'permissionProfile/list':return {data:[{id:'reviewer'}]};
       case 'cage/list':return {data:account==='alpha'?[fixture.topic||topic,other]:[topic]};
+      case 'cage/compose':return {thread:{...(params.threadId===other.id?other:topic),canAcceptDirectInput:true}};
+      case 'turn/start':{
+        const turn=reply('sent','Message received');
+        turn.items.unshift({type:'userMessage',id:'outgoing',content:params.input});
+        fixture.turns.push(turn);
+        return {turn};
+      }
       case 'cage/read':return {thread:params.threadId===other.id
         ?{...other,turns:[reply('lake','Lake answer')]}
         :{...(fixture.topic||topic),turns:fixture.turns,olderCursor:'earlier'}};
@@ -112,23 +123,95 @@ async function scenario(run){
   const settled=()=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
   async function live(text){
     await message(text).waitFor();
-    await page.waitForFunction(()=>!document.querySelector('#composer').inert);
+    await page.waitForFunction(()=>!document.querySelector('#composer').inert&&!document.querySelector('.history-preview,[data-waiting-for-history]'));
     await settled();
   }
   async function preview(text){
     await message(text).waitFor();
-    assert(await page.locator('#composer').evaluate(el=>el.inert));
+    await history.locator('.history-preview').waitFor();
     assert.equal(await history.locator('.user-edit,.cage-questions,.command-shell-command,a,img').count(),0);
     assert(!(await history.innerText()).includes('local-only'));
   }
   try{
     await run({page,fixture,calls,hold,row,history,message,open,settled,live,preview});
-    assert.deepEqual(calls.filter(call=>['turn/start','thread/start','thread/fork','thread/archive'].includes(call.method)),[]);
+    const writes=calls.filter(call=>['turn/start','turn/steer','thread/start','thread/fork','thread/archive'].includes(call.method));
+    assert.deepEqual(writes.map(({account,method,params})=>[account,method,params.threadId,params.input?.[0]?.text]),expected);
     assert.deepEqual(errors,[]);
   }finally{await context.close()}
 }
 
 try{
+  for(const phase of ['list','read']){
+    await scenario(async({page,fixture,hold,history,open,live,preview,calls,row,message,settled})=>{
+      const table=['| Column '.repeat(12)+'|','| --- '.repeat(12)+'|','| 数据 '.repeat(12)+'|'].join('\n');
+      fixture.turns.push(reply('rich','## Travel notes\n\n看**“重点”**内容\n\n- Map\n- `literal`\n\n[File](sandbox:/tmp/report.md)\n\n'+table));
+      await open();
+      await live('Travel notes');
+      const address=page.url();
+      const body=hold('cage/'+phase);
+      await page.reload();
+      const stale=await body.first();
+      await preview('Travel notes');
+      const panel=history.locator('.history-preview');
+      assert.equal(await panel.locator('h2').innerText(),'Travel notes');
+      assert.equal(await panel.locator('strong').innerText(),'“重点”');
+      assert.equal(await panel.locator('li code').innerText(),'literal');
+      await page.waitForFunction(()=>window.__codexWebuiDebug?.state.selectedModel==='model');
+      if(phase==='read'){
+        await page.setViewportSize({width:320,height:820});
+        await settled();
+        assert.equal(await panel.locator('th').count(),12);
+        assert(await panel.locator('.preview-table').evaluate(el=>el.scrollWidth>el.clientWidth));
+        assert(await history.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      }
+      const probe=hold('cage/compose'),writer=hold('turn/start');
+      await page.fill('#prompt','New request');
+      if(phase==='read')await page.press('#prompt','Enter');
+      else await page.click('#sendButton');
+      await probe.first();
+      await page.press('#prompt','Enter');
+      await page.fill('#prompt','Next draft');
+      probe.release();
+      await writer.first();
+      assert.equal(calls.filter(c=>c.method==='cage/compose').length,1);
+      assert.equal(await page.inputValue('#prompt'),'Next draft');
+      writer.release();
+      await page.waitForFunction(()=>document.querySelector('#composerProgress').hidden);
+      await message('Message received').waitFor();
+      body.detach();
+      if(phase==='read')stale.send({type:'rpc/result',id:stale.request.id,result:{thread:{...topic,turns}}});
+      else stale.respond();
+      await live('Message received');
+      await settled();
+      assert.equal(await row('trail').count(),1);
+      assert.equal(await message('New request').count(),1);
+      assert.equal(page.url(),address);
+      await page.reload();
+      await live('Message received');
+      assert.equal(await page.inputValue('#prompt'),'Next draft');
+      assert.equal(await message('New request').count(),1);
+      console.log('PASS formatted preview and verified send before '+phase+' sync, including stale replies and reload');
+    },[['alpha','turn/start','trail','New request']]);
+  }
+
+  await scenario(async({page,open,live,hold,row,settled})=>{
+    await open();await live('Waypoint 119');
+    const body=hold('cage/read'),probe=hold('cage/compose');
+    await page.reload();await body.first();
+    await page.fill('#prompt','First request');
+    await page.press('#prompt','Enter');
+    await probe.first();
+    await page.fill('#prompt','Second draft');
+    body.detach();
+    await row('lake').click();await live('Lake answer');
+    await page.fill('#prompt','Other conversation');
+    probe.release();body.release();await settled();
+    assert.equal(await page.inputValue('#prompt'),'Other conversation');
+    await row('trail').click();await live('Waypoint 119');
+    assert.equal(await page.inputValue('#prompt'),'First request\nSecond draft');
+    console.log('PASS navigation cancels a pending check and restores both drafts only on the original thread');
+  });
+
   await scenario(async({page,hold,row,open,live,settled})=>{
     const models=hold('model/list'),permissions=hold('permissionProfile/list'),list=hold('cage/list');
     await open('alpha','');
@@ -397,9 +480,14 @@ try{
       await preview('Waypoint 119');
       await row('trail').waitFor();
       assert(await page.evaluate(()=>!window.__codexWebuiDebug));
+      await page.fill('#prompt','Typing before startup');
+      await page.press('#prompt','Home');
+      await page.press('#prompt','ArrowRight');
       assert(await history.locator('.preview-status').isVisible());
     }finally{gate.resolve()}
     await live('Waypoint 119');
+    await page.keyboard.insertText('!');
+    assert.equal(await page.inputValue('#prompt'),'T!yping before startup');
     await row('lake').click();
     await live('Lake answer');
     console.log('PASS list and body paint before the app bundle and the workbench takes over navigation');
@@ -455,9 +543,13 @@ try{
     await row('lake').click();
     await read.first();
     await history.getByText('Lake answer',{exact:true}).waitFor();
-    assert(await page.locator('#sendButton').isDisabled());
+    assert(await page.locator('#sendButton').isEnabled());
     await page.fill('#prompt','Keep this local draft');
+    const probe=hold('cage/compose');
     await page.press('#prompt','Enter');
+    await probe.first();
+    probe.release('Temporary failure');
+    await page.waitForFunction(()=>document.querySelector('#composerProgress').hidden);
     assert.equal(await page.inputValue('#prompt'),'Keep this local draft');
     read.release();
     await page.waitForFunction(()=>!document.querySelector('#sendButton').disabled);
@@ -472,7 +564,7 @@ try{
     await list.first();
     await settled();
     assert(!await page.evaluate(()=>window.seen.has('Waypoint 119')));
-    console.log('PASS unconfirmed in-memory reads cannot send and an empty history replaces saved text');
+    console.log('PASS an unverified in-memory target preserves the draft and an empty history replaces saved text');
   });
 
   await scenario(async({page,open,live,hold,history,preview})=>{
@@ -524,7 +616,7 @@ try{
         await route.fulfill({body:'<!doctype html>',contentType:'text/html'});
       });
       const scope=await page.evaluate(async()=>{
-        const {previewPolicy}=await import('/history-preview.js');
+        const {previewPolicy}=await import('/history-preview.bundle.js');
         return previewPolicy(window.__cageCacheScope,window.__cageAccounts).scope;
       });
       await peer.goto(base+'neutral');

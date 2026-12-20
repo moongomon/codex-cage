@@ -1,5 +1,6 @@
 node_modules/
 public/app.bundle.js
+public/history-preview.bundle.js
 docs/app-server-schema/
 .artifacts/
 /index.html

@@ -60,7 +60,7 @@ const PUBLIC_ASSETS = new Set([
   "/favicon.svg",
   "/auth-bootstrap.js",
   "/conversation-cache.js",
-  "/history-preview.js",
+  "/history-preview.bundle.js",
   "/ui-values.js",
   "/account-routing.js",
   "/ui-core.js",

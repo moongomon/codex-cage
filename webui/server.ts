@@ -1404,6 +1404,11 @@ terminalWss.on("connection", (client, req) => {
   client.on("error", () => client.close());
 });
 
+const historyBuild = await Bun.build({
+  entrypoints:[resolve(publicDir,"history-preview.js")],outdir:publicDir,
+  naming:"history-preview.bundle.js",target:"browser",format:"esm",minify:true,
+});
+if(!historyBuild.success)throw new Error(String(historyBuild.logs));
 const previewBuild = await Bun.build({ entrypoints: [resolve(publicDir, "preview.js")], outdir: publicDir, naming: "preview.bundle.js", target: "browser", format: "iife" });
 if (!previewBuild.success) throw new Error(String(previewBuild.logs));
 const frontendBuild = await Bun.build({

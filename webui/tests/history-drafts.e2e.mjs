@@ -208,13 +208,16 @@ try{
   delayAuth.resolve();delayAuth=null;
   await opening.started.promise;
   await assertOpening();
-  assert(await page.locator('#composer').evaluate(el=>el.inert));
+  assert(!await prompt.evaluate(el=>el.closest('[inert]')));
+  assert.equal(await prompt.inputValue(),'会话草稿');
+  await prompt.fill('同步期间的草稿');
   opening.release.resolve();
   await page.locator('.user-message').waitFor();
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
   assert(!await page.locator('.conversation-loading').isVisible());
   assert(!await page.locator('#composer').evaluate(el=>el.inert));
-  assert.equal(await prompt.inputValue(),'会话草稿');
+  assert.equal(await prompt.inputValue(),'同步期间的草稿');
+  await prompt.fill('会话草稿');
   console.log('PASS direct link shows conversation loading before auth and while waiting for the requested history');
   await page.locator('.cage-questions').waitFor();
   assert.equal(await page.locator('.cage-questions').count(),1);
@@ -393,14 +396,16 @@ try{
   await page.locator('.history-load-error').waitFor();
   assert.equal(address().get('thread'),'older');
   assert(!await page.locator('#emptyState').isVisible());
-  assert(await page.locator('#composer').evaluate(el=>el.inert));
-  console.log('PASS expected initial list failure keeps requested thread and blocks new sends');
+  assert(!await prompt.evaluate(el=>el.closest('[inert]')));
+  await prompt.fill('列表重试时的草稿');
+  console.log('PASS initial list failure keeps the requested thread and permits editing');
   await page.locator('.history-load-error button').click();
   await page.locator('.user-message').waitFor();
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
   assert.equal(address().get('thread'),'older');
   assert(!await page.locator('#composer').evaluate(el=>el.inert));
-  console.log('PASS retry opens requested conversation and releases composer');
+  assert.equal(await prompt.inputValue(),'列表重试时的草稿');
+  console.log('PASS retry opens the requested conversation with its latest draft');
   async function openTab(button,account,owner,keyboard=false){
     const origin=page.url(),draft=await prompt.inputValue();
     const opened=page.context().waitForEvent('page',{timeout:5000});

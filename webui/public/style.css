@@ -1523,5 +1523,6 @@ data.ui-value,time.ui-value{font-weight:550;font-variant-numeric:tabular-nums}
 .history-cache-settings .cage-action{flex-shrink:0}
 .thread-item[data-preview]{opacity:.78}
 .history-preview .preview-status{position:sticky;top:0;z-index:1;text-align:center;font-size:12px;padding:6px;background:var(--bg);color:var(--muted)}
-.history-preview .message-text,.history-preview .user-bubble{white-space:pre-wrap;overflow-wrap:anywhere}
+.history-preview .preview-table{overflow-x:auto}
+.history-preview .user-bubble{white-space:pre-wrap;overflow-wrap:anywhere}
 .history-preview .assistant-turn{display:block}

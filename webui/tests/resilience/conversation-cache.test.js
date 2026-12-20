@@ -171,3 +171,84 @@ generated('even a large paged conversation keeps only its latest textual suffix'
     check.deepEqual(result.turns.map(t=>t.items[0].text),turns.slice(-20).map(t=>t.items[0].text));
     check.ok(!('olderCursor' in result));
   });
+
+import {openingDraft,composeTarget} from '../../public/sync-composer.js';
+
+rules('verification accepts only a matching native ID or a confirmed shared root',async()=>{
+  for(const [shared,id,cageRoot,cageOwner,cwd] of matrix([false,true],['chat','other'],
+    [undefined,'chat','other'],[undefined,'viewer'],['','/workspace/project'])){
+    const thread={id,cageRoot,cageOwner,cwd};
+    let count=0;
+    const target=await composeTarget(openingDraft('chat','viewer'),shared,async(method,params)=>{
+      count++;
+      check.equal(method,shared?'cage/compose':'thread/read');
+      check.equal(params.threadId,'chat');
+      if(!shared)check.equal(params.includeTurns,false);
+      return {thread};
+    });
+    check.equal(count,1);
+    check.equal(Boolean(target),Boolean(cwd&&(!shared||cageOwner)&&(id==='chat'||(shared&&cageRoot==='chat'))));
+  }
+});
+
+fault('denial and transport failure never use a previously successful read',async()=>{
+  const opening=openingDraft('chat','viewer');
+  opening.finish({thread:{id:'chat',cwd:'/workspace/demo',cageOwner:'viewer'}});
+  for(const message of ['Permission denied','Disconnected','Timeout']){
+    await check.rejects(composeTarget(opening,true,async()=>{throw Error(message)}),{message});
+  }
+  const deferred=Promise.withResolvers(),stale=openingDraft('chat','viewer');
+  const pending=composeTarget(stale,true,()=>deferred.promise);
+  stale.finish(null);
+  deferred.resolve(await opening.loaded);
+  await check.rejects(pending,{name:'AbortError'});
+});
+
+generated('private thread IDs cannot be redirected by a shared root',fc.tuple(
+  fc.string({minLength:1,maxLength:128}),fc.string({minLength:1,maxLength:128})),async([id,other])=>{
+  const target=await composeTarget(openingDraft(id),false,async()=>({
+    thread:{id:other,cageRoot:id,cwd:'/workspace/project'}
+  }));
+  check.equal(Boolean(target),id===other);
+});
+
+test('graph: legacy composer waits for live history and discards late reads after navigation',async()=>{
+  // A read settles only once. A new visit always starts with a new target.
+  // Probe is a read-only query, never an instruction to replay a delivery.
+  const actions=['read','cancel','visit','probe'];
+  const expected={
+    loading:['ready','retired','loading','loading'],
+    ready:['ready','retired','loading','ready'],
+    retired:['retired','retired','loading','retired']
+  };
+  const reply={thread:{id:'chat',cageOwner:'writer',cwd:'/workspace/demo'}};
+  let count=0;
+  await traverse('loading',Object.keys(expected),actions,async(trace,step)=>{
+    count++;
+    let from='loading',opening=openingDraft('chat','writer');
+    for(const action of trace){
+      const to=expected[from][actions.indexOf(action)];
+      if(action==='read')opening.finish(reply);
+      if(action==='cancel')opening.finish(null);
+      if(action==='visit'){
+        opening.finish(null);
+        opening=openingDraft('chat','writer');
+      }
+      if(action==='probe'){
+        const probe=composeTarget(opening,true,async()=>{throw Error('Unknown method')});
+        if(from==='retired')await check.rejects(probe,{name:'AbortError'});
+        else if(from==='ready')check.deepEqual((await probe).thread,reply.thread);
+        else{
+          // No response is possible yet. Retire this probe after the trace.
+          const mark=Symbol();
+          check.equal(await Promise.race([probe.catch(()=>null),Promise.resolve(mark)]),mark);
+        }
+      }
+      check.equal(opening.signal.aborted,to==='retired');
+      step({action,from,to});
+      from=to;
+    }
+    opening.finish(null);
+  },{pairs:true});
+  check.equal(count,12+48);
+});

@@ -61,13 +61,19 @@ async function loadApp(multiAccount,remoteProjects,scope){
     if(document.querySelector(`link[href="${href}"]`))continue;
     const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
   }
-  // Start the small read-only surface independently of the full workbench.
+  // Authentication and the selected account are final before enabling local edits.
+  function reveal(){
+    $('#passwordGate').hidden=true;
+    $('#app').removeAttribute('aria-hidden');
+    $('#app').inert=false;
+  }
   // An unavailable preview module must never gate an online session.
   if(globalThis.__cageCacheScope&&!remote){
-    const warm=import('./history-preview.js').then(({startHistoryPreview})=>{
+    const warm=import('./history-preview.bundle.js').then(({startHistoryPreview})=>{
       if(globalThis.__codexWebuiDebug)return;
       const early=startHistoryPreview(globalThis.__cageCacheScope,globalThis.__cageAccounts,t);
       globalThis.__cageEarlyHistory=early;
+      if(!$('#composer').inert)reveal();
       return early.ready;
     }).catch(()=>{});
     // Give local reads one short head start before the main bundle competes
@@ -75,12 +81,11 @@ async function loadApp(multiAccount,remoteProjects,scope){
     await Promise.race([warm,new Promise(resolve=>setTimeout(resolve,40))]);
   }
   await import('/app.bundle.js');
-  $('#passwordGate').hidden=true;
-  $('#app').removeAttribute('aria-hidden');
-  $('#app').inert=false;
+  reveal();
 }
 
 function unavailable(reason){
+  $('#app').inert=true;
   const gate=$('#passwordGate'),form=$('#passwordLoginForm');
   gate.hidden=false;
   $('#passwordCodexMark').innerHTML=codexInterfaceMark('password-codex-mark');

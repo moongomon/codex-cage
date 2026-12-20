@@ -130,7 +130,8 @@ try {
   await page.click('#sendButton');
   await wait(()=>document.querySelectorAll('#conversation .message-text').length>=2);
   await page.reload();
-  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=2);
+  await wait(()=>window.__codexWebuiDebug?.state.active?.turns?.length&&
+    !document.querySelector('.history-preview')&&document.querySelectorAll('#conversation .message-text').length>=2);
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.cageRoot),before);
   assert.equal(address().get('thread'),before);
   assert.equal(address().get('threadOwner'),null);
@@ -167,7 +168,8 @@ try {
     document.querySelectorAll('#conversation .message-text').length>=3);
   assert.deepEqual(await identity(),original);
   await page.reload();
-  await wait(()=>document.querySelectorAll('#conversation .message-text').length>=3);
+  await wait(()=>window.__codexWebuiDebug?.state.active?.turns?.length&&
+    !document.querySelector('.history-preview')&&document.querySelectorAll('#conversation .message-text').length>=3);
   await page.locator('.thread-item[data-id="'+writer+'"]').waitFor();
   assert.deepEqual(await identity(),original);
   const edited=await page.innerText('#conversation');

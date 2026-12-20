@@ -1,3 +1,5 @@
+import {agentMessageText,previewMarkdown} from './message-markdown.js';
+import {normalizedDraft,threadDraftKey} from './drafts.js';
 import {uiValue} from './ui-values.js';
 import {conversationCache} from './conversation-cache.js';
 import {conversationScroll} from './conversation-scroll.js';
@@ -6,7 +8,7 @@ import {DEFAULT_TURN_PAGE_SIZE} from './ui-core.js';
 import {createControl} from './standard-controls.js';
 
 // The preview is display-only. Never hydrate RPC targets, file links, approvals,
-// Markdown, tools, drafts or read receipts from browser storage.
+// tools, drafts or read receipts from a cached message.
 const rootOf=row=>row.cageRoot||row.id;
 const string=value=>typeof value==='string'?value:'';
 const withoutUploads=text=>text.replace(/^Attached file: .*$/gm,'');
@@ -42,7 +44,7 @@ export function textPreview(thread,policy){
       const user=item.type==='userMessage';
       if(!user&&item.type!=='agentMessage')continue;
       const text=user?withoutUploads((item.content||[]).filter(x=>x.type==='text')
-        .map(x=>string(x.text)).join('\n')):string(item.text);
+        .map(x=>string(x.text)).join('\n')):agentMessageText(item);
       if(!text.trim()||!remaining)continue;
       const visible=text.length>remaining?'…'+text.slice(-remaining):text;
       items.unshift({id:string(item.id),user,text:visible});
@@ -67,13 +69,33 @@ export function startHistoryPreview(scope,accounts,t){
   const params=new URLSearchParams(location.search);
   const saved=key=>localStorage.getItem(preferenceKey(key,accounts?.current.id));
   const id=params.get('thread')||saved('codex-webui-active-thread');
-  let ready;
+  let ready,edited;
+  const early=new AbortController();
+  const footer=composer.querySelector('.composer-footer');
   if(id&&location.hash!=='#choose-project'){
     document.documentElement.classList.add('opening-thread');
+    // The workbench may still be downloading. Bind only the viewer's own
+    // local text, with no delivery handler until the app takes over.
+    const key=preferenceKey(threadDraftKey({id}),accounts?.current.id);
+    const prompt=document.getElementById('prompt');
+    let draft;
+    try{draft=normalizedDraft(JSON.parse(localStorage.getItem(key)))}catch{}
+    if(draft){
+      prompt.value=draft.text;
+      prompt.addEventListener('input',()=>{
+        edited={id,text:prompt.value};
+        try{localStorage.setItem(key,JSON.stringify({...draft,text:prompt.value}))}catch{}
+      },{signal:early.signal});
+      composer.addEventListener('submit',event=>event.preventDefault(),{signal:early.signal});
+      footer.inert=true;
+      composer.inert=false;
+    }
     ready=reader.show(id,params.get('threadOwner')||saved('owner:'+id));
   }
   void reader.warm(()=>render());
-  return {viewport,ready,attach(options,refresh){
+  return {viewport,ready,edited:()=>edited,attach(options,refresh){
+    early.abort();
+    footer.inert=false;
     render=refresh;
     reader.bind(options);
     return reader;
@@ -169,7 +191,12 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
         article.dataset.previewItem=string(item.id);
         article.className='turn '+(item.user?'user-turn':'assistant-turn');
         text.className=item.user?'user-message':'message-text';
-        text.dataset.i18nIgnore='';text.textContent=item.text;
+        text.dataset.i18nIgnore='';
+        if(item.user)text.textContent=item.text;
+        else{
+          try{text.append(previewMarkdown(item.text))}
+          catch{text.textContent=item.text}
+        }
         if(item.user){
           const bubble=document.createElement('div');
           bubble.className='user-bubble';bubble.append(text);article.append(bubble);
@@ -183,7 +210,7 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
       notice.remove();
       failure.firstChild.textContent=t('Sync failed. Showing cached messages.');
     }
-    shown=row;composer.inert=true;root.replaceChildren(panel);
+    shown=row;root.replaceChildren(panel);
     if(failure)root.append(failure);
     viewport.latest();
     paint=performance.now()-started;

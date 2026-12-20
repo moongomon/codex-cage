@@ -162,6 +162,8 @@ Object.assign(ZH_CN, {
   "Could not confirm the auto-switch setting. Checking again…": "未能确认自动换号设置，正在重新查询…",
   "Continue paused task": "继续任务",
   "The selected permission is no longer available. Check permissions and try again.": "原先选择的权限已不可用，请检查权限后重试。",
+  "Wait for this chat to sync before running a command.": "请等会话同步后再执行命令。",
+  "Could not verify this chat. Check the conversation and send again.": "无法确认当前会话，请核对会话后重新发送。",
   "Wait for the model list to load, then send again.": "请等待模型列表加载完成后重新发送。",
   "Wait for the conversation to be idle.": "请等待会话空闲后再继续。",
   "Conversation changed. Check the latest message.": "会话已更新，请检查最新消息。",

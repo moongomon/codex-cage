@@ -868,3 +868,43 @@ test('memory details stay out of handoff storage, offline legacy lookups and rep
     expect(threads.get('b:thread1').turns).toHaveLength(1);
   }finally{service.db.close()}
 });
+
+test('compose verifies a local writer without fetching history even after a handoff',async()=>{
+  const {service,calls}=fixture();
+  const compose=(profile,threadId,owner)=>service.dispatch(profile,{id:3,method:'cage/compose',params:{threadId,owner}});
+  try{
+    const local=await compose(a,'one','a');
+    expect(local.result.thread).toMatchObject({id:'one',cageOwner:'a',cageRoot:'one',cwd:'/workspace/demo'});
+    expect(local.result.thread.turns).toBeUndefined();
+    expect(calls.map(({method,p})=>[method,p.includeTurns])).toEqual([['thread/read',false]]);
+    const handoff=await send(service,b,await read(service));
+    expect(handoff.type).toBe('rpc/result');
+    calls.length=0;
+    const next=await compose(b,'one','a');
+    expect(handoff.result.threadId).toBe('one');
+    expect(next.result.thread).toMatchObject({id:'thread1',cageOwner:'b',cageRoot:'one'});
+    expect(calls.map(({method,p})=>[method,p.includeTurns])).toEqual([['thread/read',false]]);
+    expect((await compose(c,'one','a')).type).toBe('rpc/error');
+    expect(calls.length).toBe(1);
+  }finally{service.db.close()}
+});
+
+test('compose checks a foreign text revision without exposing the transcript or tools',async()=>{
+  const {service,worker,threads}=fixture();
+  try{
+    const original=await read(service);
+    service.call=async(profile,method,p)=>method==='thread/turns/list'
+      ?{data:threads.get(profile.id+':'+p.threadId).turns,nextCursor:null}
+      :worker(profile,method,p);
+    const {thread}=await service.compose(b,{threadId:'one',owner:'a'});
+    expect(thread.cageDigest).toBe(original.cageDigest);
+    expect(thread.cageCount).toBe(2);
+    expect(thread.turns).toBeUndefined();
+    expect(JSON.stringify(thread)).not.toContain('first');
+    threads.get('a:one').turns.push(turn('t2','newer'));
+    expect((await send(service,b,thread)).type).toBe('rpc/error');
+    expect(threads.size).toBe(1);
+    threads.get('a:one').ephemeral=true;
+    await expect(service.compose(b,{threadId:'one',owner:'a'})).rejects.toThrow();
+  }finally{service.db.close()}
+});

@@ -33,6 +33,7 @@ import {turnClock,elapsedSeconds} from './turn-clock.js';
 import {installAttention} from './attention.js';
 import {historyPreview as createHistoryPreview} from './history-preview.js';
 import {threadHistory,mergeThreads,threadUpdatedAt,renderSummaryThreadId} from './thread-history.js';
+import {openingDraft,composeTarget} from './sync-composer.js';
 import {draftStore,normalizedDraft,projectDraftKey,threadDraftKey} from './drafts.js';
 import {attachmentCard,attachmentSummary,attachedText,splitAttachments,uploadedPath} from './attachments.js';
 import {conversationScroll} from './conversation-scroll.js';
@@ -277,6 +278,9 @@ function accessDenied(error){
     /权限|不在共享|不可访问|撤销|未启用共享|此会话已更新|no access|denied|forbidden|unauthorized|not shared/i.test(error.message);
 }
 function dropDeniedHistory(id,summary){
+  opening?.finish(null);
+  opening=null;
+  composerDraftId++;
   if(summary)forgetHistory(summary);
   preview.remove(id);
   historyPages.remove(summary||{id});
@@ -318,7 +322,7 @@ async function loadInitial(refreshAccount=false){
     }).catch(e=>{if(load===initialLoad&&!e.silentTransportSwitch)toast(e.message)});
   const generation=composerDraftId;
   function resume(final){
-    if(generation!==composerDraftId||state.active||location.hash==='#choose-project')return;
+    if(generation!==composerDraftId||(state.active&&!opening?.initial)||location.hash==='#choose-project')return;
     const id=addressThread()||preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
     if(id&&(final||state.threads.some(row=>row.id===id||row.cageRoot===id)))void openThread(id,null,true,true,true);
   }
@@ -1039,7 +1043,8 @@ async function deleteThread(thread){
   }catch(error){console.error('Could not delete thread',error);toast(uiList([t('Could not delete thread'),error.message]))}
 }
 function syncThreadWorkingRow(row,status){
-  if(!row)return;
+  // Cached sidebar entries only have a title until the live list arrives.
+  if(!row||row.hasAttribute('data-preview'))return;
   const waiting=status?.activeFlags?.some(flag=>flag==='waitingOnApproval'||flag==='waitingOnUserInput');
   const working=status?.type==='active'&&!waiting;
   row.querySelector('.thread-working-spinner').hidden=!working;
@@ -1078,7 +1083,17 @@ $('#markAllRead').onclick=()=>{
 window.addEventListener('storage',event=>{
   if(event.key===null||event.key.startsWith(readingPrefix))renderThreads();
 });
-let loadingReadingId=null;
+let loadingReadingId=null,opening=null;
+function bindOpening(id,owner,view){
+  opening=openingDraft(id,owner,view);
+  loadingReadingId=id;
+  restoreDraft(threadDraftKey({id}),view);
+  if(view){
+    if(initialOptions)restoreViewModel(view);
+    else deferredView={generation:composerDraftId,view};
+    setPlanMode(view.plan);
+  }
+}
 function viewingThread(thread){
   if(activePane||loadingReadingId===thread.id)return false;
   return document.visibilityState==='visible'&&state.active?.id===thread.id&&conversationViewport.following;
@@ -1334,14 +1349,19 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
   if(!background){activePane?.close();setMobileSidebarOpen(false)}
   const listedSummary=state.threads.find(x=>x.id===id||x.cageRoot===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
   const cached=listedSummary&&recentThreads.get(historyKey(listedSummary));
-  const view=switcher?.takeView(id);
+  const continuing=!deferTransition&&opening?.id===(summary?.cageRoot||id);
+  const view=continuing?opening.view:switcher?.takeView(id);
   const requestedOwner=addressThread()===id?new URL(location.href).searchParams.get('threadOwner'):null;
   const owner=summary?.cageOwner||ownerHint||requestedOwner||view?.owner||preferences.getItem('owner:'+id)||accounts?.current.id;
   const ticket=preview.begin();
   if(!deferTransition){
     if(cached)preview.cancel();
-    loadingReadingId=summary?.id||id;
-    resetActiveThreadSync();beginComposerDraft(true);setActiveTurnId('');rememberActiveThread(summary||{id,cageOwner:owner},replace);
+    resetActiveThreadSync();
+    if(!continuing){
+      beginComposerDraft(true);
+      setActiveTurnId('');
+    }
+    rememberActiveThread(summary||{id,cageOwner:owner},replace);
     if(!summary)state.active=null;
     if(summary){
       state.active=cached?{...summary,turns:JSON.parse(cached)}:summary;
@@ -1360,13 +1380,25 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
       void preview.show(summary?.cageRoot||id,owner,summary?.id);
       if(!preview.visible)showThreadLoading();
     }
-    restoreDraft(threadDraftKey(summary||{id}),view);
+    if(continuing){
+      opening.owner=owner;
+      opening.initial=false;
+    }else bindOpening(summary?.cageRoot||id,owner,view);
+    loadingReadingId=summary?.id||id;
   }
+  const request=Symbol();
+  if(!deferTransition)opening.request=request;
   const openingGeneration=composerDraftId,readStart=performance.now();
-  try{const result=sharedMode
-    ? await rpc('cage/read',{cageRecent,includeActivity:true,threadId:id,owner})
-    : await rpc('thread/read',{threadId:id,includeTurns:true,cageRecent});
-    if(openingGeneration!==composerDraftId)return false;
+  try{
+    let result,revision;
+    do{
+      // Discard a snapshot overtaken by a send. Only repeat the read.
+      revision=opening?.writes;
+      result=sharedMode
+        ?await rpc('cage/read',{cageRecent,includeActivity:true,threadId:id,owner})
+        :await rpc('thread/read',{threadId:id,includeTurns:true,cageRecent});
+      if(openingGeneration!==composerDraftId||(!deferTransition&&opening?.request!==request))return false;
+    }while(!deferTransition&&revision!==opening.writes);
     if(sharedMode){
       preferences.setItem('owner:'+result.thread.id,result.thread.cageOwner);
       preferences.setItem('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
@@ -1400,6 +1432,8 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     if(!foreignThread(thread))observePause(thread.id,thread.turns?.at(-1));
     rememberActiveThread(thread,replace||!deferTransition);
     loadingReadingId=null;
+    opening?.finish({thread});
+    opening=null;
     for(const item of document.querySelectorAll('#conversation > [data-waiting-for-history]')){
       item.inert=false;delete item.dataset.waitingForHistory;
     }
@@ -1420,7 +1454,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     renderContextTray();renderContextUsage();
     if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(thread.turns?.at(-1));
     if(transition)restoreDraft(threadDraftKey(thread),view);
-    if(view){
+    if(transition&&view){
       if(initialOptions)restoreViewModel(view);
       else deferredView={generation:composerDraftId,view};
       setPlanMode(view.plan);
@@ -1435,9 +1469,9 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     if(!activePane&&document.visibilityState==='visible'&&reading.read(thread,true,displayed))renderThreads();
     refreshAttention();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
   catch(error){
-    if(openingGeneration!==composerDraftId)return false;
+    if(openingGeneration!==composerDraftId||(!deferTransition&&opening?.request!==request))return false;
     if(deferTransition){toast(error?.message||'Could not load side task');return false}
-    if(summary&&state.active?.id!==summary.id)return false;
+    if(summary&&state.active?.id!==summary.id&&state.active?.cageRoot!==(summary.cageRoot||summary.id))return false;
     const denied=accessDenied(error);
     if(denied)dropDeniedHistory(id,summary);
     showThreadReadError(!denied&&(cached||preview.visible),()=>openThread(id,fallbackSummary,true,true,false,owner));
@@ -2084,7 +2118,7 @@ function moveComposerAutocomplete(delta){if(!autocompleteState.items.length)retu
 const modelNotReady=()=>t('Wait for the model list to load, then send again.');
 function turnModelSettings(){
   const model=state.selectedModel,effort=$('#effortSelect').value;
-  if((initialListing&&!state.active&&!state.threads.length)||!model||!selectedModel()||!effort)throw Error(modelNotReady());
+  if((initialListing&&!opening&&!state.active&&!state.threads.length)||!model||!selectedModel()||!effort)throw Error(modelNotReady());
   return {model,effort,collaborationMode:{mode:state.planMode?'plan':'default',settings:{
     model,reasoning_effort:effort,developer_instructions:null
   }}};
@@ -2161,8 +2195,9 @@ function handlePromptKeydown(event) {
 async function resumeActiveThread(){
   const thread=state.active;
   if(!thread||foreignThread(thread))return null;
+  const generation=composerDraftId;
   const resumed=await rpc('thread/resume',{threadId:thread.id,excludeTurns:true});
-  if(state.active?.id!==thread.id)return resumed;
+  if(generation!==composerDraftId||state.active?.id!==thread.id)return resumed;
   Object.assign(state.active,resumed.thread,{turns:state.active.turns});
   renderHeader();return resumed;
 }
@@ -2204,9 +2239,9 @@ function saveDraft(){
   drafts.write(draftKey,{text:$('#prompt').value,attachments:state.attachments,images:[...markedImages]});
 }
 function restoreDraft(key,view){
-  // A recent in-memory thread already has a verified draft destination.
-  // Keep text editing available but fence all delivery until the fresh read.
-  $('#composer').inert=openingThread()||preview.waiting;
+  // Draft storage is scoped to the viewer. Submission separately verifies
+  // the live writer, including when the list has not arrived yet.
+  $('#composer').inert=false;
   draftKey=key;
   renderComposerProgress();
   let saved=drafts.read(key);
@@ -2381,6 +2416,8 @@ function messageInput(text){
 }
 
 function beginComposerDraft(loading=false) {
+  opening?.finish(null);
+  opening=null;
   autoContinue?.reset(null,loading);
   advanced.clear();
   $('#sharedHistoryNotice').hidden=true;
@@ -2396,8 +2433,7 @@ function syncAttachmentUploadControls() {
   const uploading = progress.uploads > 0 || checkingDraftFiles;
   attachmentButton.disabled = uploading;
   const stopAvailable = Boolean(activeTurnId()) && !draftText();
-  $('#composer .composer-footer').inert=Boolean(loadingReadingId);
-  $('#sendButton').disabled = Boolean(loadingReadingId) || (uploading && !stopAvailable) || (commandSaves.size>0&&commandSaves.has(commandKey()));
+  $('#sendButton').disabled = (uploading && !stopAvailable) || (commandSaves.size>0&&commandSaves.has(commandKey()));
 }
 
 attachmentButton.onclick = () => attachmentInput.click();
@@ -2597,7 +2633,7 @@ async function steerWithPreview(threadId,turnId,input){
   }
 }
 
-async function sendShared(text,answerOnly=false){
+async function sendShared(text,answerOnly=false,submission){
   if(answerOnly&&(sendingShared||state.active?.status?.type==='active'||!state.active?.cageDigest||!state.active?.cageCount)){
     throw Error('请等原账号完成任务，再重新打开会话回答。');
   }
@@ -2606,26 +2642,117 @@ async function sendShared(text,answerOnly=false){
   if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
   if(!thread.cageDigest||!thread.cageCount)return toast('未能读取共享会话，请刷新后重试。');
   sendingShared=true;
-  const input=answerOnly?[{type:"text",text}]:messageInput(text);
+  const input=submission?.parts||(answerOnly?[{type:"text",text}]:messageInput(text));
   const pending=createWorkingIndicator();
   $('#conversation').append(pending);
   try{
-    const result=await configuredRpc('turn/start',{
+    const sharedParams={
       threadId:thread.cageRoot||thread.id,
       cwd:thread.cwd,sharedConversation:{owner:thread.cageOwner,revision:thread.id,digest:thread.cageDigest},
-      input,...turnModelSettings(),...permissionTurnPolicy(thread.cwd)
-    },!answerOnly);
+      input,...permissionTurnPolicy(thread.cwd,submission?.prepared.permission)
+    };
+    const result=submission
+      ?await submission.prepared.dispatch(settings=>rpc('turn/start',{...sharedParams,...settings}))
+      :await configuredRpc('turn/start',{...sharedParams,...turnModelSettings()},!answerOnly);
     if(state.active?.id!==thread.id)return;
-    if(!answerOnly&&draftText()===text){$('#prompt').value='';state.attachments=[];}
+    if(!answerOnly&&!submission&&draftText()===text){$('#prompt').value='';state.attachments=[];}
     forgetSentImages(input);resizePrompt();
-    if(!answerOnly){state.composerMentions=[];renderContextTray()}
+    if(!answerOnly&&!submission){state.composerMentions=[];renderContextTray()}
     await openThread(result.threadId,{id:result.threadId,cwd:thread.cwd,cageOwner:accounts.current.id});
     refreshThreadsSoon();
-  }catch(e){if(answerOnly)throw e;toast(e.message,6500);}
+  }catch(e){if(answerOnly)throw e;if(submission)recoverInput(submission);toast(e.message,6500);}
   finally{pending.remove();sendingShared=false;}
 }
 
-async function submitPrompt(event){event.preventDefault();if(preview.waiting||loadingReadingId)return;closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt');
+function deliveryKey(){
+  // A newly selected thread can precede its draft binding. During a read
+  // the logical root stays fixed even if the native writer changes.
+  return opening||!state.active?draftKey:threadDraftKey(state.active);
+}
+function takeInput(text,persist=true){
+  const prompt=$('#prompt');
+  const sent={key:deliveryKey(),generation:composerDraftId,text,original:prompt.value,files:state.attachments,images:[...markedImages],
+    mentions:state.composerMentions,parts:messageInput(text)};
+  state.attachments=[];prompt.value='';state.composerMentions=[];
+  renderContextTray();resizePrompt(persist);
+  return sent;
+}
+function recoverInput(sent){
+  const {key,original,files,images,mentions}=sent;
+  if(!key)return;
+  if(deliveryKey()!==key){
+    const saved=drafts.read(key);
+    if(saved.text===original&&JSON.stringify(saved.attachments)===JSON.stringify(files))return;
+    drafts.write(key,{text:[original,saved.text].filter(Boolean).join('\n'),
+      attachments:[...new Set([...files,...saved.attachments])],images:[...images,...saved.images]});
+    return;
+  }
+  const prompt=$('#prompt');
+  if(sent.generation!==composerDraftId&&prompt.value===original&&
+    JSON.stringify(state.attachments)===JSON.stringify(files))return;
+  prompt.value=[original,prompt.value].filter(Boolean).join('\n');
+  state.attachments=[...new Set([...files,...state.attachments])];
+  for(const [label,path] of images)if(!markedImages.has(label))markedImages.set(label,path);
+  state.composerMentions=[...mentions,...state.composerMentions];
+  renderContextTray();resizePrompt();
+}
+async function submitWhileOpening(){
+  const target=opening,generation=composerDraftId,text=draftText(),input=$('#prompt');
+  if(!text&&activeTurnId()&&target.verified===state.active?.id)return deliverPrompt();
+  if(!text||progress.uploads||checkingDraftFiles||sendingCurrentDraft())return;
+  if(!state.connected||!initialOptions)return toast(modelNotReady());
+  if(plugins.parse(input.value)||/^\/goal(?:\s|$)/i.test(input.value.trim()))return toast(t('Wait for this chat to sync before running a command.'));
+  const pending={draft:progress,key:draftKey};
+  const current=()=>generation===composerDraftId&&draftKey===pending.key;
+  pendingSends.add(pending);renderComposerProgress();
+  const unavailable=()=>Error(t('Could not verify this chat. Check the conversation and send again.'));
+  let submission,dispatched=false;
+  try{
+    const prepared=prepareTurn();
+    // Until verification finishes keep the last saved draft on reload.
+    submission={...takeInput(text,false),prepared};
+    const head=await composeTarget(target,sharedMode,rpc);
+    if(!current())return;
+    if(!head||!events.visible(head.thread))throw unavailable();
+    const {thread}=head;
+    let turnId='';
+    if(!foreignThread(thread)&&thread.status?.type==='active'){
+      const latest=head.turnId?null:await latestThreadTurn(thread.id);
+      if(!current())return;
+      turnId=head.turnId||(latest?.status==='inProgress'&&latest.id);
+      if(!turnId)throw unavailable();
+    }
+    if(!opening){
+      if(state.active?.id!==thread.id||state.active.cageOwner!==thread.cageOwner)
+        throw unavailable();
+    }else{
+      target.verified=thread.id;
+      state.active={...(state.active?.id===thread.id?state.active:{}),...thread};
+    }
+    if(!state.connected)throw unavailable();
+    if(foreignThread(thread)&&(sendingShared||thread.status?.type==='active'||!thread.cageDigest||!thread.cageCount))
+      throw unavailable();
+    saveDraft();
+    dispatched=true;
+    await deliverPrompt({...submission,turnId});
+  }catch(error){
+    if(!current())return;
+    if(accessDenied(error)){
+      dropDeniedHistory(target.id,state.active);
+      showThreadReadError(false,()=>openThread(target.id,null,true,true,false,target.owner));
+    }else toast(error.message,5200);
+  }finally{
+    if(submission&&!dispatched)recoverInput(submission);
+    pendingSends.delete(pending);renderComposerProgress();
+  }
+}
+async function submitPrompt(event){
+  event.preventDefault();
+  if($('#composer').inert)return;
+  closeComposerAutocomplete();closePermissionMenu();
+  if(opening)return submitWhileOpening();
+  if(preview.waiting||loadingReadingId)return;
+  const input=$('#prompt');
   const local=plugins.parse(input.value);
   if(local){
     const thread=state.active,original=input.value,generation=composerDraftId;
@@ -2644,30 +2771,33 @@ async function submitPrompt(event){event.preventDefault();if(preview.waiting||lo
   }
   const command=input.value.trim().match(/^\/goal(?:\s+([\s\S]*))?$/i);
   if(command){openGoalCommand(command[1]);return}
-  const text=draftText(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if((checkingDraftFiles||progress.uploads)&&!(turnId&&!text))return;
+  return deliverPrompt();
+}
+async function deliverPrompt(submission){
+  const input=$('#prompt');
+  const text=submission?.text??draftText(),turnId=submission?.turnId??activeTurnId();
+  const originThreadId=state.active?.id,originGeneration=composerDraftId;
+  const originChanged=()=>originGeneration!==composerDraftId||Boolean(originThreadId&&state.active?.id!==originThreadId);
+  if(!submission&&(checkingDraftFiles||progress.uploads)&&!(turnId&&!text))return;
   // A second submission during opening could create another thread or take
   // the first submission's one-shot options. Keep the new text editable.
-  if(text&&!turnId&&sendingCurrentDraft())return toast(t('Sending… Waiting for Codex confirmation'));
-  let prepared;
-  if(text&&!foreignThread(state.active)&&(!turnId||selectedModel())){
+  if(!submission&&text&&!turnId&&sendingCurrentDraft())return toast(t('Sending… Waiting for Codex confirmation'));
+  let prepared=submission?.prepared;
+  if(!prepared&&text&&!foreignThread(state.active)&&(!turnId||selectedModel())){
     try{
       prepared=prepareTurn();
     }catch(error){return toast(error.message)}
   }
   const pending={draft:progress,key:state.active?threadDraftKey(state.active):null};
-  if(text){pendingSends.add(pending);renderComposerProgress()}
+  if(text&&!submission){pendingSends.add(pending);renderComposerProgress()}
   try{
-    if(foreignThread(state.active)){if(text)await sendShared(text);return}if(turnId&&!text){if(state.active){try{
+    if(foreignThread(state.active)){if(text)await sendShared(text,false,submission);return}if(turnId&&!text){if(state.active){try{
       if(pausedTurn(originThreadId)===turnId)sessionStorage.removeItem(pauseKey(originThreadId));
-      await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;const parts=messageInput(text);const generation=composerDraftId,originalKey=state.active?threadDraftKey(state.active):draftKey,originalImages=[...markedImages],mentions=state.composerMentions,original=input.value,files=state.attachments;state.attachments=[];input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{
-  if(generation!==composerDraftId||originChanged()){
-    if(originalKey){
-      const existing=drafts.read(originalKey);
-      if(!existing.text&&!existing.attachments.length)drafts.write(originalKey,{text:original,attachments:files,images:originalImages});
-    }
-    return;
-  }
-  input.value=original+(input.value?'\n'+input.value:'');if(!originChanged())state.attachments=[...files,...state.attachments];state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await steerWithPreview(originThreadId,id,parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}
+      await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;
+    const sent=submission||takeInput(text);
+    const {parts,key:originalKey}=sent,generation=composerDraftId;
+    const restoreInput=()=>recoverInput(sent);
+    if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await steerWithPreview(originThreadId,id,parts)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}
     if(originChanged()){restoreInput();return}
     if(turnId&&!state.active)setActiveTurnId('');
     if(!prepared){restoreInput();return toast(modelNotReady())}
@@ -2680,7 +2810,7 @@ async function submitPrompt(event){event.preventDefault();if(preview.waiting||lo
         if(generation!==composerDraftId){restoreInput();return}
         state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};
         draftKey=threadDraftKey(state.active);
-        pending.key=draftKey;
+        pending.key=sent.key=draftKey;
         // Text composed while opening belongs to the newly created thread.
         if(input.value||state.attachments.length){
           saveDraft();
@@ -2698,7 +2828,7 @@ async function submitPrompt(event){event.preventDefault();if(preview.waiting||lo
       const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};
       optimisticId=optimistic.id;
       upsertItem(optimistic,'optimistic');
-      const reconcile=originThreadId===null&&autoContinue?.firstTurn();
+      const reconcile=!originThreadId&&autoContinue?.firstTurn();
       try{
         await startTurnWithIndicator({threadId,input:parts,cwd,...policy,...(reconcile?{cageAutoContinue:true}:{})},prepared.dispatch);
       }finally{if(reconcile)reconcile()}
@@ -2709,7 +2839,7 @@ async function submitPrompt(event){event.preventDefault();if(preview.waiting||lo
       if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);
     }
   }finally{
-    if(text){pendingSends.delete(pending);renderComposerProgress()}
+    if(text&&!submission){pendingSends.delete(pending);renderComposerProgress()}
   }
 }
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.cageOwner,thread.cageLastWriter,threadWriter(thread),thread.cwd,thread.updatedAt,thread.recencyAt,thread.status,thread.name,thread.cageLastReply?.id,thread.gitInfo?.branch]))}
@@ -2926,6 +3056,10 @@ async function startTurnWithIndicator(params,dispatch){
     // A start notification may beat the RPC reply. Accept a more precise
     // timestamp for that same turn without reviving a completed turn.
     const turn=result?.turn;
+    if(state.active?.id===params.threadId){
+      if(opening)opening.writes++;
+      if(turn?.status==='completed'&&turn.items?.length)syncTurnSnapshot(turn,params.threadId);
+    }
     if(state.active?.id===params.threadId&&turn?.status==='inProgress'
       &&(pending.isConnected||activeTurnId()===turn.id)){
       syncTurnRuntime(turn);
@@ -3657,12 +3791,27 @@ $('#clearConversationCache').onclick=async()=>{
   await preview.clear(true);
 };
 async function boot(){
-  $('#composer').inert=true;
+  if(!globalThis.__cageEarlyHistory)$('#composer').inert=true;
   if(!globalThis.__cageEarlyHistory)void preview.warm(renderThreads);
   const id=addressThread()||preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
   if(!globalThis.__cageEarlyHistory&&id&&location.hash!=='#choose-project'){
     const owner=new URL(location.href).searchParams.get('threadOwner')||preferences.getItem('owner:'+id);
     void preview.show(id,owner);
+  }
+  if(id&&location.hash!=='#choose-project'&&!state.active&&!draftKey){
+    const view=switcher?.takeView(id);
+    const owner=new URL(location.href).searchParams.get('threadOwner')||view?.owner||preferences.getItem('owner:'+id)||accounts?.current.id;
+    const draft=globalThis.__cageEarlyHistory?.edited?.();
+    const prompt=$('#prompt'),focus=prompt===document.activeElement;
+    const start=prompt.selectionStart,end=prompt.selectionEnd;
+    beginComposerDraft(true);
+    bindOpening(id,owner,view);
+    opening.initial=true;
+    if(draft?.id===id&&draft.text!==prompt.value){
+      prompt.value=draft.text;
+      resizePrompt();
+    }
+    if(focus)prompt.setSelectionRange(start,end);
   }
   let config;
   const savedProject=preferences.getItem('codex-webui-project');syncPermissionControl();try{
@@ -3688,7 +3837,9 @@ if(!config){
   return;
 }
 state.config=config;
-if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');if(!addressThread()&&!preferences.getItem(ACTIVE_THREAD_STORAGE_KEY))restoreDraft(projectDraft());refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
+if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');
+if(!id&&!draftKey)restoreDraft(projectDraft());
+refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 const switcher=accounts?installAccountSwitcher({clearCache:clearHistoryCache,state,toast,resizePrompt,loadInitial,openThread,markedImages,draftScope:()=>composerDraftId}):null;
 const autoContinue=installAutoContinue({accounts,state,rpc,switcher,
   busy:()=>sendingCurrentDraft()||sendingShared||checkingDraftFiles||progress.uploads>0});

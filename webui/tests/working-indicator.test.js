@@ -14,17 +14,21 @@ test('working indicator spans turn startup and clears on completion or failure',
     window.ResizeObserver = class { observe() {} };
     window.CSS = { escape: s => s };
     window.Notification = { permission: 'denied' };
-    // Keep boot and background sync offline. Control only the turn/start response.
+    // Open a real draft destination. Keep boot and background sync offline.
+    const thread={id:'test',cwd:'/tmp',canAcceptDirectInput:true,turns:[]};
     let respond;
     window.fetch = (_, options) => new Promise(resolve => {
-      if (options?.body && JSON.parse(options.body).method === 'turn/start') respond = resolve;
+      const method=options?.body&&JSON.parse(options.body).method;
+      if(method==='thread/read')resolve(Response.json({type:'rpc/result',result:{thread}}));
+      if(method==='turn/start')respond=resolve;
     });
     window.eval(await build.outputs[0].text());
     const api = window.__codexWebuiDebug;
     Object.assign(api.state, {
       connected: true, transport: 'sse', config: { defaultCwd: '/tmp', home: '/tmp' },
-      active: { id: 'test', cwd: '/tmp', canAcceptDirectInput: true, turns: [] },
+      threads:[thread],
     });
+    expect(await api.openThread(thread.id)).toBe(true);
     api.state.models = [{model:'astra',catalogLimits:{normal:272000,max:872000,percent:95}}];
     api.renderModels();
     window.document.querySelector('#modelSubmenuButton').click();

@@ -2,6 +2,10 @@ const root = import.meta.dir;
 
 const commands = [
   {
+    name: "history",
+    args: ["bun", "build", "public/history-preview.js", "--target=browser", "--minify", "--outfile=public/history-preview.bundle.js", "--watch", "--no-clear-screen"],
+  },
+  {
     name: "frontend",
     args: ["bun", "build", "public/app.js", "--target=browser", "--outfile=public/app.bundle.js", "--watch", "--no-clear-screen"],
   },
