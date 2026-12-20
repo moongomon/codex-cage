@@ -18,6 +18,8 @@ Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Co
 
 A blue dot indicates a new reply in this browser. Open the conversation to clear it, or mark it manually from the context menu. Choose **Mark all read** next to **Projects** to clear all dots recorded in this browser, including conversations outside the search results and in collapsed groups. Tabs and accounts on the same site share reading progress. Clearing site data resets it.
 
+Use [Agent rooms](docs/agent-rooms.en.md) (`cage.rooms`) to define members, accounts, models, task dependencies and rework paths. Rooms open in the main conversation area. Each speaker has a name and a locally generated avatar. Select an avatar to address that member. Handoffs identify speakers by name. Open discussions start without a project by default. Start with a blank room or customize a four-stage delivery, parallel development or discussion preset. Project changes stay in isolated Git checkouts for your review.
+
 With [built-in local memory](docs/local-memory.en.md) enabled, try “Remember to use metric units in examples.” You can also ask to list, change or forget that preference. Accounts sharing a home directory use one local database. Built-in retrieval combines keywords and a local multilingual model, with background retrieval and a keyword and pinned-note fallback during model startup or delays. The model can manage only enabled global notes. Updates and deletions may require approval.
 
 Choose `/remember` from the slash menu, add your text and submit to save a global note directly without sending it to Codex. For a narrower scope, use `/remember project text` or `/remember session text`. Ordinary requests go to Codex as usual.

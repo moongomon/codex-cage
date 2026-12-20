@@ -22,6 +22,22 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_room_coordinator_and_task_editor(self):
+        for path in ("webui/plugins/rooms/editor.js", "webui/tests/resilience/rooms-config.test.js",
+                     "webui/shared-conversations.js", "webui/public/browser-plugins.js",
+                     "webui/tests/rooms-native.e2e.mjs", "webui/tests/rooms-config-refresh.e2e.mjs",
+                     "webui/tests/resilience/rooms-uncertain.test.js"):
+            with self.subTest(path=path):
+                files = [arg for _, cmd in selector.plan([path], [], ci=True) for arg in cmd]
+                for name in ("rooms.test.js", "rooms-patches.test.js", "resilience/rooms.test.js",
+                             "resilience/rooms-config.test.js", "resilience/rooms-uncertain.test.js"):
+                    self.assertEqual(files.count("./tests/" + name), 1)
+                for name in ("rooms", "rooms-native", "rooms-config-refresh"):
+                    self.assertIn("tests/" + name + ".e2e.mjs", files)
+        resilience = " ".join(self.commands(scopes=["rooms"], level="resilience"))
+        self.assertIn("rooms-patches.test.js", resilience)
+        self.assertIn("rooms-config.test.js", resilience)
+
     def test_direct_memory_commands(self):
         plan = " ".join(self.commands("webui/public/session-tools.js", level="browser"))
         for name in ("session-tools", "command-tools", "memory-learning"):

@@ -210,7 +210,38 @@ const goals=installGoals({rpc,state,foreignThread,toast});
 const refreshAttention=installAttention({state,openThread,onRequest:onServerRequest,foreignThread});
 const showTasks=installTaskCenter(openThread,task=>showRecords(task,rpc,'timeline'));
 const editText=textEditor(rpc);
-const plugins=new BrowserPlugins({state,rpc,notify:toast,t,i18n});
+// Keep the thread and its draft mounted while a plugin owns the center column.
+let activePane=null;
+function showConversationPane(pane){
+  setMobileSidebarOpen(false);
+  if(activePane===pane)return;
+  activePane?.close();
+  activePane=pane;
+  closeComposerAutocomplete();
+  setSidebarSearchOpen(false);
+  const thread=$('#conversation');
+  const top=thread.scrollTop,following=conversationViewport.following,origin=state.active?.id;
+  thread.hidden=true;
+  $('.composer-dock').hidden=true;
+  $('.thread-heading').prepend(pane.heading);
+  pane.element.hidden=false;
+  pane.restore=()=>{
+    if(activePane!==pane)return;
+    activePane=null;
+    pane.element.hidden=true;
+    pane.heading.remove();
+    thread.hidden=false;
+    $('.composer-dock').hidden=false;
+    if(state.active?.id===origin&&!following)conversationViewport.restore(top);
+    else conversationViewport.latest();
+    renderThreads();
+    // Navigation may immediately switch to another thread or start a task.
+    // Only consume an unread reply after its conversation actually returns.
+    requestAnimationFrame(readVisibleReply);
+  };
+  renderThreads();
+}
+const plugins=new BrowserPlugins({state,rpc,notify:toast,t,i18n,showConversationPane});
 hydrateCodexIcons();
 const checkPlugins=()=>{if(!document.hidden)void plugins.refresh()};
 setInterval(checkPlugins,5000);
@@ -243,7 +274,7 @@ async function loadInitial(refreshAccount=false){
       startNewTask(true);openFolderPicker();return;
     }
     const rememberedThread=addressThread()||preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
-    if(!state.active&&rememberedThread)await openThread(rememberedThread,null,true,true);
+    if(!state.active&&rememberedThread)await openThread(rememberedThread,null,true,true,true);
   }catch(e){
     if(e?.silentTransportSwitch)return;
     toast(e.message);
@@ -444,6 +475,8 @@ $('#closeSettingsNav').onclick=closeSettings;$('#settingsMobileBack').onclick=sh
   const page=settingsRoutePage();
   if(page){showSettings(page,{updateRoute:false});return}
   hideSettings();
+  if(plugins.restorePane())return;
+  activePane?.close();
   const id=addressThread();
   if(id===selectedThreadId)return;
   if(id)void openThread(id,null,true,true);
@@ -845,9 +878,12 @@ function updatePreviousDraft(){
     restore.hidden=true;
   };
 }
-function startNewTask(replace=false){
+function startNewTask(replace=false,background=false){
+  if(!background){
+    activePane?.close();
+    setMobileSidebarOpen(false);
+  }
   finishThreadOpening();
-  setMobileSidebarOpen(false);
   resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null,replace);state.active=null;goals.select();refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
 }
 async function useSelectedFolder(){
@@ -920,7 +956,7 @@ async function deleteThread(thread){
     drafts.write(threadDraftKey(thread),null);
     removeThread(thread);
     await refreshThreadList();
-    if(wasActive&&state.active?.id===thread.id)startNewTask(true);else renderThreads();
+    if(wasActive&&state.active?.id===thread.id)startNewTask(true,true);else renderThreads();
     toast(t('Thread deleted'));
   }catch(error){console.error('Could not delete thread',error);toast(uiList([t('Could not delete thread'),error.message]))}
 }
@@ -966,7 +1002,7 @@ window.addEventListener('storage',event=>{
 });
 let loadingReadingId=null;
 function viewingThread(thread){
-  if(loadingReadingId===thread.id)return false;
+  if(activePane||loadingReadingId===thread.id)return false;
   return document.visibilityState==='visible'&&state.active?.id===thread.id&&conversationViewport.following;
 }
 function displayedReply(thread){
@@ -978,24 +1014,24 @@ function noteReply(thread,turn){
   if(reading.observe(thread,reply,{live:true,viewing:viewingThread(thread)}))renderThreads();
 }
 const events=threadEvents({state,foreign:foreignThread,refresh:refreshThreadsSoon,remove:removeThread,
-  leave:()=>{saveDraft();startNewTask(true)},archiveChanged:()=>actions.archiveChanged()});
+  leave:()=>{saveDraft();startNewTask(true,true)},archiveChanged:()=>actions.archiveChanged()});
 const grouping=threadGroups({
   key:preferenceKey('thread-groups',sharedMode?'shared-workspace':accounts?.current.id),
   render:renderThreads,title:titleOf,threads:()=>state.threads,toast
 });
-const actions=threadActions({rpc,threadAction,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf});
+const actions=threadActions({rpc,threadAction,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask:replace=>startNewTask(replace,true),titleOf});
 let searchGeneration=0;
 $('#threadSearch').addEventListener('input',()=>{searchGeneration++;$('#threadHits')?.remove()});
 function renderThreads(){
   const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
   for(const thread of historyPages.rows(state.threads).filter(events.visible)){const key=grouping.store.group(thread)?.id||sidebarProjectKey(thread),group=groups.get(key)||{key,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
   const currentKey=currentSidebarProjectKey(),ordered=[...groups.values()].sort((a,b)=>grouping.store.rank(a.key)-grouping.store.rank(b.key)||(a.key===currentKey?-1:b.key===currentKey?1:b.recency-a.recency));
-  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey||!!grouping.store.name(group.key)),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=createControl('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=grouping.store.name(group.key)||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(grouping.store.name(group.key)||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.inert=!expanded;threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.inert=!next;threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.cageRoot||b.id))-Number(actions.pins.has(a.cageRoot||a.id))||grouping.store.position(a)-grouping.store.position(b))){const row=document.createElement('div');row.className='thread-item'+(state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;
+  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey||!!grouping.store.name(group.key)),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=createControl('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=grouping.store.name(group.key)||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(grouping.store.name(group.key)||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.inert=!expanded;threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.inert=!next;threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.cageRoot||b.id))-Number(actions.pins.has(a.cageRoot||a.id))||grouping.store.position(a)-grouping.store.position(b))){const row=document.createElement('div');row.className='thread-item'+(!activePane&&state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;
       if(reading.unread(thread)){
         row.classList.add('thread-unread');
         row.setAttribute('aria-description',t('Unread'));
       }
-      row.title=[titleOf(thread),shortPath(thread.cwd),thread.gitInfo?.branch,thread.searchSnippet].filter(Boolean).join(' — ');const name=createControl('button');name.type='button';if(state.active?.id===thread.id)name.setAttribute('aria-current','page');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const remove=createControl('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=createControl('button');
+      row.title=[titleOf(thread),shortPath(thread.cwd),thread.gitInfo?.branch,thread.searchSnippet].filter(Boolean).join(' — ');const name=createControl('button');name.type='button';if(!activePane&&state.active?.id===thread.id)name.setAttribute('aria-current','page');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const remove=createControl('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=createControl('button');
     more.type='button';more.className='thread-delete thread-options';more.innerHTML=codexIcon('ellipsis');more.setAttribute('aria-label','会话选项 '+titleOf(thread));more.title='会话选项';
     more.onclick=e=>{e.stopPropagation();actions.menu(thread)};
     row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
@@ -1213,8 +1249,8 @@ function showThreadReadError(cached,onRetry){
   if(cached)$('#conversation').append(notice);
   else $('#conversation').replaceChildren(notice);
 }
-async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false){
-  setMobileSidebarOpen(false);
+async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,background=false){
+  if(!background){activePane?.close();setMobileSidebarOpen(false)}
   const listedSummary=state.threads.find(x=>x.id===id||x.cageRoot===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
   const cached=listedSummary&&recentThreads.get(historyKey(listedSummary));
   const view=switcher?.takeView(id);
@@ -1299,7 +1335,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false)
     loadingReadingId=null;
     const displayed=displayedReply(thread);
     if(displayed&&!thread.cageLastReply)reading.observe(thread,{id:displayed});
-    if(document.visibilityState==='visible'&&reading.read(thread,true,displayed))renderThreads();
+    if(!activePane&&document.visibilityState==='visible'&&reading.read(thread,true,displayed))renderThreads();
     refreshAttention();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
   catch(error){
     if(openingGeneration!==composerDraftId)return false;
@@ -3460,6 +3496,7 @@ document.addEventListener('click',e=>{const path=e.composedPath();if(!path.inclu
     if(document.body.classList.contains('mobile-sidebar-open'))setMobileSidebarOpen(false);
     else if(!$('#sidePanel').hidden)setSidePanelOpen(false);
     else if(!$('#summaryPanel').hidden)setSummaryPanelOpen(false);
+    else if(activePane){event.preventDefault();activePane.close(true)}
     else if(!$('#bottomPanel').hidden)setBottomPanelOpen(false);
     return;
   }

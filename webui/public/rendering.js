@@ -289,8 +289,13 @@ export function renderAssistantMarkdown(source = "", { cwd = "", owner } = {}) {
   return stripCjkSentinels(renderLinks(renderImages(html, cwd, owner), cwd, owner));
 }
 
-export function renderFileMarkdown(source) {
-  const html = marked.parse(source, { async: false, gfm: true, breaks: false });
+export function renderFileMarkdown(source, { literalHtml = false } = {}) {
+  const renderer = new marked.Renderer();
+  if (literalHtml) {
+    renderer.html = ({ text }) => escapeHtml(text);
+    renderer.image = ({ text }) => escapeHtml(text);
+  }
+  const html = marked.parse(source, { async: false, gfm: true, breaks: literalHtml, renderer });
   return createDOMPurify.sanitize(html, {
     ALLOWED_TAGS: ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"],
     ALLOWED_ATTR: ["href", "title", "start"],

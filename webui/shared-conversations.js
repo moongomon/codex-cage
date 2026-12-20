@@ -780,6 +780,8 @@ export class Conversations {
 
   async dispatch(profile,{id,method,params={}},partial) {
     try {
+      const pluginRequest=method==='host/cagePlugins'&&this.gatewayPlugins;
+      if(pluginRequest&&this.profiles.get(profile.id)!==profile)throw Error(stale);
       if(method==='host/edit'){params={...params};delete params.editBinding}
       const tid=params.threadId;
       let result;
@@ -801,7 +803,17 @@ export class Conversations {
         });
       }
       else if(profile.shared&&(method==='host/cagePlugins'||legacyMethods.includes(method))){
-        result=await this.scopedPlugin(profile,method,params);
+        const coordinator=method==='host/cagePlugins'&&this.gatewayPlugins?.live.get(params.id)?.instance;
+        if(coordinator?.gateway)result=await coordinator.rpc(params,profile.id);
+        else{
+          result=await this.scopedPlugin(profile,method,params);
+          if(method==='host/cagePlugins'&&params.action==='catalog'&&this.gatewayPlugins){
+            result.entries=result.entries.flatMap(entry=>{
+              const service=this.gatewayPlugins.live.get(entry.id)?.instance;
+              return service?.gateway?[service.snapshot(profile.id).entry].filter(Boolean):[entry];
+            });
+          }
+        }
       }
       else if(method==='turn/start' && params.sharedConversation){
         const {sharedConversation:{owner,revision,digest},...turn}=params;
@@ -870,6 +882,7 @@ export class Conversations {
           if(link){t.cageRoot=link.root;t.name=t.name||link.title;}
         }
       }else result=await this.call(profile,method,params);
+      if(pluginRequest&&this.profiles.get(profile.id)!==profile)throw Error(stale);
       return {type:'rpc/result',id,result};
     }catch(e){return rpcErrorPayload(id,e);}
   }

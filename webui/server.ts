@@ -248,9 +248,10 @@ function sendRaw(message: any) {
 
 const pluginThreads=new ThreadPluginPolicy();
 const readThread=async(threadId:string)=>(await request('thread/read',{threadId,includeTurns:false})).thread;
-const plugins=new WorkstationPlugins({home:homeDir,appRoot,codexHome,request,hub,worker,projectless,
+const plugins=new WorkstationPlugins({home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:process.env.CAGE_ROOMS_DISABLED==="true",
   exclude:(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)),
   changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})});
+if(conversations)conversations.gatewayPlugins=plugins;
 const invalidatePluginHistory=(threadId:string,ids:string[])=>plugins.invalidate(threadId,ids);
 async function workbenchRequest(method:string,params:any){
   const result=await request(method,params);
@@ -843,6 +844,31 @@ const server = createServer(async (req, res) => {
       }
     }
     unauthorizedResponse(res);
+    return;
+  }
+  // Gateway-only route. Profile forwarding only accepts /api/* and drops
+  // authorization headers supplied by the browser.
+  if(worker && url.pathname==='/internal/cage-job'){
+    if(req.method!=='POST'||!accessToken||req.headers.authorization!=='Bearer '+accessToken){
+      res.writeHead(403);res.end();return;
+    }
+    const controller=new AbortController();
+    res.on('close',()=>controller.abort());
+    try{
+      // A worker receives up to 24 scoped revisions, report excerpts and
+      // patch inputs in a single assignment. Keep browser RPC limits separate.
+      const {id,job}=await readJsonBody(req,2*1024*1024) as any;
+      const plugin=plugins.live.get(id)?.instance;
+      if(!plugin?.execute||!plugin.db||!connected)throw Error('Unavailable');
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+      // Keep long, quiet turns alive without accepting them as completed.
+      // Whitespace before the final JSON value has no delivery semantics.
+      const pulse=setInterval(()=>{if(!res.destroyed)res.write(' ')},5000);
+      try{
+        const result=await plugin.execute(job,controller.signal);
+        if(!res.destroyed)res.end(JSON.stringify(result));
+      }finally{clearInterval(pulse)}
+    }catch{if(!res.headersSent)res.writeHead(503);res.end()}
     return;
   }
   if (url.pathname === '/api/remote-hosts' && req.method === 'GET') {

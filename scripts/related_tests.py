@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "rooms": "rooms rooms-patches",
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
     "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery memory-organization",
@@ -36,6 +37,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "rooms": "rooms rooms-native rooms-config-refresh",
     "memory": "memory-learning memory-center cage-plugins memory-plugin",
     "models": "model-options model-send annotations",
     "bridge": "migration protocol-ui history-reader",
@@ -210,6 +212,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "rooms": ("activepane", "conversationpane", "restorepane"),
     "memory": ("cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
     "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
     "session": ("command-tools", "shortcuts", "copyreply", "exportconversation", "voicesessions", "host/voice", "realtime", "liveevent"),
@@ -309,6 +312,11 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path.startswith(("webui/plugins/rooms/", "webui/tests/rooms")) or path in {
+            "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js", "webui/public/browser-plugins.js",
+            "webui/shared-conversations.js", "webui/cage-plugins.js", "webui/server.ts",
+        }:
+            scopes.add("rooms")
         if (path in ("Dockerfile", ".dockerignore", "webui/tests/cage-plugins.test.js",
                      "webui/tests/memory-plugin.test.js") or path.startswith("docs/cage-plugins/v1/")
                 or path.startswith("webui/plugins/") and "/assets/" in path):
@@ -377,6 +385,8 @@ def plan(paths, scopes, level="related", *, ci=False):
             feature = Path(path).name.split(".")[0]
             if feature == "support":
                 scopes.update(UNITS)
+            elif feature in ("rooms-config", "rooms-uncertain"):
+                scopes.add("rooms")
             elif feature in UNITS:
                 scopes.add(feature)
             else:
@@ -454,6 +464,8 @@ def plan(paths, scopes, level="related", *, ci=False):
         python.update((PYTHON["related_tests"], PYTHON["ci_groups"], PYTHON["receipts"]))
     if python:
         python.add(feature_tests)
+    if "rooms" in scopes:
+        resilience.update(("./tests/resilience/rooms-config.test.js", "./tests/resilience/rooms-uncertain.test.js"))
     for scope in scopes:
         if scope not in ("memory", "tools"):
             resilience.add("./tests/resilience/" + scope + ".test.js")
@@ -490,7 +502,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return browser_commands
     if level == "resilience":
-        units.intersection_update({"delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
+        units.intersection_update({"rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

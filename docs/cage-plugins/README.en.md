@@ -6,7 +6,7 @@
 
 A catalog entry with `configurable: true` allows configuration even with no active operations. Requests from the center and slash command carry `source` set to `center` and `remember` respectively. This adds checks and never grants access. To approve a candidate at its original destination, omit all three destination fields. The transaction checks the reviewed data revision before using the stored scope and target. Changing the destination requires a new validated selection.
 
-The sections below include the broader design. Only bundled memory is registered in the workstation. The clock is a runtime test example. Registration is synchronous, handlers can be asynchronous, and private adapter types may differ from the proposed SDK. There is no external module loader. Stop all workers sharing a home before upgrading. The runtime does not enforce an upgrade lock across mixed versions.
+The sections below include the broader design. The workstation registers bundled memory and [Agent rooms](../agent-rooms.en.md). Rooms use separate storage and run under the workstation or shared account gateway. The clock is a runtime test example. Registration is synchronous, handlers can be asynchronous, and private adapter types may differ from the proposed SDK. There is no external module loader. Stop all workers sharing a home before upgrading. The runtime does not enforce an upgrade lock across mixed versions.
 
 Visible pages refresh the catalog every five seconds and on settings notifications. Each workstation caches successful probes for 15 seconds and failures for five. A shortcut may briefly outlast an outage. Memory center actions recheck the tools before proceeding. Normal chat does not wait for these probes. See [memory isolation](../local-memory.en.md).
 

@@ -12,7 +12,17 @@ export class BrowserPlugins{
     this.panels=[];
     this.commands=[];
     this.views=[];
-    const load=catalogTransport(context.rpc);
+    // Catalog responses already include every bundle. Share a single
+    // synchronous refresh wave, never cache across reconnects or retries.
+    const fetchCatalog=catalogTransport(context.rpc);
+    let batch;
+    const load=signal=>{
+      if(!batch||batch.signal.aborted){
+        const group=batch={signal,promise:fetchCatalog(signal)};
+        queueMicrotask(()=>{if(batch===group)batch=null});
+      }
+      return batch.promise;
+    };
     for(const def of definitions){
       const {manifest}=def;
       const catalog=new PluginCatalog(load,manifest);
@@ -45,7 +55,8 @@ export class BrowserPlugins{
   subscribe(fn){for(const c of this.catalogs)c.subscribe(fn)}
   settings(){return this.panels.map(render=>render())}
   quickActions(){return this.views.filter(v=>v.surfaces.includes('quickActions')).map(v=>[this.t(v.title),v.button])}
-  contains(path){return this.views.some(v=>[v.button,v.dialog].some(id=>path.includes(document.getElementById(id))))}
+  restorePane(){return this.views.some(view=>view.visible()&&view.restorePane?.())}
+  contains(path){return this.views.some(v=>[v.button,v.dialog,v.pane].some(id=>id&&path.includes(document.getElementById(id))))}
   bindAction(action,id){
     const view=this.views.find(v=>v.button===id);
     if(view){action.dataset.pluginAction=id;action.hidden=!view.visible()}

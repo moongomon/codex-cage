@@ -14,7 +14,7 @@ BROWSER_GROUPS = {
     "browser-plugins": ("memory", "extensions"),
     "browser-workspace": ("accounts", "tasks", "goals", "schedules", "files", "git"),
     # Last match wins. Keep both draft fixtures that launch the CLI together.
-    "browser-session": ("session", "history", "queue", "drafts", "bridge"),
+    "browser-session": ("session", "history", "queue", "drafts", "bridge", "rooms"),
 }
 
 
@@ -45,7 +45,7 @@ def partition(commands):
             groups.setdefault("unit", []).append(cmd)
     return [
         dict(name=name, commands=steps, bun=name != "tools", browser=name.startswith("browser-"),
-             cli=any(cmd[-1] in ("tests/file-download.e2e.mjs", "tests/composer-submit-state.e2e.mjs")
+             cli=any(cmd[-1] in ("tests/file-download.e2e.mjs", "tests/composer-submit-state.e2e.mjs", "tests/rooms-native.e2e.mjs")
                      for cmd in steps))
         for name, steps in groups.items()
     ]
