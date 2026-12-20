@@ -81,6 +81,11 @@ jobs:
       - if: matrix.browser
         working-directory: webui
         run: bun x playwright install --with-deps --only-shell chromium
+      - name: Install the system sandbox for native Codex commands
+        if: matrix.cli
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
       - uses: actions/cache/restore@v4
         if: matrix.cli
         id: cli
