@@ -52,7 +52,7 @@ BROWSERS = {
     "goals": "goals",
     "working": "working-indicator",
     "accounts": "auto-continue native-remote enroll",
-    "history": "history-drafts questions",
+    "history": "history-drafts questions conversation-cache cache-storage",
     "drafts": "history-drafts file-download composer-submit-state",
     "queue": "native-records history-drafts questions",
     "files": "file-streams file-download history-drafts image-gestures",
@@ -147,7 +147,7 @@ EXTRA = {
     "turn-clock": "working",
     "live-session-service": "working",
     "native-remote": "accounts",
-    "account-hub": "accounts extensions",
+    "account-hub": "accounts extensions history",
     "account-health": "accounts",
     "remote-hosts": "accounts",
     "account-routing": "accounts history tasks",
@@ -156,7 +156,7 @@ EXTRA = {
     "auto-continue": "accounts history goals",
     "quota-events": "accounts goals rooms",
     "account-enrollment": "accounts",
-    "auth-bootstrap": "accounts auth",
+    "auth-bootstrap": "accounts auth history",
     "profile-service": "accounts",
     "provision": "accounts",
     "attention": "queue",
@@ -170,9 +170,11 @@ EXTRA = {
     "history-mcp": "history",
     "history-tools": "history",
     "thread-history": "history",
+    "history-preview": "history",
+    "conversation-cache": "history",
     "drafts": "drafts",
     "attachments": "drafts",
-    "conversation-scroll": "drafts",
+    "conversation-scroll": "drafts history",
     "folder-service": "files git",
     "thread-import": "history",
     "thread-projects": "history files",
@@ -387,6 +389,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                 scopes.update(UNITS)
             elif feature in ("rooms-config", "rooms-uncertain"):
                 scopes.add("rooms")
+            elif feature == "conversation-cache":
+                scopes.add("history")
             elif feature in UNITS:
                 scopes.add(feature)
             else:
@@ -427,6 +431,12 @@ def plan(paths, scopes, level="related", *, ci=False):
                                "extensions", "history", "memory"))
                 print("Separate local Codex fixtures: bun run test:native and bun run test:profiles")
                 continue
+            if file == "composer-native.e2e.mjs":
+                # The native script needs a running workbench. CI uses its isolated model picker counterpart.
+                print("Separate local workbench: bun tests/composer-native.e2e.mjs")
+                browser.add("model-options")
+                units.add("model-options")
+                continue
             if file in unit_files.values():
                 units.add(file.split(".")[0])
                 include_resilience(file.split(".")[0])
@@ -464,6 +474,8 @@ def plan(paths, scopes, level="related", *, ci=False):
         python.update((PYTHON["related_tests"], PYTHON["ci_groups"], PYTHON["receipts"]))
     if python:
         python.add(feature_tests)
+    if "history" in scopes:
+        resilience.add("./tests/resilience/conversation-cache.test.js")
     if "rooms" in scopes:
         resilience.update(("./tests/resilience/rooms-config.test.js", "./tests/resilience/rooms-uncertain.test.js"))
     for scope in scopes:

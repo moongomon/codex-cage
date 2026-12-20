@@ -58,6 +58,8 @@ import { artifactError, resolveLocalFile } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { LiveSessionStore } from "./live-session-service.js";
 import {
+  profileCacheRevision,
+  browserCacheScope,
   createPasswordSession,
   createStoredPassword,
   isAllowedBrowserRpcMethod,
@@ -732,7 +734,7 @@ function issueBrowserSession(req: IncomingMessage, res: ServerResponse) {
     "set-cookie": passwordSessionCookie(session.token, { secure: Boolean((req.socket as any).encrypted) }),
     "x-content-type-options": "nosniff",
   });
-  res.end(JSON.stringify({ ok: true }));
+  res.end(JSON.stringify({ ok: true, cacheScope:browserCacheScope(passwordSessionCookie(session.token),authSecret) }));
 }
 
 function encodeContentDispositionFilename(filename: string) {
@@ -755,7 +757,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   const appRoute = req.method === "GET" && (url.pathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(url.pathname));
-  const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/standard-controls.js", "/i18n.js", "/codex-brand.js"]);
+  const loginAssets = new Set(["/", "/manifest.webmanifest", "/service-worker.js", "/index.html", "/style.css", "/favicon.svg", "/auth-bootstrap.js", "/conversation-cache.js", "/standard-controls.js", "/i18n.js", "/codex-brand.js"]);
   if (url.pathname === "/api/auth/status") {
     const authenticated = isAuthorizedHttpRequest(req, authSecret, !hub&&!managedRemote);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -763,6 +765,7 @@ const server = createServer(async (req, res) => {
       setupRequired: passwordSetupRequired() && !authenticated,
       passwordRequired: browserPasswordConfigured(),
       authenticated,
+      ...(authenticated?{cacheScope:browserCacheScope(req.headers.cookie,authSecret)}:{}),
       ...(hub ? {multiAccount:true} : {}),
       ...(remoteHosts?.hosts.size ? {remoteProjects:true} : {}),
     }));
@@ -892,7 +895,9 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/profiles" && req.method === "GET") {
-      if(existsSync(brokerSocket)) await registry!.refresh().catch(()=>{});
+      let verified=true;
+      if(existsSync(brokerSocket))await registry!.refresh().catch(()=>{verified=false});
+      res.setHeader("x-cage-profile-revision",verified?profileCacheRevision(hub):"unavailable");
       res.writeHead(200, {"content-type":"application/json","cache-control":"no-store"});
       res.end(JSON.stringify(publicProfiles(hub)));
       return;
@@ -907,10 +912,22 @@ const server = createServer(async (req, res) => {
       if(req.method !== 'POST'){res.writeHead(405);res.end();return}
       try {
         const message=await readJsonBody(req);
-        const reply=await conversations!.dispatch(route.profile,message);
-        res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'});
-        res.end(JSON.stringify(reply));
-      }catch{res.writeHead(400);res.end()}
+        // The fallback event stream belongs to a worker. Keep gateway list
+        // previews on this request, just as WebSocket updates stay on one tab.
+        const preview=message?.method==='cage/list'&&message.params?.listKey?(params:unknown)=>{
+          if(res.destroyed)return;
+          if(!res.headersSent)res.writeHead(200,{'content-type':'application/x-ndjson',
+            'cache-control':'no-store, no-transform','x-accel-buffering':'no','x-content-type-options':'nosniff'});
+          res.write(JSON.stringify({type:'cage/list/partial',params})+'\n');
+        }:undefined;
+        const reply=await conversations!.dispatch(route.profile,message,preview);
+        if(res.destroyed)return;
+        if(res.headersSent)res.end(JSON.stringify(reply)+'\n');
+        else{
+          res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'});
+          res.end(JSON.stringify(reply));
+        }
+      }catch{if(!res.headersSent)res.writeHead(400);res.end()}
       return;
     }
     if (route) { forwardHttp(req,res,route); return; }

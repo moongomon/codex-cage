@@ -78,6 +78,8 @@ const solEfforts=await page.locator('#modelMenu .model-effort-row').allTextConte
 await page.keyboard.press('Escape');
 await page.screenshot({path:artifact('composer-native.png'),fullPage:false});
 await page.setViewportSize({width:390,height:844});
+// The viewport can resize before the media query change event updates the layout.
+await page.waitForFunction(()=>document.documentElement.classList.contains('mobile-device'));
 const mobileModel=await page.evaluate(()=>{
   const label=document.querySelector('#modelLabel'),trigger=document.querySelector('#modelButton'),rect=label?.getBoundingClientRect();
   return {

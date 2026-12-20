@@ -13,6 +13,7 @@ import { sharedDirectory } from './public/account-routing.js';
 import { rpcErrorPayload } from './public/bridge-errors.js';
 
 const stale = '此会话已更新，请重新打开后再发送。';
+const profilesChanged=()=>Object.assign(Error('共享工作区已变化，请刷新页面。'),{code:'shared_profiles_changed'});
 const busy = '此会话正在执行、等待确认或还有排队消息。请等任务和队列完成后再发送。';
 const writable = new Set([
   'turn/settings/update','host/nativeQueue','thread/queue/update','thread/queue/delete','thread/queue/reorder',
@@ -25,6 +26,34 @@ const shareable = t => t.originator === 'codex-webui' && !t.ephemeral && !t.pare
 // Cross-workstation menus need only the opaque revision and the unread flag.
 function sharedReceipt(value){
   return value?.revision?{revision:value.revision,firstUnread:value.firstUnread==null?null:true}:null;
+}
+
+function listSummary(t){
+  return {id:t.id,cwd:t.cwd,cageLastReply:t.cageLastReply,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
+    name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
+}
+
+// Coalesce workers that finish together. A fast complete page supersedes the
+// pending preview, so it costs neither a second render nor a second response.
+function listBatches(requestId,send,current,visible){
+  let timer,closed=false,rows=[];
+  return {
+    add(data){
+      if(closed||!data.length)return;
+      rows.push(...data);
+      timer??=setTimeout(()=>{
+        timer=undefined;
+        if(!current()){closed=true;return}
+        try{
+          const data=rows.filter(visible).map(t=>({...listSummary(t),cageOwner:t.cageOwner,
+            cageLastWriter:t.cageLastWriter,cageRoot:t.cageRoot,cageShared:t.cageShared}));
+          rows=[];
+          if(data.length)send({requestId,data});
+        }catch{closed=true} // A disconnected preview must not fail the final read.
+      },20);
+    },
+    close(){closed=true;clearTimeout(timer)}
+  };
 }
 
 const validUpload=path=>typeof path==='string' &&
@@ -355,12 +384,18 @@ export class Conversations {
     return {};
   }
 
-  async list(profile,{cursor=null,searchTerm='',searchKey,archived=false}={},pending=null) {
+  async list(profile,{cursor=null,searchTerm='',searchKey,listKey,archived=false}={},pending=null,partial) {
     if(typeof searchTerm!=='string'||searchTerm.length>4096)throw Error('搜索词过长。');
     const query=searchTerm.trim();
     if(cursor!==null&&(!cursor||typeof cursor!=='object'||Array.isArray(cursor)))throw Error('分页参数无效。');
+    if(listKey!==undefined&&(typeof listKey!=='string'||!/^[a-f0-9-]{36}$/.test(listKey)||query||searchKey||archived||cursor))throw Error('分页参数无效。');
     // Every worker has its own opaque cursor. Missing keys are exhausted workers.
     const workers=[...this.profiles.values()].filter(p=>p.shared&&(!cursor||Object.hasOwn(cursor,p.id)));
+    const current=()=>profile.shared&&this.profiles.get(profile.id)===profile&&
+      workers.every(w=>w.shared&&this.profiles.get(w.id)===w);
+    if(!current())throw profilesChanged();
+    const visible=t=>!this.successor(t.id);
+    const batches=listKey&&partial?listBatches(listKey,partial,current,visible):null;
     const pages=await Promise.all(workers.map(async p=>{
       const position=cursor?.[p.id]??null;
       if(position!==null&&(typeof position!=='string'||position.length>65536))throw Error('分页参数无效。');
@@ -379,25 +414,30 @@ export class Conversations {
           if(!owner.shared||this.profiles.get(owner.id)!==owner)continue;
           if((owner.id!==profile.id&&!shareable(t))||this.successor(t.id))continue;
           const link=this.db.query('SELECT title,root,owner,pending FROM links WHERE target=?').get(t.id);
-          const base=owner.id===profile.id?t:{id:t.id,cwd:t.cwd,cageLastReply:t.cageLastReply,updatedAt:t.updatedAt,recencyAt:t.recencyAt,
-            name:t.name,preview:t.preview,status:t.status,model:t.model,gitInfo:{branch:t.gitInfo?.branch}};
+          const base=owner.id===profile.id?t:listSummary(t);
           data.push({...base,...(link?.pending?{cageLastWriter:link.owner}:{}),name:t.name||link?.title||null,cageOwner:owner.id,cageRoot:link?.root||t.id,cageShared:shareable(t),
             ...(owner===p&&result.readStates?{readState:owner.id===profile.id?result.readStates[t.id]??null:sharedReceipt(result.readStates[t.id])}:{}),
             ...(query?{searchSnippet:snippet}:{})});
         }
         if(data.length&&pending?.partial)pending.partial({requestId:searchKey,data});
+        batches?.add(data);
         const next=result.nextCursor;
         return {id:p.id,data,next:next&&next!==position?next:null};
       }catch(error){
         pending?.workers.delete(p);
-        if(p.id===profile.id)throw error;
-        return {id:p.id,data:[],failed:true,next:position};
+        if(!current())throw profilesChanged();
+        if(p.id===profile.id&&!listKey)throw error;
+        return {id:p.id,data:[],failed:true,next:position,error};
       }
-    }));
-    if(pending&&(pending.cancelled||workers.some(w=>!w.shared||this.profiles.get(w.id)!==w)))throw Error(stale);
+    })).finally(()=>batches?.close());
+    if(!current())throw profilesChanged();
+    if(pending?.cancelled)throw Error(stale);
+    if(listKey&&pages.every(page=>page.failed))throw pages.find(page=>page.id===profile.id).error;
     const next=pages.filter(page=>page.next||page.failed);
+    // A handoff can retire a fast worker's row while a slow worker is pending.
+    const rows=pages.flatMap(page=>page.data);
     return {
-      data:[...new Map(pages.flatMap(page=>page.data).map(t=>[t.cageRoot,t])).values()].sort((a,b)=>(b.recencyAt||b.updatedAt)-(a.recencyAt||a.updatedAt)),
+      data:[...new Map((listKey?rows.filter(visible):rows).map(t=>[t.cageRoot,t])).values()].sort((a,b)=>(b.recencyAt||b.updatedAt)-(a.recencyAt||a.updatedAt)),
       nextCursor:next.length?Object.fromEntries(next.map(page=>[page.id,page.next])):null,
       unavailable:pages.filter(page=>page.failed).map(page=>page.id)
     };
@@ -786,9 +826,9 @@ export class Conversations {
       const tid=params.threadId;
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
-      if(method.startsWith('cage/') && !profile.shared)throw Error('该账号使用独立工作区。');
+      if(method.startsWith('cage/') && !profile.shared)throw method==='cage/list'?profilesChanged():Error('该账号使用独立工作区。');
       if(method==='cage/autoContinue')result=await this.auto.configure(profile,params);
-      else if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params);
+      else if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params,null,partial);
       else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/action')result=await this.action(profile,params);

@@ -140,7 +140,7 @@ export async function showUsage(rpc){
   await load();
 }
 
-export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages,draftScope}) {
+export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages,draftScope,clearCache}) {
   const t=key=>globalThis.__codexWebuiI18n.t(key);
   const {profiles,current} = accounts;
   const prompt = document.getElementById('prompt');
@@ -263,7 +263,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       if (active && loggedIn) actions.append(button('Sign out',async()=>{
         if(running.length)return toast('请先完成当前账号的任务');
         if(!confirm('退出 '+current.name+' 的 Codex 登录？本地项目和会话仍保留。'))return;
-        try{await rpc(current,'account/logout'); location.reload();}catch{toast('退出失败，请稍后重试');}
+        try{await rpc(current,'account/logout'); await clearCache?.(); location.reload();}catch{toast('退出失败，请稍后重试');}
       }));
       if(threads?.data.length && !(current.shared && profile.shared)) {
         const recent=node('details');

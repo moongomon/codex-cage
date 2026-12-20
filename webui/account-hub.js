@@ -125,7 +125,7 @@ export function forwardSocket(client, {profile,path}, conversations) {
       if(message?.type==='rpc'&&!stream){
         void conversations.dispatch(profile,message,params=>{
           if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({
-            type:'codex/notification',payload:{method:'cage/search/partial',params}
+            type:'codex/notification',payload:{method:message.params?.listKey?'cage/list/partial':'cage/search/partial',params}
           }));
         }).then(reply=>{
           if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(reply));

@@ -22,6 +22,16 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_cached_history(self):
+        for path in ("public/auth-bootstrap.js", "public/conversation-scroll.js",
+                     "public/conversation-cache.js", "public/history-preview.js",
+                     "tests/resilience/conversation-cache.test.js", "account-hub.js"):
+            plan = selector.plan(["webui/" + path], [], ci=True)
+            args = [arg for _, cmd in plan for arg in cmd]
+            self.assertIn("./tests/resilience/conversation-cache.test.js", args)
+            for name in ("history-drafts", "cache-storage", "conversation-cache"):
+                self.assertIn("tests/" + name + ".e2e.mjs", args)
+
     def test_room_coordinator_and_task_editor(self):
         for path in ("webui/plugins/rooms/routing.js", "webui/public/account-quota.js", "webui/quota-events.js",
                      "webui/plugins/rooms/editor.js", "webui/tests/resilience/rooms-config.test.js",
@@ -108,6 +118,11 @@ class Selection(unittest.TestCase):
         for changed in (path, "webui/tests/fixture-outcomes.mjs", "webui/tests/usability.e2e.mjs"):
             with self.subTest(changed=changed):
                 self.assertIn((selector.WEB, expected), selector.plan([changed], [], ci=True))
+
+    def test_native_model_picker_selects_isolated_coverage(self):
+        commands = selector.plan(["webui/tests/composer-native.e2e.mjs"], [], ci=True)
+        self.assertIn((selector.WEB, ("bun", "tests/model-options.e2e.mjs")), commands)
+        self.assertNotIn((selector.WEB, ("bun", "tests/composer-native.e2e.mjs")), commands)
 
     def test_browser_fixtures_select_consumers(self):
         panel = set(self.commands("webui/tests/panel-fixture.mjs", level="browser"))

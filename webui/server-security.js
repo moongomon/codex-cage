@@ -59,6 +59,12 @@ const PUBLIC_ASSETS = new Set([
   "/style.css",
   "/favicon.svg",
   "/auth-bootstrap.js",
+  "/conversation-cache.js",
+  "/history-preview.js",
+  "/ui-values.js",
+  "/account-routing.js",
+  "/ui-core.js",
+  "/conversation-scroll.js",
   "/standard-controls.js",
   "/i18n.js",
   "/codex-brand.js",
@@ -109,6 +115,23 @@ export function verifyPasswordSession(token, password, { now = Date.now() } = {}
   const expiresAt = Number(expiresText);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now || !nonce || !signature) return false;
   return safeEqual(signature, sessionSignature(`${expiresText}.${nonce}`, password));
+}
+
+// Partition browser previews by the authenticated session, never by password.
+// A loopback-only instance has no cookie, so its namespace lasts for this process.
+const localCacheScope=randomBytes(24).toString('base64url');
+// Rotate the preview namespace when a worker is replaced under the same
+// public id. Only the opaque revision crosses the gateway boundary.
+export function profileCacheRevision(profiles){
+  const rows=Array.from(profiles.values(),p=>[p.id,p.host,p.port,p.shared,p.secret]);
+  rows.sort(([a],[b])=>a<b?-1:a>b?1:0);
+  return createHash('sha256').update('profile-set:'+JSON.stringify(rows)).digest('base64url');
+}
+
+export function browserCacheScope(cookie,secret){
+  const token=parseCookieHeader(cookie)[PASSWORD_SESSION_COOKIE];
+  if(!verifyPasswordSession(token,secret))return secret?undefined:localCacheScope;
+  return createHash('sha256').update('conversation-cache:'+token).digest('base64url');
 }
 
 export function passwordSessionCookie(token, { secure = false, maxAgeSeconds = Math.floor(DEFAULT_SESSION_TTL_MS / 1000) } = {}) {

@@ -615,3 +615,137 @@ generated('writer navigation preserves the logical root and the separate revisio
   check.equal(url.searchParams.get('thread'),root);
   check.equal(url.searchParams.get('threadOwner'),'a');
 });
+
+import {threadHistory} from '../../public/thread-history.js';
+
+const listRow=n=>({id:'item-'+n,cageRoot:'root-'+n,cageOwner:'writer',name:'任务 '+n+' ⛰️',updatedAt:n+1});
+function listing(shared=true){
+  const requests=[];
+  const history=threadHistory({shared,render(){},rpc(method,params){
+    const gate=Promise.withResolvers();
+    requests.push({...gate,method,params});
+    return gate.promise;
+  }});
+  return {history,requests};
+}
+generated('shared preview order, duplicates and interleaved removals preserve only the latest live rows',
+  fc.array(fc.tuple(fc.integer({min:0,max:60}),fc.boolean()),{minLength:1,maxLength:96}),async events=>{
+    const {history,requests}=listing(),shown=[],expected=new Set(),hidden=new Set();
+    const done=history.first(batch=>shown.push(...batch.map(t=>t.id)));
+    const [{params,resolve}]=requests;
+    for(const [n,remove] of events){
+      const row=listRow(n);
+      if(remove){
+        hidden.add(row.id);history.remove(n%2?row:{id:row.id});
+      }else{
+        if(!hidden.has(row.id))expected.add(row.id);
+        history.listPartial({requestId:params.listKey,data:[row,row]});
+      }
+      check.deepEqual(shown,[...expected]);
+    }
+    const all=Array.from({length:61},(_,n)=>listRow(n));
+    resolve({data:all,nextCursor:{writer:'next'}});
+    check.deepEqual(await done,{data:all.filter(t=>!hidden.has(t.id)),nextCursor:{writer:'next'}});
+  });
+
+rules('shared list graph: late packets, deletion, retries and reconnection never regress the displayed list',()=>traverse(
+  'idle',['idle','waiting','shown','removed','confirmed','empty','failed','interrupted'],
+  ['start','partial','wrong','remove','done','disconnect','restart'],async(trace,edge)=>{
+    let state='idle',api=listing(),request,display=[];
+    const row=listRow(1),send=id=>api.history.listPartial({requestId:id,data:[row,row]});
+    for(const action of trace){
+      const from=state,active=['waiting','shown','removed'].includes(from);
+      if(action==='start'){
+        const old=request;
+        display=[];
+        const done=api.history.first(batch=>display.push(...batch));
+        request={...api.requests.at(-1),done};
+        if(active){
+          send(old.params.listKey);
+          old.resolve({data:[row]});
+          await check.rejects(old.done,{silentTransportSwitch:true});
+        }
+        state='waiting';
+      }else if(action==='partial'||action==='wrong'){
+        send(action==='partial'?request?.params.listKey:'another tab');
+        if(action==='partial'&&from==='waiting')state='shown';
+      }else if(action==='remove'){
+        api.history.remove(row);display=[];
+        if(active)state='removed';
+        else if(from==='confirmed')state='empty';
+        else if(from==='interrupted')state='failed';
+      }else if(action==='done'&&active){
+        request.resolve({data:[{...row,name:'final'}]});
+        display=(await request.done).data;
+        state=from==='removed'?'empty':'confirmed';
+      }else if(action==='disconnect'||action==='restart'){
+        if(active){
+          request.reject(Error('offline'));await check.rejects(request.done,/offline/);
+          state=from==='shown'?'interrupted':'failed';
+        }
+        if(action==='restart'){api=listing();display=[];state='idle'}
+      }
+      check.deepEqual(display.map(t=>t.name),state==='confirmed'?['final']:['shown','interrupted'].includes(state)?[row.name]:[]);
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));
+
+fault('list previews survive one offline worker, discard retired writers and stop on route replacement',async()=>{
+  for(const mode of ['offline','handoff','revoke','replace','closed']){
+    const a={id:'near',shared:true},b={id:'far',shared:true},profiles=new Map([[a.id,a],[b.id,b]]);
+    const first=Promise.withResolvers(),gate=Promise.withResolvers(),batches=[];
+    const service=new Conversations(profiles,async p=>{
+      if(p===a)await gate.promise;
+      return {data:[{id:p.id,cwd:'/workspace/demo',originator:'codex-webui'}]};
+    },':memory:');
+    const start=()=>service.dispatch(a,{id:1,method:'cage/list',params:{listKey:crypto.randomUUID()}},part=>{
+      batches.push(part);first.resolve();
+      if(mode==='closed')throw Error('client disconnected');
+    });
+    const run=start();
+    try{
+      await first.promise;
+      if(mode==='handoff')service.db.exec("INSERT INTO links VALUES ('far','near','far','far','near','','[]',0)");
+      if(mode==='revoke')profiles.delete('near');
+      if(mode==='replace')profiles.set('far',{...b});
+      if(mode==='offline')gate.reject(Error('timeout'));else gate.resolve();
+      const final=await run;
+      check.deepEqual(batches.map(p=>p.data.map(t=>t.id)),[['far']]);
+      if(['revoke','replace'].includes(mode))check.equal(final.code,'shared_profiles_changed');
+      else if(mode==='offline'){
+        check.deepEqual(final.result.unavailable,['near']);
+        check.deepEqual(final.result.nextCursor,{near:null});
+        check.deepEqual(final.result.data.map(t=>t.id),['far']);
+      }else if(mode==='handoff')check.deepEqual(final.result.data.map(t=>[t.id,t.cageRoot]),[['near','far']]);
+      else check.equal(final.result.data.length,2);
+      profiles.set('near',a);profiles.set('far',b);
+      service.call=async p=>({data:[{id:p.id+'-new',cwd:'/workspace/demo',originator:'codex-webui'}]});
+      check.deepEqual((await start()).result.data.map(t=>t.id).sort(),['far-new','near-new']);
+      check.equal(batches.length,1);
+    }finally{gate.resolve();await run;service.db.close()}
+  }
+});
+
+fault('the HTTP fallback decodes split UTF-8 batches and rejects cross-request or incomplete confirmation',async()=>{
+  for(const mode of ['ok','legacy','cut','missing','wrong','late','isolated']){
+    const {history,requests}=listing(mode!=='isolated'),seen=[];
+    const pending=history.first(batch=>seen.push(...batch));
+    const [{method,params,resolve}]=requests;
+    const payload={id:2,method,params};
+    const row=listRow(1),batch=JSON.stringify({type:'cage/list/partial',params:{requestId:params.listKey,data:[row]}})+'\n';
+    const final=JSON.stringify({id:mode==='wrong'?8:2,type:'rpc/result',result:{data:[row]}})+'\n';
+    const wire=mode==='missing'?batch:mode==='cut'?batch+final.slice(0,-8):mode==='late'?final+batch:batch+final;
+    const bytes=new TextEncoder().encode(wire);
+    const response=['legacy','isolated'].includes(mode)?Response.json(JSON.parse(final)):new Response(new ReadableStream({
+      start(out){for(const byte of bytes)out.enqueue(Uint8Array.of(byte));out.close()}
+    }),{headers:{'content-type':'application/x-ndjson'}});
+    const read=history.response(response,payload);
+    if(['cut','missing','wrong','late'].includes(mode))await check.rejects(read);
+    else check.deepEqual((await read).result,{data:[row]});
+    check.deepEqual(seen,['late','isolated','legacy'].includes(mode)?[]:[row]);
+    check.equal(Boolean(params.listKey),mode!=='isolated');
+    resolve({data:[row]});
+    check.deepEqual((await pending).data,[row]);
+  }
+});

@@ -2,9 +2,27 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createPasswordSession, createStoredPassword, isAllowedBrowserRpcMethod, isRequestAuthorized, parseCookieHeader, resolvePublicAsset, storedPasswordSessionSecret, verifyPasswordSession, verifyStoredPassword } from "../server-security.js";
+import { browserCacheScope, profileCacheRevision, passwordSessionCookie, createPasswordSession, createStoredPassword, isAllowedBrowserRpcMethod, isRequestAuthorized, parseCookieHeader, resolvePublicAsset, storedPasswordSessionSecret, verifyPasswordSession, verifyStoredPassword } from "../server-security.js";
 
 describe("WebUI server security boundary", () => {
+  test("preview scope follows verified browser sessions and worker replacement",()=>{
+    const secret="fixture";
+    const cookie=passwordSessionCookie(createPasswordSession(secret).token);
+    const scope=browserCacheScope(cookie,secret);
+    expect(scope).toHaveLength(43);
+    expect(scope).toBe(browserCacheScope(cookie,secret));
+    expect(browserCacheScope(cookie,"different")).toBeUndefined();
+    expect(browserCacheScope(undefined,secret)).toBeUndefined();
+    expect(browserCacheScope(passwordSessionCookie(createPasswordSession(secret).token),secret)).not.toBe(scope);
+    const first={id:"first",host:"worker",port:8899,secret:"a".repeat(64),shared:true};
+    const second={...first,id:"second"};
+    const revision=profileCacheRevision([first,second]);
+    expect(profileCacheRevision([second,first])).toBe(revision);
+    for(const patch of [{secret:"b".repeat(64)},{shared:false},{host:"other"},{port:1234}]){
+      expect(profileCacheRevision([{...first,...patch},second])).not.toBe(revision);
+    }
+  });
+
   test("allows only the RPC methods used by the browser client", () => {
     for (const method of ["host/cagePlugins", "model/list", "permissionProfile/list", "account/logout", "account/rateLimits/read", "thread/list", "thread/search", "thread/read", "thread/delete", "thread/fork", "thread/archive", "thread/unarchive", "thread/name/set", "thread/compact/start", "skills/list", "skills/config/write", "plugin/installed", "mcpServerStatus/list", "thread/resume", "thread/turns/list", "host/edit", "host/thread/live", "thread/start", "turn/start", "turn/steer", "turn/interrupt"]) {
       expect(isAllowedBrowserRpcMethod(method)).toBe(true);

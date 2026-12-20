@@ -16,6 +16,22 @@ function handle(method,p){
   }
 }
 await workbench({models,handle},async({page,calls,command})=>{
+  // A viewport resize can resolve before the media-query change is dispatched.
+  for(const width of [390,1280]){
+    await page.setViewportSize({width,height:840});
+    await page.waitForFunction(mobile=>document.documentElement.classList.contains('mobile-device')===mobile,width===390);
+    const label=page.locator('#modelLabel');
+    assert.equal(await label.innerText(),'Example');
+    assert(await label.evaluate(el=>{
+      const box=el.getBoundingClientRect(),button=el.closest('button').getBoundingClientRect();
+      return el.checkVisibility({opacityProperty:true,visibilityProperty:true})&&box.width>0&&box.height>0&&
+        el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1&&
+        box.left>=button.left&&box.right<=button.right&&box.top>=button.top&&box.bottom<=button.bottom&&
+        button.left>=0&&button.right<=innerWidth&&button.top>=0&&button.bottom<=innerHeight&&
+        document.documentElement.scrollWidth<=innerWidth;
+    }),`Model name must fit the visible picker at ${width}px`);
+  }
+  expectRequests(calls,'turn/start',[]);
   await page.click('#modelButton');
   await page.locator('[data-value=persistent]').waitFor();
   await page.click('#modelAdvancedButton');

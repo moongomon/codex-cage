@@ -4,6 +4,20 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Sync failed. Showing cached messages.": "同步失败，当前显示的是缓存记录。",
+  "Conversation cache": "会话缓存",
+  "Local previews": "本地预览",
+  "Recent titles and message text stay in this browser for up to seven days. Clearing removes previews for all accounts on this site.": "本浏览器最多保留七天的近期标题和消息文本。清理会移除本站所有账号的预览。",
+  "Clear cache": "清空缓存",
+  "Cache hits": "缓存命中",
+  "Preview time": "预览耗时",
+  "Sync time": "同步耗时",
+  "Last read": "上次读取",
+  "Stored entries": "缓存条数",
+  "Storage used": "已用空间",
+  "Cached conversation": "缓存的会话",
+  "Cached conversation. Syncing…": "正在显示缓存，等待同步…",
+  "Conversation cache unavailable": "会话缓存不可用",
   "Saving…": "正在保存…",
   "Keep copy": "保留副本",
   "Copy kept": "已保留",

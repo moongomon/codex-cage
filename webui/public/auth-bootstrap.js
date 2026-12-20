@@ -15,7 +15,8 @@ for(const el of document.querySelectorAll('[data-skeleton]')){
   delete el.dataset.skeleton;
 }
 
-async function loadApp(multiAccount,remoteProjects){
+async function loadApp(multiAccount,remoteProjects,scope){
+  globalThis.__cageCacheScope=typeof scope==='string'?scope:'';
   const remote=new URL(location.href).searchParams.get('remote');
   if(remoteProjects||remote){
     const response=await fetch('/api/remote-hosts',{cache:'no-store',signal:AbortSignal.timeout(12000)});
@@ -32,6 +33,9 @@ async function loadApp(multiAccount,remoteProjects){
     const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw Error('账号列表加载失败');
     const profiles=await response.json();
+    const revision=response.headers.get('x-cage-profile-revision');
+    if(revision==='unavailable')globalThis.__cageCacheScope='';
+    else if(globalThis.__cageCacheScope)globalThis.__cageCacheScope+=':'+(revision||'');
     const url=new URL(location.href);
     const explicit=url.searchParams.get('account');
     const requested=explicit||sessionStorage.getItem('cage:tab');
@@ -56,6 +60,19 @@ async function loadApp(multiAccount,remoteProjects){
   for(const href of ['/vendor/katex/katex.min.css','/vendor/xterm/xterm.css']){
     if(document.querySelector(`link[href="${href}"]`))continue;
     const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
+  }
+  // Start the small read-only surface independently of the full workbench.
+  // An unavailable preview module must never gate an online session.
+  if(globalThis.__cageCacheScope&&!remote){
+    const warm=import('./history-preview.js').then(({startHistoryPreview})=>{
+      if(globalThis.__codexWebuiDebug)return;
+      const early=startHistoryPreview(globalThis.__cageCacheScope,globalThis.__cageAccounts,t);
+      globalThis.__cageEarlyHistory=early;
+      return early.ready;
+    }).catch(()=>{});
+    // Give local reads one short head start before the main bundle competes
+    // for the UI thread. A locked database cannot hold up the workbench.
+    await Promise.race([warm,new Promise(resolve=>setTimeout(resolve,40))]);
   }
   await import('/app.bundle.js');
   $('#passwordGate').hidden=true;
@@ -85,7 +102,8 @@ async function start(){
   const response=await fetch('/api/auth/status',{cache:'no-store',signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw Error('Authentication status failed');
   const status=await response.json();
-  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount,status.remoteProjects);return}
+  if(status.authenticated||(!status.setupRequired&&!status.passwordRequired)){await loadApp(status.multiAccount,status.remoteProjects,status.cacheScope);return}
+  const cleanup=import('./conversation-cache.js').then(m=>m.clearConversationCache()).catch(()=>{});
   const gate=$('#passwordGate'),app=$('#app'),input=$('#passwordInput'),confirmInput=$('#passwordConfirmInput'),form=$('#passwordLoginForm'),button=$('#passwordLoginButton'),error=$('#passwordError'),title=$('#passwordTitle');
   let mode=status.setupRequired?'setup':'login';
   $('#passwordCodexMark').innerHTML=codexInterfaceMark('password-codex-mark');
@@ -115,7 +133,8 @@ async function start(){
         throw new Error(data.error||t(mode==='setup'?'Unable to set the password':'Unable to log in'));
       }
       input.value='';confirmInput.value='';
-      await loadApp(status.multiAccount,status.remoteProjects).catch(unavailable);
+      await cleanup;
+      await loadApp(status.multiAccount,status.remoteProjects,data.cacheScope).catch(unavailable);
     }catch(reason){error.textContent=reason instanceof Error?reason.message:String(reason);error.hidden=false;input.select()}
     finally{button.disabled=false;button.removeAttribute('aria-busy');button.textContent=t(mode==='setup'?'Set password':'Log in')}
   };

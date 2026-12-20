@@ -267,6 +267,56 @@ test('history pages and searches retain separate worker cursors and filter other
   }finally{service.db.close()}
 });
 
+test('the first shared list exposes only authorized summaries while one worker is still pending',async()=>{
+  for(const fast of [a,b]){
+    const slow=fast===a?b:a,gate=Promise.withResolvers(),seen=Promise.withResolvers();
+    const calls=[],parts=[];
+    const row=owner=>({...root(),id:owner.id,name:'标题 '+owner.id,updatedAt:owner===slow?3:1,
+      gitInfo:{branch:'feature',repositoryUrl:'restricted'},path:'restricted'});
+    const service=new Conversations(profiles,async(owner,method,params)=>{
+      calls.push([owner.id,method,params.listKey,params.searchKey]);
+      if(owner===slow)await gate.promise;
+      return {data:[row(owner),...(owner===b?[{...row(owner),cwd:'/private',id:'hidden'}]:[])],nextCursor:owner.id};
+    },':memory:');
+    const listKey=crypto.randomUUID();
+    const run=service.dispatch(a,{id:8,method:'cage/list',params:{listKey}},part=>{
+      parts.push(part);seen.resolve(part);
+    });
+    try{
+      const first=await seen.promise;
+      expect(first.requestId).toBe(listKey);
+      expect(first.data.map(t=>t.id)).toEqual([fast.id]);
+      expect(first.data[0]).toMatchObject({name:'标题 '+fast.id,cageOwner:fast.id,cageShared:true,gitInfo:{branch:'feature'}});
+      expect(JSON.stringify(first)).not.toMatch(/restricted|private|hidden|turns/);
+      gate.resolve();
+      const final=await run;
+      expect(final.type).toBe('rpc/result');
+      expect(final.result.data.map(t=>t.id)).toEqual([slow.id,fast.id]);
+      expect(final.result.nextCursor).toEqual({a:'a',b:'b'});
+      expect(calls).toEqual([['a','thread/list',undefined,undefined],['b','thread/list',undefined,undefined]]);
+      expect(parts).toHaveLength(1);
+      expect(service.searches.size).toBe(0);
+    }finally{gate.resolve();await run;service.db.close()}
+  }
+});
+
+test('initial batches reject mixed pagination or search and never duplicate a fast complete list',async()=>{
+  const {service,calls}=fixture(),parts=[],listKey=crypto.randomUUID();
+  const run=(params,profile=a)=>service.dispatch(profile,{method:'cage/list',params},p=>parts.push(p));
+  try{
+    for(const params of [{listKey:1},{listKey:'X'.repeat(40)},{listKey,archived:true},{listKey,cursor:{b:null}},
+      {listKey,searchTerm:'x'},{listKey,searchTerm:'x',searchKey:crypto.randomUUID()}]){
+      expect((await run(params)).type).toBe('rpc/error');
+    }
+    expect((await run({listKey},c)).type).toBe('rpc/error');
+    expect(calls).toHaveLength(0);
+    expect(await run({listKey})).toEqual(await run({}));
+    await Bun.sleep(30);
+    expect(parts).toHaveLength(0);
+    expect(service.searches.size).toBe(0);
+  }finally{service.db.close()}
+});
+
 test('searching pre-switch messages opens the current writer and skips archived successors',async()=>{
   const {service,worker}=fixture();
   const {result}=await send(service,b,await read(service));
