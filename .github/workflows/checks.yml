@@ -85,7 +85,17 @@ jobs:
         if: matrix.cli
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
-          bwrap --version
+          # Ubuntu restricts unprivileged user namespaces. Grant this only
+          # to the distro sandbox binary on this ephemeral test runner.
+          if ! bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile cage-ci-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+          bwrap --unshare-user --ro-bind / / -- /usr/bin/true
       - uses: actions/cache/restore@v4
         if: matrix.cli
         id: cli
