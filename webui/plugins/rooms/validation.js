@@ -1,3 +1,4 @@
+import {validModel,validEffort} from './models.js';
 import {assignAvatars} from './identity.js';
 import {modes} from './manifest.js';
 import {limits,accessModes,presets,ordered,ancestors} from './graph.js';
@@ -16,7 +17,6 @@ export function clean(s,max){
 const optional=(s,max)=>s==null||s===''?'':clean(s,max);
 const identifier=id=>typeof id==='string'&&/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/.test(id)&&
   !(id in Object.prototype)&&!['user','note','all','revision','system'].includes(id);
-export const validModel=value=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(value);
 export function team(input,accounts,owner,legacy=false){
   requireRoom(input&&typeof input==='object'&&!Array.isArray(input));
   if(legacy)fields(input,Object.keys(presets.delivery.members));
@@ -31,7 +31,7 @@ export function team(input,accounts,owner,legacy=false){
     requireRoom(account===''||accounts.includes(account),'plugin_forbidden');
     const model=m.model??'',effort=m.effort??'';
     requireRoom((model===''||validModel(model))&&
-      ['','low','medium','high','xhigh'].includes(effort));
+      (effort===''||validEffort(effort)));
     const name=legacy?optional(m.name,48):clean(m.name,48);
     const key=name.normalize('NFKC').toLowerCase();
     if(!legacy)requireRoom(!names.has(key)&&!['all','所有人','全体成员'].includes(key));
@@ -44,6 +44,8 @@ export function team(input,accounts,owner,legacy=false){
 export function configuration(input,accounts,owner,project){
   const legacy=input.tasks===undefined;
   const members=team(input.members??{},accounts,owner,legacy);
+  const {executionAccess='full'}=input;
+  requireRoom(executionAccess==='full'||executionAccess==='sandbox');
   const {mode='auto',budget=12,parallelism=legacy?1:2,tasks=presets.delivery.tasks}=input;
   requireRoom(modes.includes(mode)&&Number.isInteger(parallelism)&&parallelism>0&&parallelism<=limits.parallelism);
   requireRoom(Array.isArray(tasks)&&tasks.length<=limits.tasks&&Number.isInteger(budget)&&
@@ -60,5 +62,5 @@ export function configuration(input,accounts,owner,project){
   });
   const sorted=ordered(nodes);
   requireRoom(sorted&&sorted.every(t=>t.reworkTo===t.id||ancestors(sorted,t.id).some(a=>a.id===t.reworkTo)));
-  return {members,tasks:sorted,mode,budget,parallelism,legacy};
+  return {members,tasks:sorted,mode,budget,parallelism,legacy,executionAccess};
 }

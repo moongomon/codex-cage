@@ -1,3 +1,4 @@
+import {roomModels,supportsMember} from './models.js';
 import {Database} from 'bun:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
@@ -84,7 +85,7 @@ export class RoomsHost{
     if(!this.db)return {};
     return {entry:{id:manifest.id,scope:manifest.scope,version:manifest.version,
       generation:hash([this.generation,this.principal(owner)]),revision:'1',phase:'active',
-      views:['rooms'],commands:[],operations:['list','room',...actions]},
+      views:['rooms'],commands:[],operations:['list','room',...(this.hub?['models']:[]),...actions]},
       config:{id:manifest.id,format:'cage.plugin.config',schemaVersion:1,settingsVersion:1,mode:'builtin',settings:{}}};
   }
   principal(owner){
@@ -129,6 +130,15 @@ export class RoomsHost{
         const rooms=this.db.query(`SELECT id,state AS status,updated,json_extract(data,'$.title') AS title,
           json_extract(data,'$.version') AS version FROM rooms WHERE owner=? AND principal=? AND json_valid(data) ORDER BY updated DESC`).all(owner,principal);
         return {...response,output:{owner,accounts:this.accounts(owner),rooms}};
+      }
+      if(operation==='models'&&this.hub){
+        fields(input,['account']);
+        const profile=this.hub.get(input.account),worker=this.principal(input.account);
+        return this.routes.probe(profile,'model/list').then(list=>{
+          requireRoom(this.db&&this.principal(owner)===principal&&this.hub.get(input.account)===profile&&
+            this.principal(input.account)===worker,'plugin_stale');
+          return {...response,output:roomModels(list?.data)};
+        });
       }
       requireRoom(operation==='room');fields(input,['id']);
       const {bindings,...room}=this.read(input.id,owner,principal);
@@ -255,7 +265,7 @@ export class RoomsHost{
       while(this.db&&!controller.signal.aborted){
         outcome=unknown;
         if(auto){
-          const candidates=await this.routes.candidates(pool.filter(valid),r.members[role].model,valid);
+          const candidates=await this.routes.candidates(pool.filter(valid),r.members[role],valid);
           if(!this.db||controller.signal.aborted)break;
           const next=this.db.transaction(()=>{
             const room=leased(),now=this.clock();
@@ -275,7 +285,18 @@ export class RoomsHost{
           account=next.profile.id;
           worker=next.worker;
           pool=pool.filter(c=>c.profile.id!==account);
-        }else worker=this.principal(account);
+        }else{
+          worker=this.principal(account);
+          const member=r.members[role];
+          if(member.effort&&!run.integrate){
+            const profile=this.hub?.get(account);
+            const list=this.routes?await this.routes.probe(profile,'model/list'):
+              await this.options.request('model/list',{limit:200}).catch(()=>null);
+            if(!this.db||controller.signal.aborted||!leased()||this.hub?.get(account)!==profile||
+                this.principal(account)!==worker)break;
+            if(!supportsMember(list?.data,member)){outcome={error:'model'};break}
+          }
+        }
         const job=assignment(r,run);
         job.member={...job.member,account};
         outcome=await (this.options.runner?this.options.runner(job,controller.signal):

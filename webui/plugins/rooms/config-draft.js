@@ -26,6 +26,8 @@ export function mergeConfiguration(base,draft,saved,preferSaved=false){
   const merged={};
   for(const key of ['mode','budget','parallelism','project'])
     merged[key]=choose(key,base[key],draft[key],saved[key]);
+  if('executionAccess' in base||'executionAccess' in draft||'executionAccess' in saved)
+    merged.executionAccess=choose('executionAccess',base.executionAccess,draft.executionAccess,saved.executionAccess);
   const settings=conflicts.length;
   let incompatible=false;
   function rows(original,local,remote){
@@ -41,8 +43,18 @@ export function mergeConfiguration(base,draft,saved,preferSaved=false){
         continue;
       }
       const row=result[id]={};
-      for(const key of Object.keys({...mine,...latest}))
-        row[key]=choose(key,before[key],mine[key],latest[key],before.name||before.title);
+      // The effort belongs to one account/model pair. Merging these
+      // independently can manufacture a choice neither editor made.
+      const keys=Object.keys({...mine,...latest});
+      const routing=keys.filter(key=>['account','model','effort'].includes(key));
+      const changed=value=>routing.some(key=>!same(value[key],before[key]));
+      const conflict=changed(mine)&&changed(latest);
+      for(const key of keys){
+        if(conflict&&routing.includes(key)&&!same(mine[key],latest[key])){
+          conflicts.push({key,subject:before.name,local:mine[key],remote:latest[key]});
+          row[key]=preferSaved?latest[key]:mine[key];
+        }else row[key]=choose(key,before[key],mine[key],latest[key],before.name||before.title);
+      }
     }
     return result;
   }

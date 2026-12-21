@@ -1,3 +1,4 @@
+import {executionAccess} from './execution-access.js';
 import {assignAvatars} from './identity.js';
 import {randomUUID} from 'node:crypto';
 import {requireRoom,fields,clean,configuration} from './validation.js';
@@ -5,7 +6,7 @@ import {canRepairProject,canReviseTask,uncertain,lostTasks,limits,ancestors,read
 export {requireRoom,fields,clean,team} from './validation.js';
 export {runs} from './graph.js';
 
-const settings=['members','tasks','mode','budget','parallelism'];
+const settings=['executionAccess','members','tasks','mode','budget','parallelism'];
 const idle=['paused','blocked','review','accepted','unknown'];
 const first=r=>ready(r)[0]?.id??null;
 
@@ -19,6 +20,7 @@ export function createRoom(input,accounts,owner){
 // Translate previously stored four-role records in memory. Keep all receipts,
 // attempts, pinned commits and active leases until the next normal write.
 export function upgrade(r){
+  r.executionAccess=executionAccess(r.executionAccess);
   if(r.tasks!==undefined){requireRoom(assignAvatars(r.members));return r}
   const accounts=Object.values(r.members).map(m=>m.account);
   Object.assign(r,configuration(r,accounts,accounts[0],r.project));
@@ -37,7 +39,7 @@ export function configure(r,input,accounts,owner){
     requireRoom(canRepairProject(r));
     project=input.project===''?'':clean(input.project,1024);
   }
-  const config=configuration(input,accounts,owner,project);
+  const config=configuration({executionAccess:executionAccess(r.executionAccess),...input},accounts,owner,project);
   requireRoom(config.budget>=r.attempts);
   // Keep old display names when an identifier is reused for another person.
   for(const e of r.history){

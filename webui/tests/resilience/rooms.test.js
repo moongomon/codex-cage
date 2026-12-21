@@ -1,3 +1,4 @@
+import {roomModels,supportsMember} from '../../plugins/rooms/models.js';
 import {Database} from 'bun:sqlite';
 import {RoomRoutes} from '../../plugins/rooms/routing.js';
 import {test} from 'bun:test';
@@ -50,7 +51,7 @@ rules('only archived records can be removed, only exhausted budgets can grow',()
 rules('input validation, role grants, budget boundaries and modes',()=>{
   for(const invalid of [{title:' '},{goal:'\0'},{project:''},{mode:'unchecked'},{budget:3},{budget:41},{budget:4.5},
     {owner:'foreign'},{members:{agent:{}}},{members:{plan:{account:'foreign'}}},{members:{test:{model:'--config'}}},
-    {members:{develop:{sandbox:'full'}}},{members:{verify:{effort:'other'}}}])check.throws(()=>fresh(invalid));
+    {members:{develop:{sandbox:'full'}}},...['--bad','a b','x'.repeat(65),{},42].map(effort=>({members:{verify:{effort}}}))])check.throws(()=>fresh(invalid));
   for(const mode of ['auto','approval','discussion'])for(const budget of [4,40]){
     const r=fresh({mode,budget});change(r,'start',{id:r.id,version:0});claim(r,0);
     finish(r,r.run.token,report());check.equal(r.status,mode==='auto'?'queued':'paused');
@@ -318,7 +319,7 @@ fault('worker replacement invalidates an outstanding reply and cannot inherit ro
     check.equal(calls.length,2);
     check.deepEqual(request(h,'list',{},'peer').rooms,[]);
     check.deepEqual(receipt('peer',key),{requestId:key,outcome:'unknown'});
-    const update={id:row.id,version:lost.version,budget:4,members:{frontend:{name:'Successor',account:'peer'}},
+    const update={id:row.id,version:lost.version,executionAccess:'sandbox',budget:4,members:{frontend:{name:'Successor',account:'peer'}},
       tasks:[{id:'ui',member:'frontend',title:'Review only'}]};
     check.throws(()=>request(h,'configure',update,'peer'),{code:'plugin_forbidden'});
     const editKey=randomUUID(),configure=()=>request(h,'configure',update,'owner',editKey);
@@ -336,6 +337,8 @@ fault('worker replacement invalidates an outstanding reply and cannot inherit ro
     check.equal(calls.length,3);
     const {job}=calls[2];
     check.equal(job.member.name,'Successor');
+    check.equal(job.executionAccess,'sandbox');
+    check.equal(room().executionAccess,'sandbox');
     check.deepEqual(job.recent,[]);check.deepEqual(job.delivered,{});check.deepEqual(job.parts,[]);
     await calls[2].reply();
     check.equal(room().status,'review');check.deepEqual(room().results,{ui:calls[2].token});
@@ -626,3 +629,90 @@ test('graph: quota routing through recent use, cooldown and recovery, 12 edges a
     }
   }),{pairs:true});
 });
+
+generated('room efforts retain safe advertised identifiers in order and never borrow a different model',
+  fc.array(fc.oneof(fc.constantFrom('none','max','minimal','ultra','future_v2','constructor','x'.repeat(64)),
+    fc.integer({min:0,max:10000}).map(n=>'level-'+n)),{maxLength:100}),values=>{
+    const supportedReasoningEfforts=[null,{},...values.map(reasoningEffort=>({reasoningEffort})),
+      ...['','--bad','x'.repeat(65),false,{},'x y'].map(reasoningEffort=>({reasoningEffort}))];
+    const data=[{model:'other',supportedReasoningEfforts:[{reasoningEffort:'other'}]},
+      {model:'chosen',isDefault:true,supportedReasoningEfforts},{model:'chosen'}];
+    const before=structuredClone(data),expected=[...new Set(values)];
+    check.deepEqual(roomModels(data)[1].efforts,expected);
+    for(const model of ['','chosen']){
+      check.equal(supportsMember(data,{model,effort:'other'}),false);
+      check.equal(supportsMember(data,{model,effort:expected[0]??''}),true);
+    }
+    check.deepEqual(data,before);
+  });
+
+rules('account selection checks the requested or default model before ranking quota',()=>temporary(async dir=>{
+  const hub=directory('local','peer','private'),jobs=[];
+  const call=async(p,method)=>method==='model/list'?{data:[
+    {model:'first',supportedReasoningEfforts:[{reasoningEffort:'minimal'}]},
+    {model:'chosen',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:p.id==='peer'?'low':'ultra'}]}
+  ]}:quota(p.id==='local'?20:95);
+  let now=0;
+  const h=host(dir,{hub,call,clock:()=>now,runner:job=>{jobs.push(job.member);return report()}});
+  try{
+    // Exercise all 45 routing combinations without timing disk flushes.
+    // Separate recovery tests use the production durability settings.
+    h.db.exec('PRAGMA synchronous=OFF');
+    for(const account of ['','local','peer'])for(const model of ['','chosen','first'])
+      for(const effort of ['','ultra','low','minimal','other']){
+        now+=61000;
+        const before=jobs.length,id=enqueue(h,1,{account,model,effort});
+        h.tick();await wait();
+        const expected=(account?[account]:['peer','local']).find(id=>
+          !effort||effort===(model==='first'?'minimal':id==='peer'?'low':'ultra'));
+        const room=read(h,id);
+        check.equal(room.status,expected?'review':'blocked');
+        check.equal(jobs.length,before+Number(!!expected));
+        if(expected)check.deepEqual([jobs.at(-1).account,jobs.at(-1).model,jobs.at(-1).effort],[expected,model,effort]);
+        else check.equal(room.error,'model');
+        check.equal(room.members.author.account,account);
+        check.equal(room.members.author.effort,effort);
+      }
+  }finally{h.close()}
+}));
+
+fault('room effort probe fails twice across restart, then retries exactly once with the same effort',()=>temporary(async dir=>{
+  const hub=directory('local','peer','private'),jobs=[];
+  let available=false;
+  const open=()=>host(dir,{hub,call:async()=>{
+    if(!available)throw Error('offline');
+    return {data:[{model:'new',supportedReasoningEfforts:[{reasoningEffort:'future_v2'}]}]};
+  },runner:job=>{jobs.push(job.member);return report()}});
+  let h=open();
+  try{
+    const id=enqueue(h,1,{account:'peer',effort:'future_v2'});
+    for(let i=0;i<2;i++){
+      h.tick();await wait();
+      const room=read(h,id);
+      check.equal(room.status,'blocked');check.equal(room.error,'model');check.equal(jobs.length,0);
+      h.close();h=open();
+      check.deepEqual(read(h,id),room);
+      edit(h,id,'retry');
+    }
+    available=true;h.tick();h.tick();await wait();
+    check.equal(read(h,id).status,'review');
+    check.deepEqual(jobs.map(j=>[j.account,j.effort]),[['peer','future_v2']]);
+  }finally{h.close()}
+}));
+
+fault('a replaced account cannot supply a delayed room catalog or receive the pending assignment',()=>temporary(async dir=>{
+  const hub=directory('local','peer','private'),gate=Promise.withResolvers(),jobs=[];
+  const h=host(dir,{hub,call:()=>gate.promise,runner:job=>{jobs.push(job);return report()}});
+  const models=account=>h.rpc({...base,action:'read',operation:'models',expectedRevision:'1',
+    expectedGeneration:h.snapshot('local').entry.generation,input:{account}});
+  try{
+    check.throws(()=>models('private'),{code:'plugin_forbidden'});
+    const pending=models('peer');
+    const id=enqueue(h,1,{account:'peer',effort:'max'});
+    h.tick();await wait();
+    hub.set('peer',{...hub.get('peer'),secret:randomUUID()});
+    gate.resolve({data:[{model:'a',supportedReasoningEfforts:[{reasoningEffort:'max'}]}]});
+    await check.rejects(pending,{code:'plugin_stale'});await wait();
+    check.equal(jobs.length,0);check.equal(read(h,id).status,'unknown');
+  }finally{h.close()}
+}));

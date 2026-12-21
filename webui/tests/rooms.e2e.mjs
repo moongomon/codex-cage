@@ -9,13 +9,18 @@ import {roomsBundle} from '../plugins/rooms/host.js';
 await temporary(async home=>{
   const jobs=[],patch='diff fixture',sha=createHash('sha256').update(patch).digest('hex');
   let valid=false;
-  const host=new WorkstationPlugins({home,codexHome:home,browseRoots:[home],runner:async job=>{
+  const catalog={data:[
+    {model:'basic',supportedReasoningEfforts:[{reasoningEffort:'low'}]},
+    {model:'model',isDefault:true,supportedReasoningEfforts:['minimal','ultra','next_level','ultra'].map(reasoningEffort=>({reasoningEffort}))},
+    {model:'plain'}
+  ]};
+  const host=new WorkstationPlugins({home,codexHome:home,browseRoots:[home],request:async()=>catalog,runner:async job=>{
     jobs.push(job);
     const delivery=job.run.role==='develop'?{workspace:'/workspace/fixture/checkout',artifact:{sha,base:'1'.repeat(40),inputs:[],token:job.run.token,files:'A sample.txt'}}:{};
     return {...delivery,base:'1'.repeat(40),decision:'pass',text:'<b>Developer</b> '+job.run.role,commands:[{command:'fixture',exit:0}]};
   }},[roomsBundle]);
   try{
-    await withPanel((method,p)=>method==='host/cagePlugins'?host.rpc(p):undefined,async(page,calls)=>{
+    await withPanel((method,p)=>method==='host/cagePlugins'?host.rpc(p):method==='model/list'?catalog:undefined,async(page,calls)=>{
       const panel=page.locator('#agentRooms'),open=()=>page.click('#roomsButton');
       await page.selectOption('#languageSelect','en',{force:true});
       await page.fill('#prompt','Unrelated draft');
@@ -30,12 +35,25 @@ await temporary(async home=>{
       await panel.locator('textarea[aria-label="Project goal"]').fill('Build the fixture');
       await panel.locator('summary').filter({hasText:'Team settings'}).click();
       await panel.locator('input[aria-label="Member name"]').first().fill('Test & design');
+      assert.equal(await panel.locator('[aria-label="Room permissions"]').inputValue(),'full');
       const accounts=panel.locator('select[aria-label="Use account"]');
       assert.deepEqual(await accounts.evaluateAll(rows=>rows.map(el=>el.value)),['','','','']);
       const models=panel.locator('select[aria-label="Default model"]');
       assert.equal(await models.count(),4);
       assert.equal(await panel.locator('input[aria-label="Default model"]').count(),0);
+      const efforts=panel.locator('select[aria-label="Default effort"]');
+      const values=i=>efforts.nth(i).evaluate(el=>Array.from(el.options,o=>o.value));
+      assert.deepEqual(await values(2),['','minimal','ultra','next_level']);
+      await efforts.nth(2).selectOption('ultra');
+      await models.nth(2).selectOption('basic');
+      assert.deepEqual(await values(2),['','low']);
+      assert.equal(await efforts.nth(2).inputValue(),'');
+      await models.nth(2).selectOption('plain');
+      assert.deepEqual(await values(2),['']);
       await models.nth(2).selectOption('model');
+      assert.deepEqual(await values(2),await values(0));
+      await efforts.nth(2).selectOption('next_level');
+      assert.equal(await efforts.first().inputValue(),'');
       const picker=panel.locator('.room-picker').first();
       await picker.locator('summary').click();
       const choices=picker.locator('.room-faces button');
@@ -60,7 +78,10 @@ await temporary(async home=>{
       await panel.locator('.room-composer button').click();
       await panel.getByText('<b>Developer</b> test',{exact:true}).waitFor();
       assert.equal(jobs[0].run.discussion,true);
+      assert.equal(jobs[0].executionAccess,'full');
+      assert.equal(await panel.locator('.room-permission').innerText(),'Full access');
       assert.equal(jobs[0].member.model,'model');
+      assert.equal(jobs[0].member.effort,'next_level');
       assert.equal(jobs[0].member.account,'local');
       assert.equal(await panel.locator('.room-agent .room-avatar').getAttribute('src'),portraits[2]);
       await action('start');
@@ -84,6 +105,7 @@ await temporary(async home=>{
       await page.reload();await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
       await page.selectOption('#languageSelect','zh-CN',{force:true});
       await open();await action('restore');
+      await panel.locator('.room-permission').filter({hasText:'完全访问权限'}).waitFor();
       await panel.getByText('已验收',{exact:true}).waitFor();
       assert.equal(await panel.locator('.room-chip img').first().getAttribute('src'),portraits[0]);
       assert.equal(await panel.locator('.room-agent img').first().getAttribute('src'),portraits[2]);
@@ -169,7 +191,7 @@ await temporary(async home=>{
       await panel.locator('.room-progress .room-meta').filter({hasText:'peer'}).waitFor({state:'attached'});
       assert.deepEqual(jobs.map(j=>j.member.name),['Source editor','Two']);
       assert.deepEqual(jobs.map(j=>j.member.account),['peer','local']);
-      assert(jobs.every(j=>j.member.model==='model'));
+      assert(jobs.every(j=>j.member.model==='model'&&j.executionAccess==='full'));
       assert.equal(await panel.locator('.room-board .current').count(),2);
       waiting[1]();
       await panel.getByText('Report from Two',{exact:true}).waitFor();
@@ -193,6 +215,7 @@ await temporary(async home=>{
       page.once('dialog',d=>d.accept());
       await preset('discussion');
       assert.equal(await field('Task title').count(),0);
+      await field('Room permissions').selectOption('sandbox');
       await field('Member name').first().fill('Author A');
       page.once('dialog',d=>d.accept());
       await click('Save configuration');
@@ -211,10 +234,13 @@ await temporary(async home=>{
       await area.press('Enter');
       await panel.getByText('Report from Author A').waitFor();
       assert.equal(jobs.length,6);
+      assert.equal(jobs.at(-1).executionAccess,'sandbox');
+      assert.equal(await panel.locator('.room-permission').innerText(),'Restricted sandbox');
       assert.equal(jobs.at(-1).run.discussion,true);
       assert.deepEqual(jobs.at(-1).recent.map(e=>e.text),['What next?']);
       await panel.locator('.room-tools>summary').click();
       await click('Use team as template');
+      assert.equal(await field('Room permissions').inputValue(),'sandbox');
       assert.equal(await field('Room name').inputValue(),'');
       assert.equal(await field('Project goal').inputValue(),'');
       assert.equal(await field('Member name').first().inputValue(),'Author A');
@@ -228,6 +254,8 @@ await temporary(async home=>{
       assert.equal(await panel.locator('.room-board section').count(),2);
       assert.equal(await panel.locator('.room-log article').count(),9);
       assert.equal(jobs.length,6);
+      assert.equal(jobs.at(-1).executionAccess,'sandbox');
+      assert.equal(await panel.locator('.room-permission').innerText(),'Restricted sandbox');
       assert(!calls.some(c=>['turn/start','thread/start','host/memory'].includes(c.method)));
     });
   }finally{for(const resolve of waiting)resolve();host.close()}

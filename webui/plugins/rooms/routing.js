@@ -1,3 +1,4 @@
+import {supportsMember} from './models.js';
 import {continuationScore,orderedAccounts} from '../../public/account-quota.js';
 import {runs} from './graph.js';
 
@@ -26,13 +27,13 @@ export class RoomRoutes{
     }
     return pending.get(method);
   }
-  async candidates(pool,model,valid){
+  async candidates(pool,member,valid){
     return Promise.all(pool.map(async candidate=>{
       const {profile}=candidate;
       const score=continuationScore(await this.probe(profile,'host/continuation'));
-      if(score&&model&&valid(candidate)){
+      if(score&&(member.model||member.effort)&&valid(candidate)){
         const list=await this.probe(profile,'model/list');
-        if(!Array.isArray(list?.data)||!list.data.some(m=>m?.model===model))return {...candidate,score:0,unsupported:true};
+        if(!supportsMember(list?.data,member))return {...candidate,score:0,unsupported:true};
       }
       return {...candidate,score};
     }));

@@ -27,7 +27,9 @@ In a new room, **Open discussion** and **Blank room** clear the inherited workin
 
 ## Automatic account selection
 
-New members use **Automatic by quota**. Standalone and private accounts stay on the current worker. In shared rooms the gateway checks sign-in, account health and quota at dispatch. If you select a model, the worker must list it. The model menu comes from the current workstation. Refresh the room to reload the menu. A saved choice remains visible if it leaves the catalog.
+New members use **Automatic by quota**. Standalone and private accounts stay on the current worker. In shared rooms the gateway checks sign-in, account health and quota at dispatch. If you select a model, the worker must list it. Automatic routing shows the current workstation’s model list. Selecting a fixed account loads that account’s list. Refresh the room to reload it.
+
+Each member’s reasoning effort menu lists the levels reported by the selected model, or by the account’s default model if none is selected. Leave **Default effort** selected to let Codex decide. Switching models or accounts keeps compatible choices and resets incompatible ones to the default. Refreshing preserves saved choices missing from the list. An explicit effort requires confirmed support on the executing worker before dispatch.
 
 - The first assignment uses the same ranking as **Open as the user with the most quota**. Remaining five-hour quota determines the score, capped when weekly quota falls below 15.65%.
 - Across rooms, workers with fewer active assignments take priority. At equal load, workers used for automatic assignments in the last 15 seconds go last, oldest first. Quota breaks ties.
@@ -60,7 +62,8 @@ New members use **Automatic by quota**. Standalone and private accounts stay on 
 
 ## Inspect a delivery
 
-- Project runs use a sibling directory named `.cage-room-<execution-id>/checkout`. Read-only tasks and discussions use a read-only sandbox. Editing and adding files use a workspace-write sandbox. Commands run offline by default. Prepare dependencies in advance. Submodules and LFS data are not prepared automatically.
+- Project runs use a sibling directory named `.cage-room-<execution-id>/checkout`. Rooms default to **Full access**, including existing rooms without a saved permission setting. Members can use the network and access files outside the checkout with the workstation account’s privileges, without per-command approval. Read-only discussions and task file rules still instruct members how to work. Patch checks cannot prevent or undo changes outside the checkout.
+- For tighter limits, choose **Restricted sandbox** under **Room permissions** at creation or through **Team and tasks** → **Edit configuration**. This disables network access for commands and uses a read-only sandbox for discussions and read tasks, or a workspace-write sandbox for edit and add-only tasks. Team templates, retries and automatic account switches retain room permissions. These settings are independent of ordinary chats and stage approvals. Submodules and LFS data are not prepared automatically.
 - **Edit files** requires a patch to pass. **Add files only** allows an empty result but rejects changes to tracked files or the index. Git-ignored new files are excluded. Command evidence requires at least one successful command among the last 12. Review whether it proves the requested outcome.
 - Each task receives only its prerequisite patches. The worker checks the baseline, inputs and SHA-256 digests, then combines independent changes in an isolated checkout with Git's `merge-tree --write-tree`. Install Git with support for that command. Parallel changes are combined even without a review task. Conflicts stop progress. Inspect the conflicting execution IDs and revise the affected task.
 - Expand **Delivery details** to see execution IDs, working directories, changed files, patch paths and digests, command exits and token usage. Secure browser contexts with Web Crypto support can verify and download patches up to 8 MiB each.

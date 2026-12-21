@@ -1,4 +1,6 @@
-import {validModel} from './validation.js';
+import {accessLabels,executionAccess} from './execution-access.js';
+import {roomModels,memberModel} from './models.js';
+import {reasoningLabels} from '../../public/reasoning-labels.js';
 import {assignAvatars} from './identity.js';
 import {avatarPicker} from './avatars.js';
 import {node,button,field,choice} from '../../public/panel-kit.js';
@@ -10,7 +12,7 @@ import {mergeConfiguration} from './config-draft.js';
 const layouts={blank:'Blank room',delivery:'Four-stage delivery',parallel:'Parallel features',discussion:'Open discussion'};
 const permissions={read:'Read only',write:'Edit files',append:'Add files only'};
 const workflows={auto:'Automatic handoff',approval:'Approve each stage',discussion:'Discussion'};
-const fields={mode:'Collaboration',budget:'Execution budget',parallelism:'Concurrent tasks',project:'Git project root',
+const fields={executionAccess:'Room permissions',mode:'Collaboration',budget:'Execution budget',parallelism:'Concurrent tasks',project:'Git project root',
   name:'Member name',avatar:'Avatar',model:'Default model',effort:'Default effort',account:'Use account',
   title:'Task title',member:'Assigned member',access:'File access',reworkTo:'Return on rework',dependsOn:'Prerequisites',
   evidence:'Require command evidence',team:'Team and tasks'};
@@ -41,7 +43,7 @@ function edited(title,data,key,max,update,type='text'){
 
 // Temporary form state lives only in this panel. References use stable IDs,
 // so renaming a participant or task cannot silently reroute an assignment.
-export function roomEditor({body,alert,index,t,models,cwd,template,editing,write,warn,cancel}){
+export function roomEditor({body,alert,index,t,models,peerModels,cwd,template,editing,write,warn,cancel}){
   let members={},tasks=[],dirty=false,serial=0;
   const name=field('Room name',editing?template.title:''),goal=field('Project goal',editing?template.goal:'','textarea');
   const project=field('Git project root',template?.project??cwd);
@@ -51,6 +53,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
   let inherited=!template;
   project.addEventListener('input',()=>{inherited=false});
   const mode=choice('Collaboration',modes.map(m=>[m,workflows[m]]),template?.mode);
+  const permissionsSelect=choice('Room permissions',Object.entries(accessLabels),executionAccess(template?.executionAccess));
   const budget=bounded('Execution budget',template?.budget??12,Math.max(1,editing?template.attempts:0),limits.budget);
   const parallel=bounded('Concurrent tasks',template?.parallelism??2,1,limits.parallelism);
   const layout=choice('Room preset',[['','Choose a preset'],...Object.entries(layouts)],template?'':'delivery');
@@ -89,10 +92,27 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     }
   }
   const modelChoices=[];
-  let catalog;
-  function refreshModels(){
-    if(catalog===models())return;
+  const peers=new Map(),pendingAccounts=new Map();
+  let catalog,localModels;
+  function available(account){
+    if(!account||account===index.owner)return localModels;
+    if(!index.accounts.some(a=>a.id===account))return [];
+    if(!peers.has(account)){
+      const pending={};
+      peers.set(account,pending);
+      peerModels(account).catch(()=>[]).then(data=>{
+        if(peers.get(account)!==pending)return;
+        pending.data=data;
+        for(const update of modelChoices)update(account);
+      });
+    }
+    return peers.get(account).data;
+  }
+  function refreshModels(force=false){
+    if(force)peers.clear();
+    if(!force&&catalog===models())return;
     catalog=models();
+    localModels=roomModels(catalog);
     for(const update of modelChoices)update();
   }
   function draw(){
@@ -109,12 +129,37 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
       const account=rawChoice('Use account',accounts,m.account);
       for(const option of account.options)if(!index.accounts.find(a=>a.id===option.value)?.name)delete option.dataset.i18nIgnore;
       const model=choice('Default model',[],null);
-      model.onchange=()=>{m.model=model.value};
-      modelChoices.push(()=>{
+      const effort=choice('Default effort',[],null);
+      // Pending account changes survive redraws and configuration merges.
+      if(pendingAccounts.get(id)!==m.account||!m.effort)pendingAccounts.delete(id);
+      function updateEffort(items,changed){
+        const values=memberModel(items??[],m.model)?.efforts??[];
+        const unavailable=m.effort&&!values.includes(m.effort);
+        if(unavailable&&changed)m.effort='';
+        effort.replaceChildren(new Option('Default effort',''));
+        for(const value of values){
+          const known=Object.hasOwn(reasoningLabels,value);
+          const option=new Option(known?reasoningLabels[value]:value,value);
+          if(!known)option.dataset.i18nIgnore='';
+          effort.add(option);
+        }
+        // Keep saved choices visible through failed or incomplete refreshes.
+        // An unavailable value cannot be selected for a new assignment.
+        if(unavailable&&m.effort){
+          const saved=new Option(m.effort,m.effort);
+          saved.dataset.i18nIgnore='';
+          saved.disabled=true;
+          effort.add(saved);
+        }
+        effort.value=m.effort??'';
+        effort.disabled=!values.length&&!m.effort;
+      }
+      function updateModels(loaded){
+        if(loaded&&loaded!==m.account)return;
+        const items=available(m.account);
         const choices=new Map([['','Default model']]);
-        for(const item of models()??[]){
-          if(validModel(item?.model)&&!choices.has(item.model))
-            choices.set(item.model,item.displayName&&item.displayName!==item.model?item.displayName+' ('+item.model+')':item.model);
+        for(const item of items??[]){
+          choices.set(item.model,item.displayName&&item.displayName!==item.model?item.displayName+' ('+item.model+')':item.model);
         }
         if(m.model&&!choices.has(m.model))choices.set(m.model,m.model);
         model.replaceChildren(...Array.from(choices,([value,title])=>{
@@ -123,15 +168,26 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
           return option;
         }));
         model.value=m.model??'';
-      });
-      account.onchange=()=>{m.account=account.value};
-      const effort=choice('Default effort',[['','Default effort'],['low','Low'],['medium','Medium'],['high','High'],['xhigh','Extra high']],m.effort);
-      effort.onchange=()=>{m.effort=effort.value};
+        model.disabled=!items;
+        const ready=items?.length&&pendingAccounts.delete(id);
+        updateEffort(items,ready);
+      }
+      modelChoices.push(updateModels);
+      model.onchange=()=>{
+        pendingAccounts.delete(id);
+        m.model=model.value;updateEffort(available(m.account),true);
+      };
+      account.onchange=()=>{
+        m.account=account.value;
+        if(m.effort)pendingAccounts.set(id,m.account);
+        updateModels();
+      };
+      effort.onchange=()=>{pendingAccounts.delete(id);m.effort=effort.value};
       card.append(avatarPicker(m,members,()=>{dirty=true}),grid(edited('Member name',m,'name',48,()=>rename('m'+id)),label('Use account',account),
         label('Default model',model),label('Default effort',effort)),
         edited('Role instructions',m,'instructions',1500,null,'textarea'),
         row(button('Remove member',()=>{
-          delete members[id];
+          pendingAccounts.delete(id);delete members[id];
           for(const task of tasks)if(task.member===id)task.member='';
           dirty=true;draw();
         },warn)));
@@ -188,6 +244,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     return {members,tasks};
   }
   function load(source,preset){
+    pendingAccounts.clear();
     ({members,tasks}=asTeam(source,preset));
     if(preset){
       if(inherited)project.value=source.tasks.length?cwd??'':'';
@@ -209,6 +266,11 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     function invalid(message){alert.textContent=message;taskPanel.open=true}
     for(const el of [name,goal,budget,parallel])if(!el.value.trim()||!el.reportValidity()){el.focus();return}
     const people=Object.values(members);
+    if(Object.keys(members).some(id=>pendingAccounts.has(id))){
+      team.open=true;
+      alert.textContent='The new account’s model list is unavailable. Refresh or choose default effort.';
+      return;
+    }
     if(!people.length||people.some(m=>!m.name?.trim()||['all','所有人','全体成员'].includes(m.name.trim().normalize('NFKC').toLowerCase())||m.account&&!index.accounts.some(a=>a.id===m.account))||
       new Set(people.map(m=>m.name.trim().normalize('NFKC').toLowerCase())).size!==people.length){
       team.open=true;return invalid('Give each member a unique name and check any fixed accounts.');
@@ -220,7 +282,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     if(order.some(x=>x.reworkTo!==x.id&&!ancestors(order,x.id).some(a=>a.id===x.reworkTo)))
       return invalid('Rework must return to the same task or a prerequisite.');
     if(Number(budget.value)<tasks.length)return invalid('Allow at least one run per task.');
-    const config={members,tasks,mode:mode.value,budget:Number(budget.value),parallelism:Number(parallel.value)};
+    const config={members,tasks,executionAccess:permissionsSelect.value,mode:mode.value,budget:Number(budget.value),parallelism:Number(parallel.value)};
     if(editing){
       if(!confirm(t('Replace the team and tasks? Previous approvals will expire. The history stays visible but is excluded from new assignments.')))return;
       if(canRepairProject(template)&&project.value.trim()!==template.project)config.project=project.value.trim();
@@ -234,7 +296,9 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
   load(template??presets.delivery,template?null:'delivery');
   body.replaceChildren(review,grid(label('Room name',name),label('Git project root',project)),label('Project goal',goal),
     group('room-presets',label('Room preset',layout),apply),
-    group('room-settings',label('Collaboration',mode),label('Execution budget',budget),label('Concurrent tasks',parallel)),team,taskPanel,
+    group('room-settings',label('Collaboration',mode),label('Execution budget',budget),label('Concurrent tasks',parallel)),
+    label('Room permissions',permissionsSelect),
+    node('small','Full access lets all members use the network and files outside the checkout without approval. Task file rules still apply.'),team,taskPanel,
     node('small','Automatic routing balances work across shared accounts and switches on quota exhaustion. Choose a fixed account to opt out.'),
     node('small','Each run uses Codex quota. A shared team needs the same Git project and parent directory on all selected accounts.'),
     node('small','Leave the project empty for text-only work. Git changes stay in separate checkouts.'),
@@ -253,7 +317,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     review.replaceChildren();
     alert.textContent=message;
   }
-  const settings=room=>({...asTeam(room),project:room.project,mode:room.mode,
+  const settings=room=>({...asTeam(room),executionAccess:executionAccess(room.executionAccess),project:room.project,mode:room.mode,
     budget:String(room.budget),parallelism:String(room.parallelism)});
   function refresh(room,list,preferSaved){
     if(room.id!==template.id||room.version<template.version||index.owner!==list.owner)throw Error();
@@ -261,7 +325,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     const pathChanged=locked&&project.value!==template.project&&project.value!==room.project;
     // Read controls after the request settles, including unfinished numeric
     // input and changes made while the response was in flight.
-    const draft={members,tasks,project:locked?room.project:project.value,mode:mode.value,
+    const draft={members,tasks,executionAccess:permissionsSelect.value,project:locked?room.project:project.value,mode:mode.value,
       budget:budget.value,parallelism:parallel.value};
     const {config,conflicts}=mergeConfiguration(settings(template),draft,settings(room),preferSaved);
     if(conflicts.length&&preferSaved===undefined){
@@ -286,6 +350,7 @@ export function roomEditor({body,alert,index,t,models,cwd,template,editing,write
     ({members,tasks}=structuredClone(config));
     project.value=config.project;project.disabled=locked;
     budget.min=Math.max(1,room.attempts);budget.value=config.budget;
+    permissionsSelect.value=config.executionAccess;
     mode.value=config.mode;parallel.value=config.parallelism;
     review.hidden=true;review.replaceChildren();
     submit.hidden=false;

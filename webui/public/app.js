@@ -1,3 +1,4 @@
+import {reasoningLabels} from './reasoning-labels.js';
 import {deliveryLinks} from './delivery-links.js';
 import {BrowserPlugins} from './browser-plugins.js';
 import {ui,uiValue,uiList} from './ui-values.js';
@@ -565,7 +566,6 @@ function showSettings(page='general-settings',{updateRoute=true}={}){
   if(!$('#settingsDialog').open)settingsOpener=$('#accountMenu').contains(document.activeElement)?$('#accountButton'):document.activeElement;
   toggleAccountMenu(false);syncPermissionSettings();$('#settingsPermissionValue').textContent=t(selectedPermission().label);$('#settingsProjectValue').textContent=state.projectless?t('No project'):shortPath(state.active?.cwd||$('#projectPath').textContent);$('#settingsSearch').value='';filterSettingsNavigation();setSettingsPage(page,{updateRoute});const dialog=$('#settingsDialog'),mobile=matchMedia('(max-width:480px)').matches;settingsMobileLayout=mobile;dialog.dataset.mobilePage=String(mobile);if(!dialog.open)dialog.show();$('#app').inert=true;document.body.classList.add('settings-open');requestAnimationFrame(()=>{const target=mobile?$('.settings-page:not([hidden]) .settings-mobile-back'):document.querySelector('.settings-nav-back');target?.focus()})}
 function openSettings(page='general-settings'){const selected=normalizeSettingsPage(page),current=settingsRoutePage();if(!current){history.pushState({codexWebuiSettings:true,codexSettingsReturnPath:location.pathname+location.search+location.hash},'',`/settings/${selected}`+location.search)}else if(current!==selected){history.replaceState({...history.state,codexWebuiSettings:true},'',`/settings/${selected}`+location.search)}showSettings(selected,{updateRoute:false})}
-const reasoningLabels={none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra High',max:'Max',ultra:'Ultra',persistent:'持续工作'};
 function reasoningLabel(value){return t(reasoningLabels[value]||String(value||'Medium'))}
 function modelDisplay(model,stripPrefix=false){const value=String(model?.displayName||model?.model||state.selectedModel||'Select model').trim();if(!stripPrefix)return value;return value.replace(/^GPT-/i,'').trim()||value}
 const nextOptions=createControl('button');

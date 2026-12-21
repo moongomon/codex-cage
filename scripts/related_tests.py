@@ -68,6 +68,7 @@ EXTRA = {
     "realtime": "session",
     "model-params": "models queue history drafts",
     "model-options": "models",
+    "reasoning-labels": "models rooms",
     "configuration": "models",
     "config-fields": "models",
     "workspace-config": "models extensions",

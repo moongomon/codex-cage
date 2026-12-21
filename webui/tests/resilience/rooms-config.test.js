@@ -1,3 +1,5 @@
+import {sandboxArgs} from '../../plugins/rooms/execution-access.js';
+import {upgrade} from '../../plugins/rooms/workflow.js';
 import {test} from 'bun:test';
 import {check,fc,fault,generated,matrix,rules} from './support.js';
 import {traverse} from '../state-graph.js';
@@ -449,3 +451,48 @@ fault('dependency author survives note bursts and a reused member ID starts with
   check.doesNotMatch(JSON.stringify(assignment(r)),/Member [01]|Note |Review/);
   check.equal(r.history[0].recipient,'Member 1');
 });
+
+rules('room permissions apply independently to all task file policies, old rooms and discussions',()=>{
+  for(const value of [null,false,1,{},'','danger-full-access','FULL','other']){
+    check.throws(()=>make({executionAccess:value}),{code:'plugin_invalid'});
+    check.equal(upgrade({...make(),executionAccess:value}).executionAccess,'sandbox');
+  }
+  for(const [permission,access] of matrix([undefined,'full','sandbox'],['read','append','write','discussion'])){
+    const r=make({project,tasks:[{...task('sample'),access:access==='discussion'?'read':access}],
+      ...(permission?{executionAccess:permission}:{})});
+    check.equal(r.executionAccess,permission??'full');
+    if(!permission)delete r.executionAccess;
+    const restored=upgrade(reload(r));
+    if(access==='discussion')act(restored,'message',{target:'m0',text:'Discuss'});
+    else act(restored,'start');
+    claim(restored,1);
+    const job=assignment(restored);
+    check.equal(job.executionAccess,permission??'full');
+    check.equal(job.spec?.access,access==='discussion'?undefined:access);
+    const args=sandboxArgs(job.executionAccess,job.spec?.access);
+    check.deepEqual(args,permission==='sandbox'?
+      ['--sandbox',['append','write'].includes(access)?'workspace-write':'read-only','-c','sandbox_workspace_write.network_access=false']:
+      ['--sandbox','danger-full-access','-c','approval_policy="never"']);
+  }
+});
+
+generated('configure, reload and older editors preserve the last explicit room permission',
+  fc.array(fc.constantFrom('full','sandbox','omit','invalid','reload'),{minLength:1,maxLength:32}),steps=>{
+    let r=make(),expected='full';
+    for(const step of steps){
+      const before=reload(r);
+      if(step==='reload')r=upgrade(reload(r));
+      else{
+        const edit=()=>configure(r,{...ref(r),members:r.members,tasks:r.tasks,
+          ...(step==='omit'?{}:{executionAccess:step})},accounts,'owner');
+        if(step==='invalid'){
+          check.throws(edit,{code:'plugin_invalid'});check.deepEqual(r,before);
+        }else{
+          edit();
+          if(step!=='omit')expected=step;
+        }
+      }
+      check.equal(r.executionAccess,expected);
+      check.deepEqual(r.tasks,before.tasks);check.equal(r.attempts,0);
+    }
+  });

@@ -1,3 +1,4 @@
+import {accessLabels,executionAccess} from './execution-access.js';
 import {face} from './avatars.js';
 import {conversationScroll} from '../../public/conversation-scroll.js';
 import {renderFileMarkdown} from '../../public/rendering.js';
@@ -20,7 +21,7 @@ const labels={plan:'Planner',develop:'Developer',test:'Tester',verify:'Verifier'
 const errors={conflict:'Patches conflict. Review the affected task and request a revision.',baseline:'Different project commits. Check the shared project and retry.',
   blocked:'A member needs your input.',artifact:'The candidate patch or tracked files changed. Review the delivery and request a revision.',
   project:'Check the Git root, committed HEAD, parent directory permissions and available disk space.',
-  model:'No available shared account could confirm support for this model.',
+  model:'Could not confirm support for the selected model and reasoning effort.',
   quota:'No shared account with available quota could be verified.',limited:'Account quota exhausted.',
   account:'Account unavailable or changed.',format:'The model did not provide a valid report.',
   evidence:'The report has no successful command evidence.',empty:'No code changes were delivered.',
@@ -219,7 +220,8 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       remember(null);showRecent();
       body.classList.remove('chat');
       session++;loading=false;current=null;alert.replaceChildren();selector.value='';
-      editor=roomEditor({body,alert,index,t,models:()=>roomModels??state.models,template,editing,write,warn,cwd:state.active?.cwd??state.workspaceContext?.cwd??'',
+      editor=roomEditor({body,alert,index,t,models:()=>roomModels??state.models,
+        peerModels:account=>api.read(catalog.entry,'models',{account}),template,editing,write,warn,cwd:state.active?.cwd??state.workspaceContext?.cwd??'',
         cancel:()=>{if(busy)return;if(!previous){close(true);return}editor=null;alert.replaceChildren();body.replaceChildren();remember(previous.id);void refresh(previous.id,true)}});
     }
     function render(room){
@@ -271,7 +273,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
         board.append(card);
       }
       const talking=status==='paused'&&!tasks.length;
-      const toolbar=line(node('strong',talking?'Discussion':labels[status]),node('span',talking?'':labels[room.mode]),meta('Attempts',room.attempts),uiValue('/'),uiValue(room.budget));
+      const toolbar=line(node('strong',talking?'Discussion':labels[status]),node('span',talking?'':labels[room.mode]),meta('Attempts',room.attempts),uiValue('/'),uiValue(room.budget),node('span',accessLabels[executionAccess(room.executionAccess)],'room-permission'));
       const currentPatches=room.combined?[]:deliveries(room).map(item=>item.token);
       const expanded=new Set([...log.querySelectorAll('details[open]')].map(el=>el.dataset.token));
       // History is append-only. Preserve selected text, open evidence, links
@@ -456,6 +458,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       loading=true;
       editor?.lock?.('Refreshing configuration…');
       if(force&&editor){
+        editor.refreshModels(true);
         // A failed catalog request must not block configuration recovery
         // or replace the main composer's model selection.
         void rpc('model/list',{limit:200}).then(result=>{

@@ -19,6 +19,18 @@ for(const [mine,other,useSaved] of matrix(['12','1','40'],['12','1','40'],[false
   assert.deepEqual(conflicts.map(c=>c.key),conflict?['budget']:[]);
   assert.deepEqual(config,{...initial,budget:mine==='12'||(conflict&&useSaved)?other:mine});
 }
+// Concurrent model/effort edits must keep one coherent assignment.
+for(const useSaved of [false,true]){
+  const base=structuredClone(initial);
+  Object.assign(base.members.writer,{model:'a',effort:'',account:''});
+  const mine=structuredClone(base),saved=structuredClone(base);
+  mine.members.writer.effort='high';
+  saved.members.writer.model='b';
+  saved.members.writer.account='peer';
+  const {config,conflicts}=mergeConfiguration(base,mine,saved,useSaved);
+  assert.deepEqual(conflicts.map(c=>c.key).sort(),['account','effort','model']);
+  assert.deepEqual(config,useSaved?saved:mine);
+}
 // A deletion competing with edits, ID reuse and an invalid combined graph
 // require a choice of complete teams. A hybrid must never reroute a task.
 for(const [scenario,useSaved] of matrix(['delete','id','cycle','avatar'],[false,true])){
@@ -90,7 +102,9 @@ async function editor(page){
 // Two independent browser sessions share only the fixture's room database.
 await temporary(async home=>{
   const hub=new Map(['local','peer'].map(id=>[id,{id,name:id,shared:true,secret:randomUUID()}]));
-  const start=()=>new WorkstationPlugins({home,codexHome:home,browseRoots:[home],manual:true,hub},[roomsBundle]);
+  let models=[{model:'fast',displayName:'Same'},{model:'deep',displayName:'Same',supportedReasoningEfforts:[{reasoningEffort:'max'}]},{model:'fast'},{model:'--bad'}];
+  let holdModels;
+  const start=()=>new WorkstationPlugins({home,codexHome:home,browseRoots:[home],manual:true,hub,call:async()=>holdModels?.promise??{data:models}},[roomsBundle]);
   let host=start(),intercept;
   const hold=()=>{
     const held=Promise.withResolvers(),release=Promise.withResolvers();
@@ -116,11 +130,10 @@ await temporary(async home=>{
       await write('configure',config);
       return read();
     };
-    let models=[{model:'fast',displayName:'Same'},{model:'deep',displayName:'Same'},{model:'fast'},{model:'--bad'}];
     const rpc=async(method,p)=>{
-      if(method==='model/list')return {data:models};
+      if(method==='model/list')return {data:[{model:'deep',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'high'}]}]};
       if(method!=='host/cagePlugins')return;
-      if(intercept&&p.operation!=='list'){
+      if(intercept&&p.operation!=='list'&&p.operation!=='models'){
         const next=intercept;intercept=null;
         return next(p);
       }
@@ -132,12 +145,26 @@ await temporary(async home=>{
     };
     await withPanel(rpc,async(first,calls)=>{
       const a=await editor(first);
+      await a.field('Room permissions').selectOption('sandbox');
       await a.field('Member name').first().fill('Local writer');
       assert.equal(await a.field('Use account').first().inputValue(),'');
-      await a.field('Use account').first().selectOption('peer');
+      await a.field('Default effort').first().selectOption('high');
+      holdModels=Promise.withResolvers();
+      try{
+        await a.field('Use account').first().selectOption('peer');
+        await a.click('Save configuration');
+        await a.panel.getByText(/new account’s model list/).waitFor();
+        assert.equal((await read()).members.writer.account,'');
+        await a.click('Add member');
+        await a.panel.getByRole('button',{name:'Remove member'}).last().click();
+      }finally{holdModels.resolve({data:models});holdModels=null}
+      await a.idle();
+      assert.equal(await a.field('Default effort').first().inputValue(),'');
       const model=a.field('Default model').first();
       assert.deepEqual(await model.locator('option').allTextContents(),['Default model','Same (fast)','Same (deep)']);
       await model.selectOption('deep');
+      const effort=a.field('Default effort').first();
+      await effort.selectOption('max');
       models=[{model:'fast'}];
       await a.field('Task instructions').last().fill('Check the release');
       await withPanel(rpc,async second=>{
@@ -158,9 +185,11 @@ await temporary(async home=>{
       const attempts=calls.filter(c=>c.params.operation==='configure');
       assert.deepEqual(attempts.map(c=>c.params.input.version),[remote.version-1,remote.version]);
       const saved=await read();
+      assert.equal(saved.executionAccess,'sandbox');
       assert.equal(saved.members.writer.name,'Local writer');
       assert.equal(saved.members.writer.account,'peer');
       assert.equal(saved.members.writer.model,'deep');
+      assert.equal(saved.members.writer.effort,'max');
       assert.equal(saved.members.lead.account,'');
       assert.equal(saved.tasks[1].instructions,'Check the release');
       assert.equal(saved.budget,40);

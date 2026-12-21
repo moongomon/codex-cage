@@ -14,6 +14,11 @@ import {assignment,execute} from '../plugins/rooms/executor.js';
 const home=mkdtempSync(join(tmpdir(),'rooms-native-')),project=join(home,'repo');
 const calls=[],children=[];
 let rejection;
+const probes=[];
+const probe=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
+  probes.push(new URL(req.url).pathname);
+  return new Response('ok');
+}});
 async function launch(extra){
   const socket=createServer().listen(0,'127.0.0.1');await once(socket,'listening');
   const port=socket.address().port;socket.close();await once(socket,'close');
@@ -46,10 +51,11 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const text=JSON.stringify({decision:'pass',text:'Checked fixture'});
   const tool=!body.input.some(i=>i.type==='function_call_output');
   const role=name=>body.input.some(i=>JSON.stringify(i).includes('You are the '+name+' member'));
-  const cmd=role('catalog')?'printf catalog-change > catalog.txt':
+  const checkNetwork=`python3 -c 'import http.client; c=http.client.HTTPConnection("127.0.0.1",${probe.port},timeout=3); c.request("GET","/${calls.length}"); assert c.getresponse().read()==b"ok"'`;
+  const cmd=checkNetwork+' && '+(role('catalog')?'printf catalog-change > catalog.txt':
     role('cart')?'printf cart-change > cart.txt':
     role('lead')?'cat catalog.txt cart.txt':role('writer')?'pwd':role('develop')?
-    "printf 'replacement\\n' > sample.txt":role('test')?"cat sample.txt && printf verified > sample.test":role('verify')?"cat sample.txt sample.test":"cat sample.txt";
+    "printf 'replacement\\n' > sample.txt":role('test')?"cat sample.txt && printf verified > sample.test":role('verify')?"cat sample.txt sample.test":"cat sample.txt");
   const item=tool?{type:'function_call',id:'fc_'+calls.length,call_id:'call_'+calls.length,
     name:'exec_command',arguments:JSON.stringify({cmd,login:false}),status:'completed'}:
     {id:'msg_'+calls.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]};
@@ -96,9 +102,12 @@ try{
   const api=client('one'),other=client('two');
   const entry=(await api.catalog()).find(e=>e.id==='cage.rooms');
   assert(entry);
+  const models=await api.read(entry,'models',{account:'two'});
+  assert(models.some(m=>m.model==='gpt-5.5'&&m.efforts.includes('high')));
+  assert.equal(calls.length,0);
   const write=(action,input)=>api.run(entry,action,input,{confirmed:true,requestId:randomUUID()});
   const {output}=await write('create',{title:'Room',project,goal:'Replace sample text',members:
-    Object.fromEntries(['plan','develop','test','verify'].map((role,i)=>[role,{account:i%2?'two':'one',model:'gpt-5.5'}]))});
+    Object.fromEntries(['plan','develop','test','verify'].map((role,i)=>[role,{account:i%2?'two':'one',model:'gpt-5.5',effort:'high'}]))});
   await write('start',output);
   let room;
   for(let i=0;i<600;i++){
@@ -117,6 +126,8 @@ try{
   const peer=(await other.get('cage.rooms')).entry;
   assert.deepEqual((await other.read(peer,'list',{})).rooms,[]);
   assert.equal(calls.length,8);
+  assert.equal(probes.length,4,'All four roles must reach the isolated endpoint');
+  assert(calls.every(body=>body.reasoning?.effort==='high'));
   assert(!calls.some(c=>JSON.stringify(c.tools??[]).includes('cage_memory')));
   const candidate=room.history[1].artifact;
   const patch=join(home,'.cage-room-'+candidate.token,'candidate.patch');
@@ -183,12 +194,18 @@ try{
   assert(prompt.includes('校对'));
   assert.equal((await post(' '.repeat(2*1024*1024)+body)).status,503);
   assert.equal(calls.length,18);
+  assert.equal(probes.length,9);
+  const restricted=await executeRoom({title:'Restricted',goal:'Check network',project,executionAccess:'sandbox',
+    members:{writer:{name:'Author',account:'two'}},tasks:[{id:'test',member:'writer',title:'Probe',evidence:true}]});
+  assert.equal(restricted.status,'blocked');
+  assert.equal(restricted.error,'evidence');
+  assert.equal(probes.length,9);
   // Exercise both real worker endpoints with synthetic quota readings.
   // The second worker must be able to open the same token's write checkout.
   let clock=0;
   const coordinator=new RoomsHost({clock:()=>clock,home:join(home,'dispatch'),codexHome:home,browseRoots:[home],
     hub:new Map(profiles.map(p=>[p.id,p])),manual:true,call:async(p,method)=>method==='model/list'?
-      {data:[{model:'gpt-5.5'}]}:{signedIn:true,usage:{rateLimits:{
+      {data:[{model:'gpt-5.5',supportedReasoningEfforts:[{reasoningEffort:'high'}]}]}:{signedIn:true,usage:{rateLimits:{
         primary:{windowDurationMins:300,usedPercent:p.id==='one'?0:40},
         secondary:{windowDurationMins:10080,usedPercent:0}}}}});
   try{
@@ -201,7 +218,7 @@ try{
       clock+=60000;
       const before=calls.length;
       const created=request('create',{title:'Routing',goal:'Apply change',project,budget:1,
-        members:{develop:{name:'Builder',model:'gpt-5.5'}},tasks:[{id:'build',title:'Build',member:'develop',access:'write'}]});
+        members:{develop:{name:'Builder',model:'gpt-5.5',effort:'high'}},tasks:[{id:'build',title:'Build',member:'develop',access:'write'}]});
       request('start',created);coordinator.tick();
       const read=()=>request('room',{id:created.id});
       assert.equal(read().run.account,undefined);
@@ -212,15 +229,17 @@ try{
       assert.equal(result.status,limited?'review':'blocked',JSON.stringify(result.history));
       assert.equal(result.history[0].account,limited?'two':'one');
       assert.equal(calls.length-before,limited?3:1);
+      assert(calls.slice(before).every(body=>body.reasoning?.effort==='high'));
       if(limited)assert.equal(readFileSync(join(result.history[0].workspace,'sample.txt'),'utf8'),'replacement\n');
       assert.equal(readFileSync(join(project,'sample.txt'),'utf8'),'original\n');
     }
   }finally{coordinator.close()}
+  assert.equal(probes.length,10,'Successful failover must also have network access');
   console.log('Rooms passed with real workers, parallel handoff, quota failover and ordinary 429 isolation');
 }finally{
   for(const child of children.reverse()){
     child.kill('SIGTERM');
     const timer=setTimeout(()=>child.kill('SIGKILL'),6000);await child.exited;clearTimeout(timer);
   }
-  model.stop(true);rmSync(home,{recursive:true,force:true});
+  probe.stop(true);model.stop(true);rmSync(home,{recursive:true,force:true});
 }
