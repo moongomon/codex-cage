@@ -12,6 +12,8 @@ Accounts added through the web app or `./cage accounts add` default to **Full ac
 
 When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.
 
+Select the microphone or `/voice` to append speech to the current draft without sending it. Your browser may use an online speech service. If it cannot connect, retry or use system dictation in the text box. Sending the current text, restoring a draft, or switching chats stops dictation and discards late results.
+
 After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
 
 Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Continue paused task** in the same tab, even after a refresh. This sends a new message in the same conversation asking Codex to check existing results before continuing. **Stop** ends the turn without offering continuation.

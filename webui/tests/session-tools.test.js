@@ -43,3 +43,31 @@ test('only /remember as the first complete token can bypass a conversation',()=>
   expect(rememberCommand('/REMEMBER PROJECT  第一句\n第二句')).toEqual({scope:'project',text:'第一句\n第二句'});
   expect(rememberCommand('/remember global project notes')).toEqual({scope:'global',text:'project notes'});
 });
+
+import {browserDictation,speechError} from '../public/dictation.js';
+import {translate} from '../public/i18n.js';
+test('dictation distinguishes network, permission, capture and language failures in both locales',()=>{
+  const codes=['network','not-allowed','audio-capture','no-speech','language-not-supported','service-not-allowed','timeout','unknown'];
+  const errors=codes.map(speechError);
+  expect(new Set(errors).size).toBe(codes.length);
+  for(const message of errors)expect(translate(message,'zh-CN')).not.toBe(message);
+  expect(speechError('network')).toContain('system dictation');
+  expect(speechError('NotAllowedError')).toBe(speechError('not-allowed'));
+  expect(speechError('unknown')).toBe(speechError(null));
+});
+test('no hidden recording, unsupported API or synchronous failure can retain a capture',()=>{
+  let scope=null,starts=0;
+  const notices=[],states=[];
+  const voice=browserDictation({scope:()=>scope,draft:()=>{throw Error('unexpected')},
+    changed:x=>states.push(x),notify:m=>notices.push(m)});
+  class Denied{start(){starts++;throw new DOMException('private','NotAllowedError')}}
+  voice.toggle(Denied,'zh-CN');
+  expect(starts).toBe(0);
+  scope=0;
+  voice.toggle(undefined,'zh-CN');
+  voice.toggle(Denied,'zh-CN');
+  expect(starts).toBe(1);
+  expect(states).toEqual([true,false]);
+  expect(notices).toEqual([speechError('unsupported'),speechError('not-allowed')]);
+  expect(voice.active).toBe(false);
+});

@@ -158,3 +158,100 @@ generated('pasted notes, old prefixes and quoted commands are ordinary messages'
   }
   check.deepEqual(rememberCommand('/remember project '+body),{scope:'project',text:body.trim()});
 });
+
+import {browserDictation,speechError} from '../../public/dictation.js';
+function micFixture(){
+  let generation=0,pressed=false;
+  const timers=new Map(),attempts=[],texts=[],notices=[];
+  const clock={setTimeout(f,ms){timers.set(f,ms);return f},clearTimeout(f){timers.delete(f)}};
+  class Recognition{
+    start(){attempts.push(this)}
+    stop(){this.stopped=true}
+    abort(){this.aborted=true;this.onerror({error:'aborted'});this.onend()}
+    result(transcript){this.onresult({results:[[{transcript}]]})}
+  }
+  const voice=browserDictation({scope:()=>generation,draft:s=>texts.push(s),
+    notify:s=>notices.push(s),changed:on=>pressed=on,clock});
+  return {voice,timers,attempts,texts,notices,pressed:()=>pressed,click:()=>voice.toggle(Recognition,'zh-CN'),
+    replace(){generation++;voice.cancel()}};
+}
+fault('a lost end, failed stop, stale result and timeout cannot hold the microphone or affect retry',()=>{
+  const {voice,attempts,texts,notices,timers,click,replace}=micFixture();
+  click();
+  const [first]=attempts;
+  first.onerror({error:'network'});
+  check.equal(voice.active,false);
+  click();
+  attempts[1].stop=()=>{throw Error('device lost')};
+  click();click();
+  first.result('late');first.onend();
+  check.ok(voice.active);
+  click(); // stop with no response
+  const [timeout]=timers.keys();
+  timeout();click();
+  attempts[2].result('lost');
+  timeout();
+  check.ok(voice.active);
+  replace();click();
+  attempts[3].result('expired');
+  attempts[4].result('ok');
+  attempts[4].result('duplicate');
+  check.deepEqual(texts,['ok']);
+  check.deepEqual(notices,[speechError('network'),speechError('Error'),speechError('timeout')]);
+  check.equal(timers.size,0);
+  check.ok(attempts.every(r=>r.aborted));
+});
+generated('dictation commits at most one nonempty transcript to the original draft',
+  fc.array(fc.tuple(fc.string({unit:'grapheme'}),fc.boolean()),{minLength:1,maxLength:40}),entries=>{
+    const {click,attempts,texts,replace,timers}=micFixture();
+    const expected=[];
+    for(const [text,switched] of entries){
+      click();
+      const current=attempts.at(-1);
+      if(switched)replace();
+      current.result(text);current.result(text);current.onend();
+      if(!switched&&text.trim())expected.push(text.trim());
+      check.equal(timers.size,0);
+    }
+    check.deepEqual(texts,expected);
+  });
+// A browser utterance carries no durable pending request. After termination
+// only the committed draft remains. Old callbacks are checked at every edge.
+rules('dictation graph: capture, stop, completion, lost end, retry and draft replacement',()=>traverse(
+  'idle',['idle','listening','waiting'],['click','interim','final','error','end','timeout','switch','late'],async(trace,edge)=>{
+    const {voice,click,attempts,texts,replace,pressed,timers,notices}=micFixture();
+    let state='idle',started=0,commits=0,reports=0;
+    for(const action of trace){
+      const from=state,live=state!=='idle',mic=attempts.at(-1);
+      if(action==='click'){
+        if(!live)started++;
+        state={idle:'listening',listening:'waiting',waiting:'idle'}[from];
+        click();
+      }else if(action==='switch'){
+        replace();state='idle';
+      }else if(action==='late'){
+        const stale=attempts.at(live?-2:-1);
+        stale?.result('stale');stale?.onerror({error:'network'});stale?.onend();
+      }else if(action==='interim'){
+        mic?.onresult({results:[Object.assign([{transcript:'interim'}],{isFinal:false})]});
+      }else{
+        if(live){
+          if(action==='final')commits++;else reports++;
+          state='idle';
+        }
+        if(action==='final')mic?.result('final');
+        if(action==='error')mic?.onerror({error:'network'});
+        if(action==='end')mic?.onend();
+        if(action==='timeout')[...timers.keys()][0]?.();
+      }
+      check.equal(voice.active,state!=='idle');
+      check.equal(pressed(),state!=='idle');
+      check.deepEqual([...timers.values()],state==='idle'?[]:[state==='waiting'?8000:60000]);
+      check.equal(attempts.length,started);
+      if(state!=='idle')check.equal(!!attempts.at(-1).stopped,state==='waiting');
+      check.equal(notices.length,reports);
+      check.deepEqual(texts,Array(commits).fill('final'));
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));

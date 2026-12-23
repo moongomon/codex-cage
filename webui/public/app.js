@@ -219,6 +219,7 @@ function showConversationPane(pane){
   setMobileSidebarOpen(false);
   if(activePane===pane)return;
   activePane?.close();
+  sessionView.cancelVoice();
   activePane=pane;
   closeComposerAutocomplete();
   setSidebarSearchOpen(false);
@@ -254,7 +255,17 @@ plugins.subscribe(()=>{
   if(autocompleteState.match?.type==='slash')updateComposerAutocomplete();
 });
 const sessionView=sessionTools({plugins,panel:$('#sessionPanel'),rpc,state,preview:historyPreview,open:openThread,draft:appendDraft,
-  show:()=>openUtilityPanel('session'),notify:toast,foreign:foreignThread,settings:()=>openSettings('general'),activeTurn:activeTurnId});
+  voiceScope:()=>activePane?null:composerDraftId,
+  notify(message,duration){
+    toast(message,duration);
+    const timer=toast.t;
+    return ()=>{
+      if(timer!==toast.t)return;
+      clearTimeout(timer);
+      $('#toast').classList.remove('show');
+    };
+  },
+  show:()=>openUtilityPanel('session'),foreign:foreignThread,settings:()=>openSettings('general'),activeTurn:activeTurnId});
 function appendDraft(text){
   const input=$('#prompt');
   input.value+=(input.value?'\n':'')+text;
@@ -281,6 +292,7 @@ function accessDenied(error){
 function dropDeniedHistory(id,summary){
   opening?.finish(null);
   opening=null;
+  sessionView.cancelVoice();
   composerDraftId++;
   if(summary)forgetHistory(summary);
   preview.remove(id);
@@ -952,6 +964,7 @@ function updatePreviousDraft(){
   restore.onclick=()=>{
     if(!saved||state.active||$('#prompt').value||state.attachments.length)return;
     drafts.write(draftKey,saved);
+    sessionView.cancelVoice();
     restoreDraft(draftKey);
     drafts.write('previous:'+draftKey,{});
     restore.hidden=true;
@@ -2063,7 +2076,7 @@ const shortcuts={
     fileStreams(cwd,rpc,appendDraft,currentComposerCwd);
   }],
   realtime:['实时语音对话',()=>localAction(thread=>realtime(thread.id,rpc,preferences,()=>state.active?.id))],
-  voice:['开始或停止语音输入',()=>{try{sessionView.voice()}catch(error){toast(error.message)}}],
+  voice:['Start or stop dictation',sessionView.voice],
   agents:['打开任务中心',()=>$('#taskCenterButton').click()],
   skills:['管理技能',()=>openSettings('skills-settings')],
   apps:['应用中心',()=>openSettings('apps-settings')],
@@ -2091,7 +2104,7 @@ const slashCommandCatalog=[
   {id:'mcp',title:'MCP',description:'Show MCP server status',icon:'wrench'},
   {id:'compact',title:'Compact',description:"Compact this task's context",icon:'list',requiresThread:true},
   {id:'status',title:'Status',description:'Show task id, context usage, and rate limits',icon:'info',requiresThread:true},
-  ...Object.entries(shortcuts).map(([id,[title]])=>({id,title,description:title,icon:'wrench'})),
+  ...Object.entries(shortcuts).map(([id,[title]])=>({id,get title(){return t(title)},description:title,icon:'wrench'})),
 ];
 let skillLookup;
 function closeComposerAutocomplete(){skillLookup=null;const menu=$('#composerAutocomplete');autocompleteState.requestId++;menu.hidden=true;menu.replaceChildren();delete menu.dataset.type;autocompleteState.match=null;autocompleteState.items=[];autocompleteState.selected=0;autocompleteState.message=''}
@@ -2423,6 +2436,7 @@ function beginComposerDraft(loading=false) {
   $('#sharedHistoryNotice').hidden=true;
   draftKey=null;checkingDraftFiles=false;$('#prompt').value='';
   state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
+  sessionView.cancelVoice();
   composerDraftId++;
   progress=composerProgress();
   syncAttachmentUploadControls();
@@ -2641,6 +2655,7 @@ async function sendShared(text,answerOnly=false,submission){
   if(sendingShared)return;
   if(thread.status?.type==='active')return toast('原账号还在执行此会话。请等待完成，或切回原账号。');
   if(!thread.cageDigest||!thread.cageCount)return toast('未能读取共享会话，请刷新后重试。');
+  if(!answerOnly&&!submission)sessionView.cancelVoice();
   sendingShared=true;
   const input=submission?.parts||(answerOnly?[{type:"text",text}]:messageInput(text));
   const pending=createWorkingIndicator();
@@ -2670,6 +2685,7 @@ function deliveryKey(){
   return opening||!state.active?draftKey:threadDraftKey(state.active);
 }
 function takeInput(text,persist=true){
+  sessionView.cancelVoice();
   const prompt=$('#prompt');
   const sent={key:deliveryKey(),generation:composerDraftId,text,original:prompt.value,files:state.attachments,images:[...markedImages],
     mentions:state.composerMentions,parts:messageInput(text)};

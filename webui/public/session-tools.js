@@ -1,3 +1,4 @@
+import {browserDictation} from './dictation.js';
 import {ui} from './ui-values.js';
 import {watchEditor} from './file-streams.js';
 import {skeleton,node,button,choice,field,row,group,controlModel,autoRefresh,showState} from './panel-kit.js';
@@ -25,7 +26,7 @@ export function matchShortcut(event,bindings){
   if(event.isComposing||event.repeat||event.altKey||!event.shiftKey||!(event.metaKey||event.ctrlKey))return;
   return Object.keys(bindings).find(action=>bindings[action]&&event.code==='Key'+bindings[action]);
 }
-export function sessionTools({plugins,panel,state,rpc,preview,open,draft,show,notify,foreign,settings,activeTurn}){
+export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceScope,show,notify,foreign,settings,activeTurn}){
   const key=preferenceKey('workspace-appearance');
   const defaults={find:'F',voice:'V',prefs:'U',tasks:'T'};
   let prefs={};
@@ -62,40 +63,33 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,show,no
       apply();
     }finally{receiving=false}
   });
-  let recording=null,prediction,version=0,watched;
-  function recordingState(active){
-    const el=document.querySelector('#voiceInput');
-    if(el)el.textContent=active?'停止录音':'语音输入';
-    const mic=document.querySelector('[data-composer-control="dictation"]');
-    if(!mic)return;
-    mic.setAttribute('aria-pressed',String(active));
-    mic.title=active?'停止录音':'语音输入';
-    mic.setAttribute('aria-label',mic.title);
-  }
+  let prediction,version=0,watched,dismissVoiceError;
+  const recording=browserDictation({
+    scope:voiceScope,draft,
+    notify(message){dismissVoiceError=notify(message,6500)},
+    changed(active){
+      if(active){dismissVoiceError?.();dismissVoiceError=null}
+      const el=document.querySelector('#voiceInput');
+      if(el)el.textContent=active?'Stop recording':'Voice input';
+      const mic=document.querySelector('[data-composer-control="dictation"]');
+      if(!mic)return;
+      mic.setAttribute('aria-pressed',String(active));
+      mic.title=active?'Stop recording':'Start dictation';
+      mic.setAttribute('aria-label',mic.title);
+    }
+  });
+  window.addEventListener('pagehide',recording.cancel);
   function voice(){
-    const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
-    if(!Recognition)throw Error('当前浏览器不支持语音识别。');
-    if(recording){recording.stop();return}
-    const id=state.active?.id;
-    const speech=new Recognition();
-    speech.lang=prefs.lang||'zh-CN';speech.interimResults=false;
-    speech.onresult=e=>{
-      if(state.active?.id!==id)return notify('会话已切换，语音未加入草稿。');
-      draft(Array.from(e.results).map(r=>r[0].transcript).join(' '));
-    };
-    speech.onerror=e=>notify('语音识别失败 '+e.error);
-    speech.onend=()=>{if(recording===speech){recording=null;recordingState(false)}};
-    recording=speech;recordingState(true);
-    try{speech.start()}catch(error){recording=null;recordingState(false);throw error}
+    recording.toggle(window.SpeechRecognition||window.webkitSpeechRecognition,prefs.lang||'zh-CN');
   }
   function settingsControls(container,section){
     if(section==='general'){
-      const lang=choice('识别语言',[['zh-CN','普通话'],['en-US','英语'],['zh-TW','繁体中文']],prefs.lang);
+      const lang=choice('Recognition language',[['zh-CN','Mandarin'],['en-US','English (US)'],['zh-TW','Traditional Chinese']],prefs.lang);
       lang.className='settings-select';
       bindPreference('lang',lang);
       const voice=node('label',null,'settings-row settings-select-row');
       const copy=node('span');
-      copy.append(node('strong','语音识别语言'),node('small','浏览器可能使用在线服务识别语音，结果会加入草稿。'));
+      copy.append(node('strong','Speech recognition language'),node('small','Your browser may use an online speech service. The transcript is added to your draft.'));
       voice.append(copy,lang);
       container.replaceChildren(node('div',plugins.settingsTitle,'settings-section-title settings-section-spaced'),voice,...plugins.settings());
       return;
@@ -110,7 +104,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,show,no
     }
     const shortcuts=group('快捷键 Ctrl / ⌘ + Shift + 字母');
     const inputs={};
-    for(const [id,label] of Object.entries({find:'对话工具',voice:'语音输入',prefs:'设置',tasks:'任务中心'})){
+    for(const [id,label] of Object.entries({find:'对话工具',voice:'Voice input',prefs:'设置',tasks:'任务中心'})){
       const input=field(label,bindings[id]);input.maxLength=1;inputs[id]=input;
       shortcuts.append(row(label,input));
     }
@@ -155,7 +149,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,show,no
       try{await rpc('thread/prediction/request',{threadId:current.id,sourceTurnId:turn.id})}
       catch(error){clearTimeout(prediction?.timer);prediction=null;predicted.textContent=error.message}
     });
-    const mic=button(recording?'停止录音':'语音输入',voice);mic.id='voiceInput';
+    const mic=button(recording.active?'Stop recording':'Voice input',voice);mic.id='voiceInput';
     panel.replaceChildren(row(picker,button('刷新',()=>load())),search,actions,row(mic,predict),predicted,info,results);
     let thread,sequence=0,limit=60,syncing=false,failed;
     async function resume(t){
@@ -238,7 +232,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,show,no
     try{({find:show,voice,prefs:settings,tasks:()=>document.querySelector('#taskCenterButton').click()})[action]()}
     catch(error){notify(error.message)}
   },true);
-  return {render,observe,voice,settingsControls};
+  return {render,observe,voice,cancelVoice:recording.cancel,settingsControls};
 }
 
 export function textEditor(rpc){

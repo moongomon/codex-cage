@@ -121,3 +121,58 @@ await withPanel(async(method,p,thread,send)=>{
   if(path==='/api/folders')return {json:{folders:[{name:'sub',path:'/workspace/demo/sub'}],files:[{name:filename,path:'/workspace/demo/'+filename}]}};
   if(path==='/api/files/download')return {body:'**preview**'};
 });
+
+// The browser can report network failure without ever dispatching end.
+// Exercise the real click, shortcut, draft and send paths with delayed callbacks.
+await withPanel(async method=>{
+  if(method==='turn/start')return {turn:{id:'sent',status:'inProgress',items:[]}};
+},async(page,calls)=>{
+  const mic=page.locator('[data-composer-control="dictation"]');
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
+  await page.evaluate(()=>{
+    window.attempts=[];
+    window.SpeechRecognition=class{
+      start(){window.attempts.push(this)}
+      abort(){this.aborted=true}
+    };
+  });
+  await page.fill('#prompt','原文 0%');
+  await mic.click();
+  await page.evaluate(()=>window.attempts[0].onerror({error:'network'}));
+  assert.equal(await mic.getAttribute('aria-pressed'),'false');
+  assert.match(await page.locator('#toast.show').textContent(),/语音识别服务/);
+  assert.equal(await page.inputValue('#prompt'),'原文 0%');
+  await page.keyboard.press('Control+Shift+v');
+  assert.equal(await mic.getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#toast.show').count(),0);
+  await page.fill('#prompt','继续编辑');
+  await page.evaluate(()=>{
+    const [old,retry]=window.attempts;
+    old.onend();
+    old.onerror({error:'network'});
+    old.onresult({results:[[{transcript:'失效'}]]});
+    retry.onresult({results:[[{transcript:'新结果'}]]});
+    retry.onresult({results:[[{transcript:'重复'}]]});
+  });
+  assert.equal(await page.inputValue('#prompt'),'继续编辑\n新结果');
+  assert.equal(await page.locator('#toast.show').count(),0);
+  assert.ok(!calls.some(c=>c.method==='turn/start'));
+
+  await mic.click();
+  await page.click('#sendButton');
+  await page.waitForFunction(()=>!document.querySelector('#prompt').value);
+  await page.fill('#prompt','下一条');
+  await page.evaluate(()=>window.attempts[2].onresult({results:[[{transcript:'发送前'}]]}));
+  assert.equal(await page.inputValue('#prompt'),'下一条');
+  assert.equal(calls.filter(c=>c.method==='turn/start').length,1);
+
+  await page.click('#newTask');
+  await page.fill('#prompt','已存的草稿');
+  await page.click('#newTask');
+  await mic.click();
+  await page.click('#previousDraft');
+  await page.evaluate(()=>window.attempts[3].onresult({results:[[{transcript:'恢复前'}]]}));
+  assert.equal(await page.inputValue('#prompt'),'已存的草稿');
+  assert.equal(await mic.getAttribute('aria-pressed'),'false');
+  assert.ok(await page.evaluate(()=>window.attempts.slice(2).every(a=>a.aborted)));
+});
