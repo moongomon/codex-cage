@@ -255,3 +255,100 @@ rules('dictation graph: capture, stop, completion, lost end, retry and draft rep
     }
   },{pairs:true}
 ));
+
+import {localDictation} from '../../public/local-dictation.js';
+function localMic(){
+  let owner=0;
+  const timers=new Map(),mics=[],requests=[],texts=[],errors=[];
+  const clock={setTimeout(fn,ms){timers.set(fn,ms);return fn},clearTimeout(fn){timers.delete(fn)}};
+  const voice=localDictation({scope:()=>owner,changed(){},clock,
+    draft:t=>texts.push(t),notify:t=>errors.push(t),
+    open(signal,samples,lost){
+      const mic={signal,samples,lost,...Promise.withResolvers()};
+      mics.push(mic);return mic.promise;
+    },
+    send(body,lang,signal){
+      const req={body,lang,signal,...Promise.withResolvers()};
+      requests.push(req);return req.promise;
+    }
+  });
+  return {voice,timers,mics,requests,texts,errors,click:()=>voice.toggle('zh-CN'),switchOwner(){owner++}};
+}
+generated('local capture clips to PCM16, preserves sample order and submits only once',
+  fc.array(fc.integer({min:-65536,max:65536}),{minLength:1,maxLength:320}),async values=>{
+    const {click,voice,mics,requests,texts}=localMic();
+    click();mics[0].resolve();await Promise.resolve();
+    const samples=new Float32Array(3200);
+    samples.set(values.map(n=>n/32768));
+    mics[0].samples(samples);click();
+    check.equal(requests.length,1);
+    const [req]=requests,pcm=new DataView(req.body);
+    check.equal(pcm.byteLength,6400);
+    values.forEach((n,i)=>check.equal(pcm.getInt16(i*2,true),Math.min(32767,Math.max(-32768,n))));
+    req.resolve('文字');req.resolve('late');await Promise.resolve();
+    check.deepEqual(texts,['文字']);check.equal(voice.active,false);
+  });
+fault('local capture rejects expired permissions, late responses and failure during recovery',async()=>{
+  const {voice,click,mics,requests,texts,errors,timers,switchOwner}=localMic();
+  const timeout=()=>[...timers.keys()][0]();
+  click();timeout();click();mics[0].resolve();await Promise.resolve();
+  check.equal(voice.stage,'opening');check.ok(mics[0].signal.aborted);
+  for(const action of ['timeout','offline','replaced','success']){
+    const mic=mics.at(-1);
+    mic.resolve();await Promise.resolve();
+    mic.samples(new Float32Array(3200).fill(.4));click();
+    check.ok(mic.signal.aborted);
+    const request=requests.at(-1);
+    if(action==='timeout')timeout();
+    if(action==='offline')request.reject(Error('private details'));
+    if(action==='replaced')switchOwner();
+    if(action!=='timeout')request.resolve(action);
+    await Promise.resolve();
+    check.equal(voice.stage,'idle');check.ok(request.signal.aborted);
+    if(action!=='success')click();
+    requests[0].resolve('late');mic.lost();await Promise.resolve();
+  }
+  check.equal(errors.length,3);check.equal(requests.length,4);
+  check.deepEqual(texts,['success']);check.equal(timers.size,0);
+});
+// No audio is persisted. Before the minimum length, stopping discards the
+// attempt. Once submitted the microphone is off and a click cancels the result.
+rules('local dictation graph: permission, short recording, upload, interruption and retry',()=>traverse(
+  'idle',['idle','opening','short','ready','transcribing'],
+  ['click','grant','capture','lost','finish','timeout','cancel','fail'],async(trace,edge)=>{
+    const {voice,click,mics,requests,texts,timers,errors}=localMic();
+    let state='idle',written=0,submitted=0,notices=0;
+    for(const action of trace){
+      const from=state,mic=mics.at(-1),req=requests.at(-1);
+      const listening=from==='short'||from==='ready';
+      if(action==='click'||action==='timeout'){
+        if(action==='click')click();else [...timers.keys()][0]?.();
+        if(from==='ready')submitted++;
+        if(from==='short'||(action==='timeout'&&['opening','transcribing'].includes(from)))notices++;
+        state=from==='idle'&&action==='click'?'opening':from==='ready'?'transcribing':'idle';
+      }else if(action==='grant'){
+        mic?.resolve();if(from==='opening')state='short';
+      }else if(action==='capture'){
+        mic?.samples(new Float32Array(3200).fill(.2));if(listening)state='ready';
+      }else if(action==='lost'){
+        mic?.lost();if(listening||from==='opening'){state='idle';notices++}
+      }else if(action==='finish'){
+        req?.resolve('ok');if(from==='transcribing'){written++;state='idle'}
+      }else if(action==='fail'){
+        if(from==='opening')mic.reject(Error('no device'));
+        else req?.reject(Error('lost reply'));
+        if(from==='opening'||from==='transcribing'){state='idle';notices++}
+      }else{
+        voice.cancel();state='idle';
+      }
+      await Promise.resolve();
+      check.equal(voice.stage,['short','ready'].includes(state)?'listening':state);
+      check.equal(mics.filter(m=>!m.signal.aborted).length,+['opening','short','ready'].includes(state));
+      check.equal(requests.filter(r=>!r.signal.aborted).length,+(state==='transcribing'));
+      check.equal(requests.length,submitted);check.equal(errors.length,notices);
+      check.deepEqual(texts,Array(written).fill('ok'));
+      check.deepEqual([...timers.values()],state==='idle'?[]:[state==='opening'?20000:state==='transcribing'?30000:60000]);
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));

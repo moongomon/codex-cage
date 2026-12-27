@@ -1,0 +1,4 @@
+9e35d3e0144137d9fdae62912e869136164534d64a169f86438bc9561b6ad49f  wheels/numpy-2.4.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+41b3b92943c7bed291f448e9c7fad4b577c8c2eae30fcfe5a74edf8818493aa6  wheels/opencc_python_reimplemented-0.1.7-py2.py3-none-any.whl
+7b36dccf08068325026bd5424213c531620a2439b0e3486d8846e21a024d7210  wheels/sherpa_onnx-2.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698  wheels/sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl

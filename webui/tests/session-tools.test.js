@@ -71,3 +71,25 @@ test('no hidden recording, unsupported API or synchronous failure can retain a c
   expect(notices).toEqual([speechError('unsupported'),speechError('not-allowed')]);
   expect(voice.active).toBe(false);
 });
+
+import {localDictation,localLabels} from '../public/local-dictation.js';
+test('local dictation ends after a pause, a silent start, or the one-minute sample limit',async()=>{
+  for(const [speech,quiet,expected] of [[6,75,81],[0,500,500],[3001,0,3000]]){
+    const calls=[],stages=[];
+    let capture;
+    const voice=localDictation({scope:()=>0,changed:(_,stage)=>stages.push(stage),
+      async open(_signal,samples){capture=samples},
+      async send(body,lang){calls.push([body.byteLength,lang]);return ''},
+      notify:msg=>expect(msg).toBe(speechError('no-speech')),
+      draft:()=>{throw Error('no transcript expected')}});
+    voice.toggle('zh-TW');await Promise.resolve();
+    for(let i=0;i<speech+quiet;i++)capture(new Float32Array(320).fill(i<speech ? .02 : 0));
+    await Promise.resolve();
+    expect(calls).toEqual([[expected*640,'zh-TW']]);
+    expect(stages).toEqual(['opening','listening','transcribing','idle']);
+  }
+  for(const label of Object.values(localLabels)){
+    expect(translate(label,'zh-CN')).toMatch(/[\u4e00-\u9fff]/);
+    expect(translate(label,'en')).toBe(label);
+  }
+});

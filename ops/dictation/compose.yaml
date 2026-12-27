@@ -1,0 +1,27 @@
+services:
+  dictation:
+    build: .
+    image: local/cage-dictation:1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 4
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 64
+    ulimits:
+      core: 0
+    logging:
+      driver: none
+    labels:
+      traefik.enable: 'false'
+    volumes:
+      - ./model:/model:ro
+    networks:
+      dictation:
+        aliases: [cage-dictation]
+networks:
+  dictation:
+    external: true
+    name: cage-dictation-private

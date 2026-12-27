@@ -12,7 +12,9 @@ Accounts added through the web app or `./cage accounts add` default to **Full ac
 
 When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.
 
-Select the microphone or `/voice` to append speech to the current draft without sending it. Your browser may use an online speech service. If it cannot connect, retry or use system dictation in the text box. Sending the current text, restoring a draft, or switching chats stops dictation and discards late results.
+Select the microphone or `/voice` to append speech to your draft without sending it. Sending text, restoring a draft, or switching chats stops dictation and discards late results.
+
+When the button says **Start local dictation**, the browser records audio and the [Cage host](ops/dictation/README.en.md) transcribes it. Allow microphone access, speak, then pause for about 1.5 seconds or select the microphone again. Each recording lasts up to 60 seconds. Select the microphone during transcription to discard the result. The host does not save recordings or fall back to an external service. Sites without local dictation use browser recognition, which may require an online service.
 
 After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
 

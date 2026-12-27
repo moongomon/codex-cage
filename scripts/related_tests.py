@@ -65,6 +65,7 @@ EXTRA = {
     "live-panel": "session",
     "pcm-capture": "session",
     "dictation": "session",
+    "local-dictation": "session",
     "command-tools": "session",
     "realtime": "session",
     "model-params": "models queue history drafts",
@@ -203,6 +204,7 @@ EXTRA = {
 PYTHON = {
     "delivery_check": (DEPLOY, "test_delivery_check.py"),
     "recovery": ("scripts", "test_recovery.py"),
+    "dictation_service": ("ops/dictation", "test_service.py"),
     "receipts": ("scripts", "test_receipts.py"),
     "ci_groups": ("scripts", "test_ci_groups.py"),
     "plugin_image": ("scripts", "test_plugin_image.py"),
@@ -349,6 +351,9 @@ def plan(paths, scopes, level="related", *, ci=False):
             continue
         if (path.endswith(".md") and path != "scripts/storage-guidance.md") or path.startswith("docs/"):
             continue
+        if path.startswith("ops/dictation/") or path == "webui/public/local-dictation.js":
+            python.add(PYTHON["dictation_service"])
+            scopes.add("session")
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
             python.add(PYTHON["network_retry"])
         if path in ("scripts/shared_home.py", "scripts/accounts.py", "scripts/storage_guidance.py",

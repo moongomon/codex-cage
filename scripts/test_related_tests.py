@@ -218,6 +218,13 @@ class Selection(unittest.TestCase):
         for suite in ("composer-submit-state", "history-drafts", "working-indicator"):
             self.assertIn("bun tests/" + suite + ".e2e.mjs", browser)
 
+    def test_local_dictation(self):
+        for path in ("webui/public/local-dictation.js", "ops/dictation/service.py", "ops/dictation/nginx.conf"):
+            units = " ".join(self.commands(path))
+            self.assertIn("test_service.py", units)
+            self.assertIn("resilience/session.test.js", units)
+            self.assertIn("bun tests/session-tools.e2e.mjs", self.commands(path, level="browser"))
+
     def test_working_layers(self):
         fast = self.commands("webui/public/turn-clock.js", level="fast")
         self.assertEqual(len(fast), 1)

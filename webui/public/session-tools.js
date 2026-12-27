@@ -1,3 +1,4 @@
+import {localDictation,localLabels} from './local-dictation.js';
 import {browserDictation} from './dictation.js';
 import {ui} from './ui-values.js';
 import {watchEditor} from './file-streams.js';
@@ -64,22 +65,29 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
     }finally{receiving=false}
   });
   let prediction,version=0,watched,dismissVoiceError;
-  const recording=browserDictation({
+  const local=document.querySelector('meta[name="cage-dictation"]')?.content==='local';
+  const recording=(local?localDictation:browserDictation)({
     scope:voiceScope,draft,
     notify(message){dismissVoiceError=notify(message,6500)},
-    changed(active){
+    changed(active,stage){
       if(active){dismissVoiceError?.();dismissVoiceError=null}
       const el=document.querySelector('#voiceInput');
-      if(el)el.textContent=active?'Stop recording':'Voice input';
+      if(el)el.textContent=local?localLabels[stage]:active?'Stop recording':'Voice input';
       const mic=document.querySelector('[data-composer-control="dictation"]');
       if(!mic)return;
       mic.setAttribute('aria-pressed',String(active));
-      mic.title=active?'Stop recording':'Start dictation';
+      mic.title=local?localLabels[stage]:active?'Stop recording':'Start dictation';
       mic.setAttribute('aria-label',mic.title);
     }
   });
+  if(local){
+    const mic=document.querySelector('[data-composer-control="dictation"]');
+    if(mic){mic.title=localLabels.idle;mic.setAttribute('aria-label',mic.title)}
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)recording.cancel()});
+  }
   window.addEventListener('pagehide',recording.cancel);
   function voice(){
+    if(local)return recording.toggle(prefs.lang||'zh-CN');
     recording.toggle(window.SpeechRecognition||window.webkitSpeechRecognition,prefs.lang||'zh-CN');
   }
   function settingsControls(container,section){
@@ -89,7 +97,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
       bindPreference('lang',lang);
       const voice=node('label',null,'settings-row settings-select-row');
       const copy=node('span');
-      copy.append(node('strong','Speech recognition language'),node('small','Your browser may use an online speech service. The transcript is added to your draft.'));
+      copy.append(node('strong','Speech recognition language'),node('small',local?'The Cage host transcribes audio locally and adds the text to your draft. Audio is not saved.':'Your browser may use an online speech service. The transcript is added to your draft.'));
       voice.append(copy,lang);
       container.replaceChildren(node('div',plugins.settingsTitle,'settings-section-title settings-section-spaced'),voice,...plugins.settings());
       return;
@@ -149,7 +157,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
       try{await rpc('thread/prediction/request',{threadId:current.id,sourceTurnId:turn.id})}
       catch(error){clearTimeout(prediction?.timer);prediction=null;predicted.textContent=error.message}
     });
-    const mic=button(recording.active?'Stop recording':'Voice input',voice);mic.id='voiceInput';
+    const mic=button(local?localLabels[recording.stage]:recording.active?'Stop recording':'Voice input',voice);mic.id='voiceInput';
     panel.replaceChildren(row(picker,button('刷新',()=>load())),search,actions,row(mic,predict),predicted,info,results);
     let thread,sequence=0,limit=60,syncing=false,failed;
     async function resume(t){

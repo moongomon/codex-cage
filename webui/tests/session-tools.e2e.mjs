@@ -176,3 +176,62 @@ await withPanel(async method=>{
   assert.equal(await mic.getAttribute('aria-pressed'),'false');
   assert.ok(await page.evaluate(()=>window.attempts.slice(2).every(a=>a.aborted)));
 });
+
+// The local installation must work even if the browser's speech API fails.
+// Feed synthetic audio through the browser's actual resampler and worklet.
+let uploads=0;
+await withPanel(async()=>{},async(page,calls)=>{
+  const mic=page.locator('[data-composer-control="dictation"]');
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
+  await page.evaluate(()=>{
+    window.SpeechRecognition=window.webkitSpeechRecognition=class{
+      constructor(){throw Error('Unexpected use of browser recognition')}
+    };
+    const Node=AudioWorkletNode;
+    window.AudioWorkletNode=class extends Node{
+      constructor(...args){
+        super(...args);
+        window.capture=this;
+        this.frames=0;
+        this.port.addEventListener('message',e=>this.frames+=e.data.length);
+      }
+    };
+    navigator.mediaDevices.getUserMedia=async()=>{
+      const ctx=new AudioContext({sampleRate:48000});
+      const source=ctx.createOscillator(),out=ctx.createMediaStreamDestination();
+      source.connect(out);source.start();await ctx.resume();
+      window.audioTest={ctx,track:out.stream.getAudioTracks()[0]};
+      return out.stream;
+    };
+  });
+  await page.fill('#prompt','原文');
+  for(const action of ['processorerror','stop']){
+    await mic.click();
+    await page.waitForFunction(()=>window.capture?.frames>=6400);
+    if(action==='processorerror')await page.evaluate(()=>capture.dispatchEvent(new Event('processorerror')));
+    else{
+      await page.fill('#prompt','保留编辑');
+      await mic.click();
+    }
+    await page.waitForFunction(()=>document.querySelector('[data-composer-control="dictation"]').getAttribute('aria-pressed')==='false');
+    assert.equal(await page.evaluate(()=>audioTest.track.readyState),'ended');
+    await page.evaluate(()=>{window.capture=null;return audioTest.ctx.close()});
+    assert.equal(await page.inputValue('#prompt'),action==='stop'?'保留编辑\n转写 0%':'原文');
+    assert.equal(uploads,action==='stop'?1:0);
+  }
+  assert.equal(await mic.getAttribute('aria-label'),'开始本地听写');
+  assert.ok(!calls.some(c=>c.method==='turn/start'));
+},async(path,request)=>{
+  if(path==='/'){
+    const {readFile}=await import('node:fs/promises');
+    const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
+    return {contentType:'text/html',body:html.replace('<head>','<head><meta name="cage-dictation" content="local">')};
+  }
+  if(path==='/api/dictation'){
+    uploads++;
+    const body=request.postDataBuffer();
+    assert.ok(body.length>=12800&&body.length%2===0&&body.some(n=>n!==0));
+    assert.equal(request.headers()['x-cage-language'],'zh-CN');
+    return {json:{text:' 转写 0% '}};
+  }
+});

@@ -1,6 +1,9 @@
-// A 24 kHz AudioContext resamples microphone input before this processor.
+// The AudioContext resamples to 24 kHz for live calls or 16 kHz for dictation.
 class Capture extends AudioWorkletProcessor{
-  samples=new Float32Array(2048);
+  constructor(options){
+    super();
+    this.samples=new Float32Array(options?.processorOptions?.blockSize||2048);
+  }
   offset=0;
   process(inputs){
     const mono=inputs[0]?.[0];
