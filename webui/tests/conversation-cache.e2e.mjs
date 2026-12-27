@@ -141,6 +141,206 @@ async function scenario(run,expected=[]){
 }
 
 try{
+  for(const outcome of ['confirm','deny','switch','handoff','newer','unversioned']){
+    await scenario(async({page,open,hold,live,history,calls,settled,row,fixture})=>{
+      if(outcome==='unversioned')fixture.topic={...topic,updatedAt:undefined};
+      const list=hold('cage/list'),read=hold('cage/read');
+      await open();
+      const listing=await list.first(),pending=await read.first();
+      await page.fill('#prompt','Draft before sidebar');
+      if(outcome==='switch'){
+        listing.send({type:'codex/notification',payload:{method:'cage/list/partial',
+          params:{requestId:listing.request.params.listKey,data:[other]}}});
+        read.detach();
+        await row('lake').click();
+        await live('Lake answer');
+        await page.fill('#prompt','Different draft');
+        pending.respond();
+        list.release();
+        await settled();
+        assert.equal(await page.inputValue('#prompt'),'Different draft');
+        assert.equal(new URL(page.url()).searchParams.get('thread'),'lake');
+      }else{
+        read.release();
+        await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),pending.request.id);
+        await settled();
+        assert(!await page.evaluate(()=>window.seen.has('Waypoint 119')));
+        if(outcome==='deny'){
+          list.release('No access');
+          await history.locator('.history-load-error').waitFor();
+        }else{
+          if(outcome==='handoff'){
+            fixture.topic={...topic,id:'writer',cageOwner:'beta'};
+            fixture.turns=[reply('new','Fresh reply')];
+          }
+          if(outcome==='newer'||outcome==='unversioned'){
+            fixture.topic={...topic,updatedAt:topic.updatedAt+1};
+            fixture.turns=[reply('new','Fresh reply')];
+          }
+          list.release();
+          await live(outcome==='confirm'?'Waypoint 119':'Fresh reply');
+          assert.equal(await page.inputValue('#prompt'),'Draft before sidebar');
+          assert.equal(calls.filter(c=>c.method==='cage/read').length,outcome==='confirm'?1:2);
+        }
+      }
+      if(outcome!=='confirm')assert(!await page.evaluate(()=>window.seen.has('Waypoint 119')));
+      console.log('PASS direct read overlaps a delayed sidebar and respects '+outcome);
+    });
+  }
+
+  await scenario(async({page,open,hold,live,history,fixture,settled})=>{
+    const head=fixture.topic={...topic,id:'writer'};
+    const prior=Array.from({length:4},(_,i)=>reply('prior-'+i,'Previous '+i));
+    const send=(call,data)=>call.send({type:'rpc/result',id:call.request.id,result:{thread:{...head,...data}}});
+    const latest=reply('latest','Writer reply');
+    let read=hold('cage/read');
+    await open();
+    send(await read.first(),{turns:[latest],cagePriorTurns:0,cagePriorPending:true,cagePriorCursor:0});
+    await live('Writer reply');
+    assert.equal(await history.locator('.load-older').count(),1);
+    await page.fill('#prompt','Keep this draft');
+    read=hold('cage/read');
+    // Same full refresh as after editing the latest prompt in a handed-off thread.
+    const opened=page.evaluate(()=>{
+      const {state,openThread}=window.__codexWebuiDebug;
+      return openThread(state.active.id,state.active,false,true);
+    });
+    const full=await read.first();
+    assert.equal(full.request.params.cageRecent,false);
+    send(full,{turns:[...prior,latest],cagePriorTurns:prior.length,cageActivityMissing:false});
+    assert(await opened);
+    await settled();
+    assert.equal(await history.locator('.load-older').count(),0);
+    assert.equal(await page.inputValue('#prompt'),'Keep this draft');
+    assert.equal(new URL(page.url()).searchParams.get('thread'),'trail');
+    assert.deepEqual(await history.locator('.message-text').allInnerTexts(),[...prior,latest].map(t=>t.items[0].text));
+    console.log('PASS a complete reread after handoff retires previous page cursors');
+  });
+
+  await scenario(async({page,open,hold,live,history,settled})=>{
+    const prior=Array.from({length:100},(_,i)=>reply('prior-'+i,'Previous '+i));
+    const send=(call,data)=>call.send({type:'rpc/result',id:call.request.id,result:{thread:{...topic,...data}}});
+    const latest=reply('latest','Writer reply');
+    let read=hold('cage/read');
+    await open();
+    send(await read.first(),{turns:[latest],cagePriorTurns:0,cagePriorPending:true,cagePriorCursor:0});
+    await live('Writer reply');
+    read=hold('cage/read');
+    await history.locator('.load-older').click();
+    send(await read.first(),{turns:prior.slice(-3),cagePriorTurns:3,cageActivityMissing:true,cagePriorPending:true,cagePriorCursor:3});
+    await live('Previous 97');
+    read=hold('cage/read');
+    await page.locator('#sharedHistoryNotice button').click();
+    const retry=await read.first();
+    assert.equal(retry.request.params.retryActivity,true);
+    send(retry,{turns:[...prior,latest],cagePriorTurns:prior.length,cageActivityMissing:false});
+    await page.locator('#sharedHistoryNotice button').waitFor({state:'hidden'});
+    await settled();
+    const visible=history.locator('.message-text');
+    assert.deepEqual(await visible.allInnerTexts(),[...prior.slice(-19),latest].map(t=>t.items[0].text));
+    for(let i=0;i<5;i++)await history.locator('.load-older').click();
+    assert.equal(await history.locator('.load-older').count(),0);
+    assert.deepEqual(await visible.allInnerTexts(),[...prior,latest].map(t=>t.items[0].text));
+    console.log('PASS retrying an offline page keeps the visible window bounded and all previous messages reachable');
+  });
+
+  await scenario(async({page,open,hold,live,fixture,history,calls,settled})=>{
+    const n=320;
+    const turn=reply('batch','Long turn complete');
+    turn.items.unshift(...Array.from({length:n},(_,i)=>({
+      id:'cmd-'+i,type:'commandExecution',status:'completed',command:'echo row-'+i,
+      aggregatedOutput:'result '+i+'\n'+'x'.repeat(2048)
+    })));
+    fixture.turns=[turn];
+    const read=hold('cage/read'),sync=hold('thread/turns/list');
+    await open();
+    const first=await read.first();
+    assert.equal(first.request.params.cageWindow,true);
+    await page.evaluate(()=>{
+      const original=Element.prototype.querySelectorAll;
+      window.scanned=0;
+      Element.prototype.querySelectorAll=function(selector){
+        const rows=original.call(this,selector);
+        if(selector==='.activity-item')window.scanned+=rows.length;
+        return rows;
+      };
+    });
+    read.release();
+    await live('Long turn complete');
+    const poll=await sync.first();
+    sync.detach();
+    poll.send({type:'rpc/result',id:poll.request.id,result:{data:[turn]}});
+    await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),poll.request.id);
+    await settled();
+    assert.equal(await page.evaluate(()=>window.scanned),n);
+    assert.equal(await history.locator('.activity-item').count(),n);
+    assert.equal(await history.locator('.command-shell').count(),0);
+    await history.locator('.activity-summary').click();
+    const row=history.locator('[data-item-id="cmd-190"]');
+    await row.press('Enter');
+    const output=history.locator('[data-item-id="cmd-190"] + .activity-output pre');
+    await output.waitFor();
+    assert.equal(await output.textContent(),turn.items[190].aggregatedOutput);
+    assert.equal(await history.locator('.command-shell').count(),1);
+    assert.equal(calls.filter(c=>c.method==='cage/read').length,1);
+    console.log('PASS dense history scans each command once and materializes only the expanded shell');
+  });
+
+  await scenario(async({page,open,live,hold,row,history,calls})=>{
+    await open();
+    await live('Waypoint 119');
+    let read=hold('cage/read');
+    await row('lake').click();
+    await page.fill('#prompt','Preserve across reconnects');
+    for(let i=0;i<2;i++){
+      const pending=await read.first();
+      pending.send({type:'bridge/status',status:'disconnected'});
+      read.release('Disconnected');
+      await history.locator('.history-load-error').waitFor();
+      read=hold('cage/read');
+      pending.send({type:'bridge/status',status:'connected'});
+    }
+    await read.first();
+    read.release();
+    await live('Lake answer');
+    assert.equal(await page.inputValue('#prompt'),'Preserve across reconnects');
+    assert.equal(calls.filter(c=>c.method==='cage/read'&&c.params.threadId==='lake').length,3);
+    console.log('PASS repeated disconnects resume the interrupted read without sending the draft');
+  });
+
+  await scenario(async({page,fixture,open,live,hold,history,settled})=>{
+    const rows=Array.from({length:42},(_,i)=>reply('t'+i,'Writer '+i));
+    fixture.topic={...topic,status:{type:'active'}};
+    const result=(slice,revision='one')=>({thread:{...fixture.topic,turns:slice,cageDigest:revision,
+      cageActivityRevision:revision,cageWriterCursor:slice[0].id==='t0'?null:slice[0].id,cagePriorTurns:0}});
+    const answer=(call,data)=>call.send({type:'rpc/result',id:call.request.id,result:data});
+    let read=hold('cage/read');
+    await open('beta');
+    const initial=await read.first();
+    read=hold('cage/read');
+    answer(initial,result(rows.slice(21,41)));
+    const poll=await read.first();
+    assert.equal(poll.request.params.writerFrom,'t21');
+    await live('Writer 40');
+    read=hold('cage/read');
+    await history.locator('.load-older').click();
+    const older=await read.first();
+    assert.equal(older.request.params.writerBefore,'t21');
+    answer(older,result(rows.slice(0,21)));
+    await live('Writer 1');
+    await page.fill('#prompt','Keep the draft');
+    read=hold('cage/read');
+    answer(poll,result(rows.slice(21),'two'));
+    const refresh=await read.first();
+    assert.equal(refresh.request.params.writerFrom,'t0');
+    answer(refresh,result(rows,'two'));
+    await live('Writer 41');
+    await settled();
+    assert.deepEqual(await history.locator('.message-text').allInnerTexts(),rows.slice(1).map(t=>t.items[0].text));
+    assert.equal(await page.inputValue('#prompt'),'Keep the draft');
+    console.log('PASS a delayed writer poll cannot shrink a window expanded while it was pending');
+  });
+
   for(const phase of ['list','read']){
     await scenario(async({page,fixture,hold,history,open,live,preview,calls,row,message,settled})=>{
       const table=['| Column '.repeat(12)+'|','| --- '.repeat(12)+'|','| 数据 '.repeat(12)+'|'].join('\n');

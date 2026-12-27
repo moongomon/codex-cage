@@ -749,3 +749,157 @@ fault('the HTTP fallback decodes split UTF-8 batches and rejects cross-request o
     check.deepEqual((await pending).data,[row]);
   }
 });
+
+import {olderPage,hasEarlier} from '../../public/history-reader.js';
+
+// Real SQLite links with independent expected rows. Each switch freezes
+// all earlier text. Forking changes the logical root, never the old tail.
+function linkedPages(widths,{fork=-1,foreign=false,path=':memory:'}={}){
+  const profiles=new Map(['a','b','viewer'].map(id=>[id,{id,shared:true}]));
+  const owner=i=>i%2?'b':'a',key=i=>i===fork?'branch':'t'+i;
+  const expected=[],calls=[],workers=new Map();
+  const flags={};
+  const call=async(p,method,args)=>{
+    const id=args.threadId;
+    calls.push({id,method});
+    const data=workers.get(id);
+    check.equal(p.id,data.owner);
+    if(flags.offline===id)throw Error('offline');
+    if(method==='thread/turns/list'){
+      flags.afterPage?.();
+      return {data:data.turns};
+    }
+    check.equal(method,'thread/read');
+    return {thread:{id,cwd:'/workspace/test',originator:'codex-webui',updatedAt:10,status:{type:'idle'},
+      turns:args.cageRecent||args.includeTurns?data.turns:[]}};
+  };
+  const open=()=>new Conversations(profiles,call,path);
+  let hub=open(),prior=[],base=null;
+  const add=(i,n)=>{
+    const turns=Array.from({length:n},(_,j)=>{
+      const id=i+'-'+j;
+      expected.push(id);
+      return {id,status:'completed',items:[{id:'answer-'+id,type:'agentMessage',text:id},
+        {type:'reasoning',summary:'hidden'}]};
+    });
+    workers.set(key(i),{owner:owner(i),turns});
+    return turns;
+  };
+  widths.forEach((n,i)=>{
+    if(i===fork){
+      hub.db.query('INSERT INTO fork_history VALUES(?,?,0)').run('branch','t'+i);
+      base=null;
+    }
+    for(const {id} of add(i,n))prior.push({id:'shared-'+id,status:'completed',
+      items:[{type:'agentMessage',id:'shared-'+id+'-0',text:id,sharedHistory:true}]});
+    const value=hub.encodeHistory(base,prior);
+    hub.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,0)').run(key(i),'t'+(i+1),
+      i>=fork&&fork>=0?'branch':'t0',owner(i),owner(i+1),'fixture',value);
+    base={history:JSON.stringify(prior)};
+  });
+  const end=widths.length;
+  add(end,1);
+  const viewer=profiles.get(foreign?'viewer':owner(end));
+  const params={threadId:'t'+end,owner:owner(end),includeActivity:true,cageRecent:true,cageWindow:true};
+  const rpc=async(method,p)=>{
+    const response=await hub.dispatch(viewer,{method,id:1,params:p});
+    if(response.type==='rpc/error')throw Error(response.error);
+    return response.result;
+  };
+  return {params,profiles,calls,flags,expected,rpc,read:async()=> (await rpc('cage/read',params)).thread,
+    restart(){hub.db.close();hub=open()},close(){hub.db.close()}};
+}
+
+async function prependPage(f,thread){
+  const {older,changes}=await olderPage(f.rpc,thread);
+  Object.assign(thread,changes);
+  thread.turns=older.concat(thread.turns);
+}
+function checkPage(f,thread){
+  const ids=thread.turns.map(t=>t.items[0].text);
+  check.deepEqual(ids,f.expected.slice(-ids.length));
+  check.equal(hasEarlier(thread),ids.length<f.expected.length);
+  check.equal(thread.cagePriorTurns,ids.length-1);
+  check.ok(!JSON.stringify(thread.turns.filter(t=>t.id.startsWith('shared-'))).includes('hidden'));
+}
+
+generated('shared history paging preserves every turn across fork positions and mixed delta boundaries',
+  fc.tuple(fc.array(fc.integer({min:1,max:6}),{minLength:5,maxLength:16}),fc.nat(50),fc.boolean()),
+  async([widths,k,foreign])=>{
+    const f=linkedPages(widths,{fork:1+k%(widths.length-1),foreign});
+    try{
+      const thread=await f.read();
+      check.equal(thread.cageRoot,'branch');
+      check.deepEqual([...new Set(f.calls.map(c=>c.id))],[f.params.threadId]);
+      checkPage(f,thread);
+      for(let i=0;hasEarlier(thread);i++){
+        check.ok(i<widths.length);
+        f.calls.length=0;
+        await prependPage(f,thread);
+        check.ok(new Set(f.calls.map(c=>c.id)).size<=4);
+        checkPage(f,thread);
+      }
+      check.equal(thread.turns.length,f.expected.length);
+    }finally{f.close()}
+  });
+
+rules('history window graph: interrupted pages, rejected cursors and repeated reads never advance without acknowledgement',
+  ()=>traverse('head',['head','middle','complete'],['load','lost','invalid','reopen'],async(trace,step)=>{
+    const f=linkedPages([1,1,1,1,1,1]);
+    try{
+      let thread=await f.read(),state='head';
+      for(const action of trace){
+        const from=state,before=JSON.stringify(thread);
+        if(action==='reopen'){
+          thread=await f.read();
+          state='head';
+        }else if(action==='invalid'){
+          await check.rejects(olderPage(f.rpc,{...thread,cagePriorCursor:-1}));
+        }else if(state==='complete'){
+          await check.rejects(olderPage(f.rpc,thread),/开头/);
+        }else if(action==='lost'){
+          await check.rejects(olderPage(async(...args)=>{await f.rpc(...args);throw Error('lost')},thread),/lost/);
+        }else{
+          await prependPage(f,thread);
+          state=from==='head'?'middle':'complete';
+        }
+        if(['invalid','lost'].includes(action))check.equal(JSON.stringify(thread),before);
+        checkPage(f,thread);
+        check.equal(thread.turns.length,{head:1,middle:4,complete:7}[state]);
+        step({action,from,to:state});
+      }
+    }finally{f.close()}
+  },{pairs:true}));
+
+fault('shared history survives worker loss, two database reopens and revocation during a page',()=>temporary(async dir=>{
+  for(const foreign of [false,true]){
+    const f=linkedPages([1,1,1,1,1,1,1,1],{foreign,path:dir+'/pages-'+foreign});
+    try{
+      const thread=await f.read();
+      f.flags.offline='t7';
+      await prependPage(f,thread);
+      check.ok(thread.cageActivityMissing);
+      checkPage(f,thread);
+      f.restart();
+      delete f.flags.offline;
+      const b=f.profiles.get('b');
+      f.flags.afterPage=()=>{b.shared=false};
+      if(foreign){
+        const before=JSON.stringify(thread);
+        await check.rejects(prependPage(f,thread));
+        check.equal(JSON.stringify(thread),before);
+      }else{
+        b.shared=false;
+        await prependPage(f,thread);
+        checkPage(f,thread);
+      }
+      b.shared=true;
+      delete f.flags.afterPage;
+      f.restart();
+      while(hasEarlier(thread))await prependPage(f,thread);
+      checkPage(f,thread);
+      check.equal(thread.turns.length,9);
+      check.equal((await f.read()).turns.length,1);
+    }finally{f.close()}
+  }
+}));

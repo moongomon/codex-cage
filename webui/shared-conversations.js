@@ -234,7 +234,7 @@ export class Conversations {
     return delta.length<full.length?delta:full;
   }
 
-  expandHistory(link){
+  expandHistory(link,parsed=false){
     const segments=[],seen=new Set();
     let row=link;
     while(true){
@@ -242,7 +242,7 @@ export class Conversations {
       seen.add(row.target);
       const part=JSON.parse(row.history);
       if(Array.isArray(part)){
-        if(!segments.length)return row.history;
+        if(!segments.length)return parsed?part:row.history;
         for(const segment of segments.reverse()){
           if(segment.start!==part.length)throw Error(stale);
           for(const turn of segment.tail)part.push(turn);
@@ -250,7 +250,7 @@ export class Conversations {
         }
         const full=JSON.stringify(part);
         if(createHash('sha256').update(full).digest('hex')!==segments.at(-1).digest)throw Error(stale);
-        return full;
+        return parsed?part:full;
       }
       if(part?.version!==1||!Array.isArray(part.tail))throw Error(stale);
       segments.push(part);
@@ -260,7 +260,11 @@ export class Conversations {
 
   previous(id,summary=false) {
     const base=this.db.query('SELECT base,needs_context FROM fork_history WHERE child=?').get(id);
-    const fields=summary?"source,owner,target,root,next,title,pending,coalesce(json_extract(history,'$.count'),json_array_length(history)) AS count":'*';
+    // Walking past an already displayed segment needs only its ancestry.
+    // SQLite JSON functions would parse each full historical snapshot again.
+    const head='source,owner,target,root,next,title,pending';
+    const fields=summary==='head'&&!base?head:summary?
+      head+",coalesce(json_extract(history,'$.count'),json_array_length(history)) AS count":'*';
     const link=this.db.query('SELECT '+fields+' FROM links WHERE target=?').get(base?.base||id);
     if(link&&!summary)link.history=this.expandHistory(link);
     if(!base)return link;
@@ -477,11 +481,31 @@ export class Conversations {
     return {thread:latest,visible,display,readState};
   }
 
-  async restoreActivities(profile,link,prior,budget,retry,paged=false){
+  async restoreActivities(profile,link,prior,budget,retry,paged=false,window=null){
     // Walk only the recorded predecessor chain. Older installations already
     // have these links and text snapshots, so no database migration is needed.
     const segments=[],seen=new Set();
     let end=prior.length,missing=false;
+    // Cursors count whole immutable predecessor segments, not visible
+    // turns. An offline source can omit activity-only turns on one read
+    // and recover on the next. Never use a client-supplied source ID.
+    let skipped=0;
+    if(window){
+      if(!Number.isSafeInteger(window.skip)||window.skip<0)throw Error(stale);
+      while(skipped<window.skip){
+        if(!link||seen.has(link.source))throw Error(stale);
+        seen.add(link.source);
+        const root=link.originRoot||link.root;
+        skipped++;
+        link=this.previous(link.source,skipped===window.skip?true:'head');
+        if(!link||link.root!==root)throw Error(stale);
+      }
+      if(skipped){
+        end=link.count;
+        if(!Number.isSafeInteger(end)||end<=0||end>prior.length)throw Error(stale);
+      }
+    }
+    const last=end;
     while(link&&end>0){
       if(seen.has(link.source))throw Error(stale);
       seen.add(link.source);
@@ -491,6 +515,7 @@ export class Conversations {
       segments.push({source:link.source,owner:link.owner,stored:prior.slice(start,end)});
       end=start;
       link=before;
+      if(window&&(segments.length>=3||last-end>=20))break;
     }
     // Bound concurrent reads when the user has switched accounts many times.
     // A cold worker may take longer than the initial display budget.
@@ -540,7 +565,8 @@ export class Conversations {
         return {...turn,cageFileOwner:segment.owner,...(sharedDirectory(cwd)?{cageFileCwd:cwd}:{})};
       });
     });
-    return {turns,missing};
+    const next=window&&link&&end>0?skipped+segments.length:null;
+    return {turns,missing,next};
   }
 
   writer(profile,threadId,owner){
@@ -577,9 +603,43 @@ export class Conversations {
       cageRoot:link?.root||id,cageShared:shareable(thread)}};
   }
 
-  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false},handoff=false) {
+  snapshot(link){
+    const row=this.db.query('SELECT * FROM links WHERE target=?').get(link.target);
+    if(!row||row.root!==(link.originRoot||link.root))throw Error(stale);
+    return this.expandHistory(row,true);
+  }
+
+  async priorPage(profile,source,id,skip){
+    // Reauthorize the writer on every page. The native tail stays in the
+    // browser and can keep receiving events while this page is in flight.
+    const {thread}=await this.call(source,'thread/read',{threadId:id,includeTurns:false});
+    const check=()=>{
+      if(thread.id!==id||!shareable(thread)||this.source(profile,source.id)!==source||this.successor(id))throw Error(stale);
+    };
+    check();
+    const link=this.previous(id,'head');
+    if(!link||link.next!==source.id)throw Error(stale);
+    // The local writer owns its saved snapshot even if an old worker
+    // goes offline. A viewer or branch must still have all contributors.
+    const authorize=()=>{
+      check();
+      if(profile!==source||link.originRoot)this.checkContributors(profile,link);
+    };
+    authorize();
+    const prior=this.snapshot(link);
+    const page=await this.restoreActivities(profile,link,prior,{left:2_000_000},false,true,{skip});
+    authorize();
+    if(this.previous(id,'head')?.target!==link.target)throw Error(stale);
+    return {thread:{id,cageRoot:link.root,cageOwner:source.id,turns:page.turns,cagePriorTurns:page.turns.length,
+      cageActivityMissing:page.missing,cagePriorPending:page.next!==null,cagePriorCursor:page.next}};
+  }
+
+  async read(profile,{threadId,owner,includeActivity=false,retryActivity=false,cageRecent=false,loadPrior=false,
+    cageWindow=false,priorSkip=0,writerBefore,writerFrom},handoff=false) {
     const {id,source}=this.writer(profile,threadId,owner);
     const paged=cageRecent===true&&!handoff;
+    const windowed=paged&&cageWindow===true&&includeActivity===true&&retryActivity!==true;
+    if(windowed&&loadPrior===true)return this.priorPage(profile,source,id,priorSkip);
     const budget={left:2_000_000,handoff};
     const preview=paged&&source.id!==profile.id
       ?await this.preview(profile,source,id,includeActivity===true?budget:null):null;
@@ -587,18 +647,23 @@ export class Conversations {
       ?{threadId:id,cageRecent:true}:{threadId:id,includeTurns:true});
     if(paged&&this.successor(id))throw Error(stale);
     if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
-    const deferPrior=paged&&!preview&&t.olderCursor&&loadPrior!==true;
     this.recoverFork(source,t);
-    const link=this.previous(id,!!deferPrior);
+    // A short tail after an account switch used to trigger a replay of
+    // every previous worker. Keep small chats together, defer long chains
+    // even when the writer has only one turn. A foreign writer still
+    // needs the complete immutable text to compute the delivery revision.
+    const link=this.previous(id,'head');
     if(link&&link.next!==source.id)throw Error(stale);
-    if(link?.originRoot)this.checkContributors(profile,link);
-    if(source.id!==profile.id){
-      this.checkContributors(profile,link);
-      if(this.source(profile,source.id)!==source)throw Error(stale);
-    }
+    if(link?.originRoot||source!==profile)this.checkContributors(profile,link);
+    if(this.source(profile,source.id)!==source)throw Error(stale);
     if(handoff&&t.turns.some(turn=>turn.status==='inProgress'))throw Error(busy);
-    const deferred=!!(link&&deferPrior);
-    const prior=link&&!deferred?JSON.parse(link.history):[];
+    const tail=preview?.display??t.turns;
+    let deferred=!!(link&&paged&&!preview&&t.olderCursor&&loadPrior!==true);
+    if(link&&windowed&&!deferred&&tail.length){
+      const {count}=this.previous(id,true);
+      deferred=count>3||count+tail.length>20;
+    }
+    const prior=link&&(!deferred||preview)?this.snapshot(link):[];
     if(link?.pending===1){
       const accepted=t.turns.find(turn=>turn.items?.some(item=>item.type==='userMessage'));
       if(accepted)this.db.transaction(()=>this.auto.confirm(link.source,id,source.id,accepted))();
@@ -618,20 +683,44 @@ export class Conversations {
       Object.assign(thread,{cageDigest:digest,cageCount:count,cageHistoryBytes:bytes,cageHistoryLimit:historyLimit});
     }
     if(readState)thread.readState=source.id===profile.id?readState:sharedReceipt(readState);
-    if(deferred){
+    if(includeActivity===true&&(link||source!==profile)){
+      let latest=source===profile?t.turns:preview?.display??displayTurns(t.turns,turns.slice(prior.length),budget);
+      if(source!==profile){
+        thread.cageActivityRevision=createHash('sha256').update(JSON.stringify(latest)).digest('hex');
+        // Sign the complete writer revision before slicing the wire response.
+        if(windowed){
+          // The sidebar may arrive after a direct link has started reading.
+          thread.updatedAt=t.updatedAt;
+          const end=writerBefore===undefined?latest.length:latest.findIndex(turn=>turn.id===writerBefore);
+          if(writerBefore!==undefined&&end<=0)throw Error(stale);
+          const from=writerFrom===undefined?-1:latest.findIndex(turn=>turn.id===writerFrom);
+          // A foreign revision requires a full native scan. On explicit
+          // expansion return the rest of this writer once, then paginate
+          // it locally instead of rescanning the revision every 20 turns.
+          const recent=Math.max(0,end-20);
+          const start=writerBefore!==undefined?0:from>=0?Math.min(from,recent):recent;
+          latest=latest.slice(start,end);
+          thread.cageWriterCursor=start?latest[0].id:null;
+        }
+      }
+      if(deferred){
+        thread.turns=latest;
+        thread.cagePriorPending=true;
+        thread.cagePriorTurns=0;
+        if(windowed)thread.cagePriorCursor=0;
+      }else{
+        const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true,paged);
+        if(paged){
+          if(this.successor(id)||this.source(profile,source.id)!==source)throw Error(stale);
+          if(source!==profile||link?.originRoot)this.checkContributors(profile,link);
+        }
+        thread.turns=restored.turns.concat(latest);
+        thread.cageActivityMissing=restored.missing;
+        thread.cagePriorTurns=restored.turns.length;
+      }
+    }else if(deferred){
       thread.cagePriorPending=true;
       thread.cagePriorTurns=0;
-    }else if(includeActivity===true&&(link||source.id!==profile.id)){
-      const latest=source.id===profile.id?t.turns:preview?.display??displayTurns(t.turns,turns.slice(prior.length),budget);
-      const restored=await this.restoreActivities(profile,link,prior,budget,retryActivity===true,paged);
-      if(paged){
-        if(this.successor(id)||this.source(profile,source.id)!==source)throw Error(stale);
-        if(source.id!==profile.id)this.checkContributors(profile,link);
-      }
-      thread.turns=restored.turns.concat(latest);
-      thread.cageActivityMissing=restored.missing;
-      thread.cagePriorTurns=restored.turns.length;
-      if(source.id!==profile.id)thread.cageActivityRevision=createHash('sha256').update(JSON.stringify(latest)).digest('hex');
     }
     return {thread};
   }

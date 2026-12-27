@@ -22,6 +22,15 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_shared_history_windows(self):
+        for path in ("shared-conversations.js", "public/history-reader.js", "public/command-tools.js"):
+            plan = selector.plan(["webui/" + path], [], ci=True)
+            args = [arg for _, cmd in plan for arg in cmd]
+            for suite in ("./tests/history-reader.test.js", "./tests/resilience/history.test.js",
+                          "tests/conversation-cache.e2e.mjs"):
+                self.assertEqual(args.count(suite), 1)
+        self.assertIn("activitysummary", selector.HINTS["history"])
+
     def test_cached_history(self):
         for path in ("public/auth-bootstrap.js", "public/conversation-scroll.js",
                      "public/conversation-cache.js", "public/history-preview.js",

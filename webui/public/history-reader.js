@@ -1,18 +1,50 @@
 import {ui} from './ui-values.js';
+export const hasEarlier=thread=>!!(thread.olderCursor||thread.cageWriterCursor||thread.cagePriorPending);
+
 // Return an older page without touching the live thread until its owner
 // has checked that the user is still looking at the same conversation.
 export async function olderPage(rpc,thread){
   const cursor=thread.olderCursor;
+  if(thread.cageWriterCursor){
+    const {thread:page}=await rpc('cage/read',{threadId:thread.id,owner:thread.cageOwner,
+      cageRecent:true,cageWindow:true,includeActivity:true,writerBefore:thread.cageWriterCursor});
+    if(page.id!==thread.id||page.cageOwner!==thread.cageOwner||page.cageRoot!==thread.cageRoot||
+      page.cageDigest!==thread.cageDigest||page.cageActivityRevision!==thread.cageActivityRevision||
+      !Object.hasOwn(page,'cageWriterCursor')||!page.turns.length||page.cagePriorTurns!==0||
+      page.cageWriterCursor&&page.cageWriterCursor!==page.turns[0].id)
+      throw Error('交接记录已变化，请重新打开会话');
+    const ids=new Set(thread.turns.map(turn=>turn.id));
+    for(const turn of page.turns){
+      if(ids.has(turn.id))throw Error('分页游标重复');
+      ids.add(turn.id);
+    }
+    return {older:page.turns,changes:{cageWriterCursor:page.cageWriterCursor}};
+  }
   if(!cursor){
     if(!thread.cagePriorPending)throw Error('已经到达会话开头');
     const {thread:prior}=await rpc('cage/read',{
-      threadId:thread.id,owner:thread.cageOwner,cageRecent:true,loadPrior:true,includeActivity:true
+      threadId:thread.id,owner:thread.cageOwner,cageRecent:true,loadPrior:true,includeActivity:true,
+      ...(thread.cagePriorCursor!=null?{cageWindow:true,priorSkip:thread.cagePriorCursor}:{})
     });
     if(prior.id!==thread.id||prior.cageOwner!==thread.cageOwner||prior.cageRoot!==thread.cageRoot||
       !Number.isSafeInteger(prior.cagePriorTurns)||prior.cagePriorTurns<0||prior.cagePriorTurns>prior.turns.length)
       throw Error('交接记录已变化，请重新打开会话');
-    return {older:prior.turns.slice(0,prior.cagePriorTurns),changes:{
-      cagePriorPending:false,cageActivityMissing:prior.cageActivityMissing,cagePriorTurns:prior.cagePriorTurns
+    if(prior.cagePriorPending&&(!Number.isSafeInteger(prior.cagePriorCursor)||prior.cagePriorCursor<=thread.cagePriorCursor))
+      throw Error('分页游标重复');
+    let older=prior.turns.slice(0,prior.cagePriorTurns);
+    // A gateway rollback can return the whole prefix mid-pagination.
+    // Only discard an exact overlap with the already displayed suffix.
+    if(thread.cagePriorCursor>0&&!Object.hasOwn(prior,'cagePriorCursor')){
+      const loaded=thread.turns.slice(0,thread.cagePriorTurns);
+      const start=older.length-loaded.length;
+      if(start<0||loaded.some((turn,i)=>turn.id!==older[start+i].id))
+        throw Error('交接记录已变化，请重新打开会话');
+      older=older.slice(0,start);
+    }
+    return {older,changes:{
+      cagePriorPending:!!prior.cagePriorPending,cagePriorCursor:prior.cagePriorCursor,
+      cageActivityMissing:!!(thread.cageActivityMissing||prior.cageActivityMissing),
+      cagePriorTurns:(thread.cagePriorTurns||0)+older.length
     }};
   }
   const result=await rpc('thread/turns/list',{threadId:thread.id,cursor,limit:20,sortDirection:'desc',itemsView:'full'});

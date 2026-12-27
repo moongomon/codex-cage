@@ -358,3 +358,37 @@ test('a delayed transcript cannot acknowledge a newer reply',()=>{
   expect(r.read(t,true,'3')).toBe(true);
   expect(r.unread(t)).toBe(false);
 });
+
+test('a long foreign writer sends only the recent window, preserves delivery proof and scans at most once more on expansion',async()=>{
+  const {service,b,calls,params,rows}=fixture();
+  try{
+    const {thread:full}=await service.read(b,{...params,cageRecent:false});
+    calls.length=0;
+    const {thread}=await service.read(b,{...params,cageWindow:true});
+    expect(thread.updatedAt).toBe(1);
+    expect(thread.cageDigest).toBe(full.cageDigest);
+    expect(thread.cageHistoryBytes).toBe(full.cageHistoryBytes);
+    expect(thread.cageActivityRevision).toBe(full.cageActivityRevision);
+    expect(thread.turns).toEqual(full.turns.slice(-20));
+    const {older,changes}=await olderPage((_,p)=>service.read(b,p),thread);
+    expect(older.concat(thread.turns)).toEqual(full.turns);
+    expect(changes.cageWriterCursor).toBeNull();
+    expect(calls.filter(c=>c.limit).length).toBe(2*Math.ceil(rows.length/20));
+    rows[0].items[0].content[0].text='changed since open';
+    await expect(olderPage((_,p)=>service.read(b,p),thread)).rejects.toThrow(/变化/);
+    expect(thread.turns).toEqual(full.turns.slice(-20));
+    await expect(olderPage(()=>({thread:full}),thread)).rejects.toThrow(/变化/);
+  }finally{service.db.close()}
+});
+
+test('a legacy prefix after gateway rollback must match already displayed handoffs',async()=>{
+  const previous=turns(7),thread={id:'t',cageRoot:'root',cageOwner:'a',cagePriorTurns:3,
+    cagePriorPending:true,cagePriorCursor:3,turns:[...previous.slice(-3),{id:'current'}]};
+  const rpc=async()=>({thread:{id:'t',cageRoot:'root',cageOwner:'a',turns:previous,cagePriorTurns:7}});
+  const {older,changes}=await olderPage(rpc,thread);
+  expect(older.concat(thread.turns).map(t=>t.id)).toEqual([...previous.map(t=>t.id),'current']);
+  expect(changes.cagePriorTurns).toBe(7);
+  expect(changes.cagePriorPending).toBe(false);
+  previous[4]={id:'other'};
+  await expect(olderPage(rpc,thread)).rejects.toThrow(/变化/);
+});

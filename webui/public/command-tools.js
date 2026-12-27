@@ -1,3 +1,4 @@
+import {hasEarlier} from './history-reader.js';
 import {ui} from './ui-values.js';
 import {node,field,button,row,labeled,skeleton} from './panel-kit.js';
 import {messages,serialize} from './session-tools.js';
@@ -97,7 +98,7 @@ export function exportConversation(thread,rpc,owner){
 export async function copyReply(thread,rpc,owner,live,toast){
   const latest=t=>messages(t).findLast(m=>m.role==='Codex')?.text;
   let text=latest(thread);
-  if(!text&&(thread.olderCursor||thread.cagePriorPending))text=latest(await readConversation(thread,rpc,owner,live));
+  if(!text&&hasEarlier(thread))text=latest(await readConversation(thread,rpc,owner,live));
   if(!live())return;
   if(!text)return toast('当前会话还没有回复');
   try{await navigator.clipboard.writeText(text);toast('已复制最新回复')}
