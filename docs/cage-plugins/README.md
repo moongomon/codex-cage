@@ -2,6 +2,8 @@
 
 [English](README.en.md) | [清单](v1/memory.manifest.json) | [配置](v1/memory.config.json) | [类型](v1/contract.d.ts) | [修改请求](v1/example.configure.json)
 
+[隐私脱敏插件](redaction.md)提供规则设置、预览和检查记录。工作站独立执行两道检查，默认仅预览。
+
 **实现进度**　[工作站宿主](../../webui/cage-plugins.js)加载随版本发布的[记忆插件](../../webui/plugins/memory/memory-plugin.js)。`cage.memory` 已实现全部七个 v1 动作。[浏览器客户端](../../webui/public/plugin-client.js)通过[记忆操作适配器](../../webui/plugins/memory/memory-operations.js)管理设置、分页、增删改、回执与回顾作业。插件同时注册召回、采集、历史失效、学习和 MCP 服务。旧版 `host/memory` 共用同一适配器和存储。缺少必要版本或目标信息的旧写请求需要刷新。
 
 目录项的 `configurable: true` 表示当前没有可用操作时仍可修改配置。记忆中心和斜杠命令分别携带 `source` 值 `center` 和 `remember`，仅用于追加校验，不能赋予权限。按候选原范围保存时省略全部三个目标字段，事务核对用户看到的数据版本后从库内取回原范围和目标。主动改范围时重新验证目标。

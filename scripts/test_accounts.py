@@ -18,6 +18,13 @@ class Accounts(unittest.TestCase):
                            'CAGE_HOME':'/fixture/user','CAGE_WORKSPACE':'/fixture/project','CAGE_BROWSER':'/fixture/chromium'}))
         self.rows=[{'id': 'default','name': 'Default','secret': 'a'*64},{'id': 'work','name': 'Work','secret': 'b'*64,'port': 4002}]
 
+    def test_protection_requirement_is_shared_by_the_gateway_and_workers(self):
+        for route in ('chatgpt','api','unknown'):
+            self.base['services'][PRIMARY]['environment']['CAGE_REDACTION']=route
+            services=build(self.base,self.rows)['services']
+            for name in ('account-hub',PRIMARY,'worker-work'):
+                self.assertEqual(services[name]['environment']['CAGE_REDACTION'],route)
+
     def test_email_is_a_route_only(self):
         email='8.Work+tag@example.test'
         self.rows[1].update(id=email)

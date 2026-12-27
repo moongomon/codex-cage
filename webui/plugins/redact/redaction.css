@@ -1,0 +1,14 @@
+#redactSettings .redact-body{display:grid;gap:12px;min-width:0;padding:10px 0}
+#redactSettings details{min-width:0}
+#redactSettings summary,.redact-checks summary{cursor:pointer;font-weight:500}
+#redactSettings label:not(.tool-field){display:flex;align-items:center;gap:8px;margin:8px 0}
+#redactSettings input[type=checkbox]{width:16px;height:16px;flex-shrink:0}
+#redactSettings :is(textarea,input:not([type=checkbox]),select){max-width:100%;min-width:0;width:100%}
+#redactSettings textarea{min-height:68px;resize:vertical}
+#redactSettings :is(pre,bdi),.redact-stats{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+#redactSettings .tool-row,.redact-stats .tool-row{display:flex;flex-wrap:wrap;gap:8px}
+.redact-stats{font-size:12px;font-variant-numeric:tabular-nums;display:grid;gap:5px;padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+.redact-stats .tool-row{justify-content:space-between}
+.redact-checks{margin-top:8px;font-size:12px;text-align:start;max-width:100%}
+.redact-list{max-height:min(50vh,32rem);overflow:auto;overscroll-behavior:contain;min-width:0}
+.redact-checks>.tool-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}

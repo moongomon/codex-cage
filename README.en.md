@@ -48,6 +48,8 @@ The built-in provider saves recognized independent preferences separately. If â€
 
 The bundled `cage.memory` plugin handles memory settings, commands, recall and learning. Existing notes stay in the same local database. See [plugin boundaries and verification](docs/cage-plugins/README.en.md).
 
+[Privacy masking](docs/cage-plugins/redaction.en.md) starts in local preview mode. Configure a protected route at deployment to check content before Codex receives it and again before forwarding model requests. Failed checks stop delivery. Expand **Masking checks** below each turnâ€™s first user message. Check statistics are kept locally without expiry, except in temporary chats.
+
 Search and filter notes by scope, edit, disable, delete, import or export them. Use **Memories** to undo a learned preference. Under **Automation**, inspect suggestions and manage automatic recall, capture and learning. History review runs only on request. **Thresholds** controls semantic retrieval, similarity warnings and learning criteria for all accounts using the same built-in local database.
 
 If an edit is blank, exceeds 600 characters, appears to contain credentials, or duplicates or conflicts with another preference, the built-in service explains why and keeps the draft in the editor. If another account changed the note, copy your draft before refreshing to compare versions. If the save status is unknown, refresh and check the note before submitting again.

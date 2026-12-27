@@ -22,6 +22,16 @@ class Selection(unittest.TestCase):
     def commands(self, *paths, scopes=(), level="related"):
         return [" ".join(cmd) for _, cmd in selector.plan(paths, scopes, level)]
 
+    def test_redaction_engine_runs_in_all_three_matrix_groups(self):
+        import ci_groups
+        for path in ("webui/plugins/redact/engine/models.go", "webui/redaction-gateway.js",
+                     "webui/redaction-history.js", "webui/tests/resilience/redaction.test.js"):
+            for level in ("related", "browser", "resilience"):
+                self.assertEqual(self.commands(path, level=level)[0], "bun run build:redact")
+            jobs = ci_groups.partition(selector.plan([path], [], ci=True))
+            matched = {j["name"] for j in jobs if "redaction." in json.dumps(j["commands"])}
+            self.assertEqual(matched, {"unit", "resilience", "browser-ui"})
+
     def test_shared_history_windows(self):
         for path in ("shared-conversations.js", "public/history-reader.js", "public/command-tools.js"):
             plan = selector.plan(["webui/" + path], [], ci=True)

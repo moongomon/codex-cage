@@ -59,6 +59,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        if: contains(matrix.commands, 'redaction.')
+        with:
+          go-version-file: webui/plugins/redact/engine/go.mod
+          cache-dependency-path: webui/plugins/redact/engine/go.sum
+      - if: contains(matrix.commands, 'redaction.')
+        working-directory: webui/plugins/redact/engine
+        run: CGO_ENABLED=0 go build -mod=readonly -trimpath -o ../../../dist/cage-redact .
       - uses: oven-sh/setup-bun@v2
         if: matrix.bun
         with:

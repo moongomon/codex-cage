@@ -160,6 +160,8 @@ def build(base, entries):
                        'CODEX_WEBUI_PASSWORD':app['environment']['CODEX_WEBUI_PASSWORD']},
         'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
     }
+    if app['environment'].get('CAGE_REDACTION'):
+        services[HUB]['environment']['CAGE_REDACTION'] = app['environment']['CAGE_REDACTION']
     if (ROOT/'.cage-controller/socket').is_dir():
         services[HUB]['volumes'].append({'type': 'bind','source': str(ROOT/'.cage-controller/socket'),
                                              'target': '/run/cage-controller','read_only': True})

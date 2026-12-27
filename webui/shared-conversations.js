@@ -773,6 +773,9 @@ export class Conversations {
   }
 
   async startSharedTurn(target,p) {
+    // No history or attachments may cross stations without an equivalent
+    // policy binding. Hold the handoff before the first transfer.
+    if(this.protectedRoute)throw Error('Privacy check failed. Sending paused.');
     const source=this.source(target,p.owner);
     const id=p.threadId;
     if(source.id===target.id || !p.digest) throw Error('缺少有效的会话版本。');

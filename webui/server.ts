@@ -1,3 +1,5 @@
+import {Redaction} from './redaction.js';
+import {stopped} from './redaction-fields.js';
 import {parseBridgeMessage} from './plugin-wire.js';
 import {localOnlyFlags,checkThreadConfig,ThreadPluginPolicy} from './runtime-policy.js';
 import {QueueGuard,metadataPatch,nativeProjects} from './native-records.js';
@@ -102,8 +104,11 @@ const appRoot = existsSync(resolve(import.meta.dir, "public")) ? import.meta.dir
 const publicDir = resolve(appRoot, "public");
 const homeDir = process.env.HOME || process.cwd();
 const managedRemote=process.env.CAGE_REMOTE_CHILD==='1';
+const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
+const redaction=new Redaction({codexHome,route:process.env.CAGE_REDACTION||''});
+if(conversations)conversations.protectedRoute=!!redaction.route;
 const remoteHosts=(()=>{
-  if(worker||managedRemote)return null;
+  if(worker||managedRemote||redaction.route)return null;
   try{return new RemoteHosts(process.env.CAGE_REMOTE_HOSTS_FILE || join(homeDir,'.config','codex-cage','remotes.json'))}
   catch{console.warn('[codex-webui] Invalid remote project configuration. Remote access disabled.');return null}
 })();
@@ -127,6 +132,7 @@ const extraBrowseRoots = (process.env.CODEX_WEBUI_BROWSE_ROOTS || "")
 const browseRoots = [...new Set([...defaultBrowseRoots(homeDir), ...extraBrowseRoots])];
 const uploadRoot = worker ? join(homeDir,".local","share","codex-cage","uploads") : join(appRoot,"tmp");
 // Generated artifacts are readable via conversation links, not project browsing or terminals.
+redaction.uploadRoot=uploadRoot;
 const imageRoots = [...new Set([...browseRoots, uploadRoot, resolve(tmpdir()), resolve("/tmp"), "/mnt/data"])];
 const fileRoots = [...new Set([...imageRoots, defaultCwd])];
 const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
@@ -139,7 +145,6 @@ const reviewDiffs = new ReviewDiffStore();
 const liveSessions = new LiveSessionStore();
 let serverStartedAt = 0;
 const threadPaths = new Map<string, string>();
-const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
 const deliveries=new DeliveryArchive(codexHome,[managedPasswordPath]);
 const quotaEvents=worker?new QuotaEvents(codexHome):null;
 const localAccount=new StationAccount(codexHome);
@@ -171,7 +176,7 @@ function startCodex() {
   if (codex && codex.exitCode === null) return;
   serverStartedAt = Date.now();
   const stationConfig="mcp_servers.cage_station={command="+JSON.stringify(process.execPath)+",args="+JSON.stringify([join(appRoot,"station-stdio.js"),station?.socket])+"}";
-  const child = spawn("codex", [...localOnlyFlags,...plugins.nativeFlags(),"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
+  const child = spawn("codex", [...localOnlyFlags,...plugins.nativeFlags(),...redaction.gate?.flags??[],"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -189,19 +194,19 @@ function startCodex() {
       const line = stdoutBuffer.slice(0, pos).trim();
       stdoutBuffer = stdoutBuffer.slice(pos + 1);
       if (!line) continue;
-      try { handleCodex(JSON.parse(line)); }
-      catch (error) { console.error("[codex-webui] invalid app-server JSON:", line, error); }
+      try { handleCodex(JSON.parse(redaction.gate?line.replaceAll(redaction.gate.base,"[local gateway]"):line)); }
+      catch (error) { if(!redaction.route)console.error("[codex-webui] invalid app-server JSON:", line, error); }
     }
   });
   child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
+  child.stderr.on("data", (data) => !redaction.route && console.error("[codex app-server]", String(data).trimEnd()));
   child.on("exit", (code, signal) => {
     quotaEvents?.reset();
     connected = false;
     startupWarnings.clear();
     titles.reset();
     temporary.reset();
-    pluginThreads.reset();
+    pluginThreads.reset();redaction.reset();
     if(!shuttingDown)plugins.reset();
     voiceSessions.reset();fileStreams.reset();nativeRemote.reset();migration.reset();
     skillRoots.reset();mcpStreams.entries.clear();
@@ -243,15 +248,16 @@ function maybeFinishShutdown() {
   if (shuttingDown && httpClosed && !codex) process.exit(0);
 }
 
-function sendRaw(message: any) {
+function sendRaw(message: any,checked?:any) {
   if (shuttingDown) throw new Error("Codex WebUI is shutting down");
   startCodex();
-  codex!.stdin.write(JSON.stringify(message) + "\n");
+  const bytes=redaction.route?redaction.dispatched(checked):JSON.stringify(message);
+  codex!.stdin.write(bytes + "\n");
 }
 
 const pluginThreads=new ThreadPluginPolicy();
 const readThread=async(threadId:string)=>(await request('thread/read',{threadId,includeTurns:false})).thread;
-const plugins=new WorkstationPlugins({home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:process.env.CAGE_ROOMS_DISABLED==="true",
+const plugins=new WorkstationPlugins({redaction,home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true",
   exclude:(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)),
   changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})});
 if(conversations)conversations.gatewayPlugins=plugins;
@@ -299,6 +305,14 @@ async function nativeRequest(method: string, params: any = {}) {
     params=prepared.params;
     capture=prepared.capture;
   }
+  // The guard can lose its thread metadata on account reset or unsubscribe
+  // while the general plugin cache is still warm. Never guess persistence.
+  if(redaction.route&&['turn/start','turn/steer','thread/queue/add','thread/queue/update'].includes(method)&&
+      !redaction.active.has(params.threadId)&&!redaction.temporary.has(params.threadId)){
+    if(!params.threadId)throw stopped();
+    await readThread(params.threadId);
+    if(!redaction.active.has(params.threadId)&&!redaction.temporary.has(params.threadId))throw stopped();
+  }
   if(generation!==pluginThreads.generation)throw Error('Codex app-server exited');
   const id = seq++;
   if(method==='thread/search/stream/cancel'||method==='thread/search/cancel'){
@@ -312,8 +326,18 @@ async function nativeRequest(method: string, params: any = {}) {
     params=options;
     searches.set(id,{key:searchKey,method});
   }
-  const attempt=capture?plugins.begin(params,method):undefined;
-  try{sendRaw({id,method,params:method==='turn/start'?plugins.nativeTurn(params):params})}catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
+  let attempt:any,checked:any;
+  try{
+    const message={id,method,params:method==='turn/start'?plugins.nativeTurn(params):params};
+    if(redaction.route){
+      if(method==='turn/start'&&!message.params.clientUserMessageId)
+        message.params={...message.params,clientUserMessageId:crypto.randomUUID()};
+      checked=await redaction.prepare(message);
+      if(generation!==pluginThreads.generation||shuttingDown)throw stopped();
+    }
+    if(capture)attempt=plugins.begin(params,method);
+    sendRaw(message,checked);
+  }catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -334,6 +358,16 @@ async function nativeRequest(method: string, params: any = {}) {
             return;
           }
         }
+        if(redaction.route){
+          if(opening||method==='thread/read')redaction.opened(value?.thread);
+          try{
+            redaction.confirmed(method,params,checked,value);
+            const turns=method==='thread/turns/list'?value?.data:value?.thread?.turns;
+            if(Array.isArray(turns))for(const turn of turns)for(const item of turn.items??[])
+              redaction.recover(value?.thread?.id??params.threadId,turn.id,item);
+          }catch{console.warn('[codex-webui] Masking record association unavailable')}
+          if(['thread/delete','thread/archive','thread/unsubscribe'].includes(method))redaction.forget(params.threadId);
+        }
         if(method==='thread/delete')plugins.deleted(params.threadId);
         if(method==='turn/start')quotaEvents?.accepted(params.threadId,value?.turn);
         if(attempt)plugins.resolve(attempt,value?.turn?.id||value?.turnId);
@@ -349,7 +383,8 @@ async function initialize() {
     clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
     capabilities: { experimentalApi: true },
   });
-  sendRaw({ method: "initialized", params: {} });
+  const initialized={method:"initialized",params:{}};
+  sendRaw(initialized,redaction.route?await redaction.prepare(initialized):undefined);
   if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(result.codexHome, "sessions");
   connected = true;
   broadcast({ type: "bridge/status", status: "connected", info: result });
@@ -378,7 +413,28 @@ const editMessage = createMessageEditor(request,turnQueue,editStorage,invalidate
 const temporary=new TemporaryThreads(request);
 const titles=new ThreadTitles(request,(source:string,model:string,signal:AbortSignal)=>generateTitle(temporary,source,model,signal));
 setInterval(()=>temporary.sweep(),60000).unref();
+async function respond(message:any,thread?:string,valid=()=>true){
+  const child=codex;
+  const checked=redaction.route?await redaction.prepare(message,thread):undefined;
+  if(!child||child!==codex||!valid())throw stopped();
+  sendRaw(message,checked);
+}
 function handleCodex(message: any) {
+  if(redaction.route){
+    const id=message.params?.threadId;
+    if(message.method==='thread/started')redaction.opened(message.params?.thread);
+    if(message.method==='item/started'||message.method==='item/completed'){
+      try{redaction.recover(id,message.params.turnId,message.params.item)}
+      catch{console.warn('[codex-webui] Masking record association unavailable')}
+    }
+    if(message.method==='turn/started'&&redaction.active.has(id))redaction.active.set(id,message.params.turn.id);
+    if(message.method==='turn/completed'&&redaction.active.get(id)===message.params.turn?.id)redaction.active.set(id,null);
+    if(message.method==='account/updated'){
+      const generation=redaction.generation;
+      redaction.accountChanged();
+      if(generation!==redaction.generation)broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params:{apiVersion:1,id:'cage.redact'}}});
+    }
+  }
   if(['thread/archived','thread/unarchived'].includes(message.method)&&editStorage.busy.has(message.params?.threadId))return;
   nativeRemote.observe(message);
   if(migration.observe(message)||fileStreams.observe(message)||voiceSessions.observe(message))return;
@@ -389,13 +445,13 @@ function handleCodex(message: any) {
   if(message.method==='mcpServer/event/stream/notification')return mcpStreams.forward(message.params);
   if(message.method==='thread/started')pluginThreads.remember(message.params?.thread);
   if(message.method&&temporary.observe(message,message.id===undefined?null:()=>{
-    sendRaw({id:message.id,error:{code:-32601,message:'Interactive requests unavailable in temporary mode'}});
+    void respond({id:message.id,error:{code:-32601,message:'Interactive requests unavailable in temporary mode'}},message.params?.threadId).catch(()=>{});
   }))return;
   if(worker && accessToken && message.id!==undefined && message.method==='item/tool/call'
       && historyTools.some(t=>t.name===message.params?.tool) && !message.params.namespace){
     const child=codex;
     void historyCall(accessToken,message.params).then(result=>{
-      if(child && codex===child && !shuttingDown)sendRaw({id:message.id,result});
+      if(child && codex===child && !shuttingDown)return respond({id:message.id,result},message.params?.threadId);
     }).catch(()=>console.warn('History tool reply unavailable'));
     return;
   }
@@ -528,6 +584,14 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         if(!connected||hub)throw Object.assign(Error('工作站未连接。'),{code:'plugin_unavailable'});
         return {type:'rpc/result',id,result:await plugins.rpc(params)};
       }
+      if(redaction.route){
+        if(['host/voice','host/remote','host/migration','host/thread/import'].includes(message.method))throw stopped();
+        if(message.method==='host/queue'&&['add','edit'].includes(params.action)){
+          const data={threadId:params.threadId,input:params.action==='add'?params.input:[{type:'text',text:params.text}]};
+          const checked=await redaction.prepare({method:'turn/start',params:data});
+          redaction.dispatched(checked);
+        }
+      }
       const autoTitle=message.method==='thread/start'&&params.cageAutoTitle===true;
       if(editStorage.busy.has(params.threadId)&&!['thread/read','thread/turns/list','thread/items/list','thread/queue/list'].includes(message.method))
         throw Error('消息正在重发，请稍后操作。');
@@ -651,13 +715,15 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
   }
   if (message?.type === "codex/response") {
     if (!attention.accepts(message.requestId)) throw new Error("Invalid or expired Codex request id");
-    sendRaw({ id: message.requestId, result: message.result });
+    const entry=attention.pending.get(message.requestId);
+    await respond({id:message.requestId,result:message.result},entry.params?.threadId,()=>attention.pending.get(message.requestId)===entry);
     attention.pending.delete(message.requestId);
     return { type: "ack" };
   }
   if (message?.type === "codex/error") {
     if (!attention.accepts(message.requestId)) throw new Error("Invalid or expired Codex request id");
-    sendRaw({ id: message.requestId, error: message.error });
+    const entry=attention.pending.get(message.requestId);
+    await respond({id:message.requestId,error:message.error},entry.params?.threadId,()=>attention.pending.get(message.requestId)===entry);
     attention.pending.delete(message.requestId);
     return { type: "ack" };
   }
@@ -1040,7 +1106,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], desktopUrl: process.env.CODEX_WEBUI_DESKTOP_URL || null, browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, redaction:!!redaction.route, reviewRoot: reviewRoots[0], desktopUrl: process.env.CODEX_WEBUI_DESKTOP_URL || null, browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -1448,7 +1514,7 @@ server.listen(port, host, () => {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  plugins.close();
+  plugins.close();redaction.close();
   station?.close();
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);

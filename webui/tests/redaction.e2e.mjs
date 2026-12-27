@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {Redaction} from '../redaction.js';
+import {redactBundle} from '../plugins/redact/host.js';
+import {WorkstationPlugins} from '../cage-plugins.js';
+import {ExpectedRejection} from './fixture-outcomes.mjs';
+import {withPanel} from './panel-fixture.mjs';
+
+const home=mkdtempSync(join(tmpdir(),'privacy-panel-'));
+const redaction=new Redaction({codexHome:home});
+const host=new WorkstationPlugins({redaction},[redactBundle]);
+try{
+  await withPanel((m,p)=>m==='host/cagePlugins'?host.rpc(p):undefined,async(page,calls)=>{
+    await page.selectOption('#languageSelect','en',{force:true});
+    await page.keyboard.press('Control+Shift+u');
+    const panel=page.locator('#redactSettings');
+    await panel.getByText('Privacy masking',{exact:true}).click();
+    const sample=panel.getByLabel('Sample text',{exact:true});
+    await sample.fill('clean');
+    const run=panel.getByRole('button',{name:'Try masking'});
+    await run.click();
+    await panel.locator('pre').waitFor();
+    assert.deepEqual(await panel.locator('.redact-stats data').allTextContents(),['0','0']);
+    await panel.getByText('Custom detection',{exact:true}).click();
+    await panel.getByLabel('New terms, one per line').fill('SyntheticHarbor888');
+    await sample.fill('SyntheticHarbor888 '.repeat(50));
+    await run.click();
+    await panel.locator('pre').waitFor();
+    assert(!(await panel.locator('pre').innerText()).includes('SyntheticHarbor888'));
+    assert.equal(await panel.locator('pre bdi[data-i18n-ignore]').count(),1);
+    await panel.getByRole('button',{name:'Save masking rules'}).click();
+    await page.waitForFunction(()=>!document.querySelector('#redactSettings').open);
+    await page.selectOption('#languageSelect','zh-CN',{force:true});
+    await page.setViewportSize({width:375,height:812});
+    await panel.getByText('隐私脱敏',{exact:true}).click();
+    await panel.getByText('自定义识别',{exact:true}).click();
+    assert.equal(await panel.locator('data').first().innerText(),'1');
+    assert.equal(await panel.locator('textarea').first().inputValue(),'');
+    const field=panel.locator('textarea').last();
+    await field.fill('-----BEGIN PRIVATE KEY-----\nfictional\n-----END PRIVATE KEY-----');
+    await panel.getByRole('button',{name:'预览脱敏结果'}).click();
+    await panel.getByText('请求已阻止',{exact:true}).waitFor();
+    assert.equal(await panel.locator('pre').count(),0);
+    assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert(!calls.some(c=>c.method==='turn/start'||c.method==='turn/steer'));
+  });
+  console.log('Privacy settings preview, save, local-only rules and block passed');
+}finally{host.close();redaction.close();rmSync(home,{recursive:true,force:true})}
+
+const folder=mkdtempSync(join(tmpdir(),'masked-history-'));
+writeFileSync(join(folder,'auth.json'),JSON.stringify({OPENAI_API_KEY:'fixture'}));
+const guard=new Redaction({codexHome:folder,route:'api'});
+const plugins=new WorkstationPlugins({redaction:guard},[redactBundle]);
+try{
+  await guard.save({addWords:['SyntheticHarbor888']},guard.revision);
+  guard.opened({id:'one',ephemeral:false});
+  const checked=await guard.prepare({method:'turn/start',params:{threadId:'one',input:[{type:'text',text:'SyntheticHarbor888'}]}});
+  guard.accepted(checked,'recorded');
+  const bytes=guard.dispatched(checked);
+  const turns=['old','recorded'].map(id=>({id,status:'completed',items:[{id:'item-'+id,type:'userMessage',
+    content:[{type:'text',text:id==='old'?'Earlier prompt':JSON.parse(bytes).params.input[0].text}]}]}));
+  let offline=true;
+  await withPanel(async(m,p,thread,send)=>{
+    thread.turns=turns;
+    thread.canAcceptDirectInput=true;
+    if(m==='turn/start'){
+      const incoming=await guard.prepare({method:m,params:{threadId:'one',input:p.input}});
+      const item={type:'userMessage',id:'masked',content:JSON.parse(guard.dispatched(incoming)).params.input};
+      const turn={id:'live',items:[item],status:'inProgress'};
+      turns.push(turn);
+      guard.accepted(incoming,turn.id);
+      send('turn/started',{threadId:'one',turn});
+      send('item/started',{threadId:'one',turnId:turn.id,item});
+      return {turn};
+    }
+    if(m==='host/cagePlugins'&&p.operation==='page'&&offline){
+      offline=false;
+      throw new ExpectedRejection('Offline');
+    }
+    if(m==='host/cagePlugins')return plugins.rpc(p);
+  },async(page,calls)=>{
+    await page.selectOption('#languageSelect','en',{force:true});
+    const history=id=>page.locator('[data-plugin-turn="'+id+'"] .user-bubble .redact-checks[data-turn="'+id+'"]');
+    const record=history('recorded'),old=history('old');
+    await record.locator('summary').waitFor();
+    assert.equal(await page.locator('#conversation .redact-checks').count(),2);
+    assert(!calls.some(c=>c.params?.operation==='page'));
+    await old.locator('summary').click();
+    await old.getByText('Masking record unavailable').waitFor();
+    await old.getByText('Retry loading').click();
+    await old.getByText('No record for this turn').waitFor();
+    assert.equal(await old.locator('data').count(),0);
+    await old.locator('summary').click();
+    assert(!calls.some(c=>c.params?.operation==='term'));
+    guard.active.set('one','recorded');
+    await guard.check('one',{result:'SyntheticHarbor888'},'outbound');
+    await record.locator('summary').click();
+    await record.getByText('Before the model',{exact:true}).waitFor();
+    assert.equal(await record.locator('.redact-stats').count(),2);
+    assert(!(await record.innerText()).includes('SyntheticHarbor888'));
+    await record.getByText('Show saved term',{exact:true}).first().click();
+    await record.getByText('SyntheticHarbor888',{exact:true}).waitFor();
+    await record.locator('summary').click();
+    await page.waitForFunction(()=>!document.querySelector('.redact-checks .redact-stats'));
+    assert(!(await record.textContent()).includes('SyntheticHarbor888'));
+    await page.reload();
+    await record.locator('summary').waitFor();
+    assert(!(await record.textContent()).includes('SyntheticHarbor888'));
+    await page.fill('#prompt','SyntheticHarbor888');
+    await page.click('#sendButton');
+    const live=history('live');
+    await live.locator('summary').click();
+    await live.getByText('Before Codex',{exact:true}).waitFor();
+    assert.equal(await page.locator('#conversation .user-message').count(),3);
+    assert(!(await page.locator('#conversation').textContent()).includes('SyntheticHarbor888'));
+    assert.equal(await page.locator('[data-optimistic-user]').count(),0);
+    assert.equal(calls.filter(c=>c.method==='turn/start').length,1);
+    await guard.check('one','ordinary','outbound',{turn:'live'});
+    await live.getByText('No matches',{exact:true}).waitFor();
+    assert.equal(await live.locator('data').first().innerText(),'0');
+    turns.at(-1).status='completed';
+    await live.locator('summary').click();
+    const archive=guard.archive();
+    archive.db.transaction(()=>{
+      for(let i=0;i<51;i++)archive.add('one',{stage:'outbound',at:1,turn:'live',count:0,hits:{},ms:0});
+    })();
+    guard.reset();guard.opened({id:'one',ephemeral:false});
+    await page.reload();
+    await live.locator('summary').waitFor();
+    await page.selectOption('#languageSelect','zh-CN',{force:true});
+    await page.setViewportSize({width:375,height:812});
+    await live.getByText('脱敏记录',{exact:true}).click();
+    await live.getByText('更早的记录').click();
+    await live.getByText('提交给 Codex 前',{exact:true}).waitFor();
+    assert.equal(await live.locator('time[data-i18n-ignore]').count(),3);
+    assert.equal(await live.locator('.redact-stats button').count(),0);
+    assert(await live.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await live.getByText('较新的记录').click();
+    await live.getByText('更早的记录').waitFor();
+    assert.equal(await live.locator('time').count(),50);
+    await live.locator('summary').click();
+    await page.keyboard.press('Control+Shift+u');
+    const panel=page.locator('#redactSettings');
+    await panel.getByText('隐私脱敏',{exact:true}).click();
+    await panel.getByText('检查记录',{exact:true}).click();
+    await panel.getByText('更早的记录').click();
+    await panel.getByText('较新的记录').waitFor();
+    assert.equal(await panel.locator('time').count(),5);
+    assert(!(await panel.textContent()).includes('SyntheticHarbor888'));
+    if(process.env.CAGE_REDACTION_MODELS)await realDetectors(page);
+  },path=>path==='/api/config'?{json:{home:'/home/dev',defaultCwd:'/workspace/demo',redaction:true}}:undefined);
+  console.log('Per-turn checks, late outbound request, local reveal and reload passed');
+}finally{plugins.close();guard.close();rmSync(folder,{recursive:true,force:true})}
+
+// Optional offline integration. The models are installed explicitly outside
+// the checkout. No network or real user image is required.
+async function realDetectors(page){
+  const image=await page.evaluate(()=>{
+    const c=document.createElement('canvas');
+    c.width=700;c.height=220;
+    const ctx=c.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,700,220);
+    ctx.fillStyle='black';ctx.font='48px DejaVu Sans';
+    ctx.fillText('SUNRISE',30,75);ctx.fillText('PUBLIC',30,175);
+    return c.toDataURL();
+  });
+  const input=[{type:'image',url:image}];
+  const request={method:'turn/start',params:{threadId:'one',input}};
+  await guard.save({ocr:true,model:true,addWords:['SUNRISE']},guard.revision);
+  const masked=await guard.prepare(request);
+  const url=JSON.parse(guard.dispatched(masked)).params.input[0].url;
+  assert.equal(input[0].url,image);
+  assert.equal(masked.row.sources.image,1);
+  const second=await guard.check('one',{type:'input_image',image_url:url},'outbound');
+  const output=JSON.parse(guard.dispatched(second)).image_url;
+  const pixels=await page.evaluate(async([a,b])=>{
+    async function decode(url){
+      const img=new Image();img.src=url;await img.decode();
+      const c=document.createElement('canvas');
+      c.width=img.width;c.height=img.height;
+      const ctx=c.getContext('2d');ctx.drawImage(img,0,0);
+      return ctx.getImageData(0,0,c.width,c.height).data;
+    }
+    const before=await decode(a),after=await decode(b);
+    let covered=0,missed=0,changed=0;
+    for(let i=0;i<before.length;i+=4){
+      const y=Math.floor(i/2800);
+      if(y<100&&before[i]<128){
+        if(after[i]===0&&after[i+4]===0)covered++;
+        else missed++;
+      }
+      if(y>135&&before[i]!==after[i])changed++;
+    }
+    return {covered,missed,changed};
+  },[image,output]);
+  assert(pixels.covered>500&&pixels.missed===0&&pixels.changed===0,JSON.stringify(pixels));
+  await guard.save({addRules:[{kind:'DENY',regex:'RISE'}],block:[...guard.policy.block,'DENY']},guard.revision);
+  await assert.rejects(guard.prepare(request));
+  assert.throws(()=>guard.dispatched(masked));
+  console.log('Local model and OCR, two passes, unchanged public pixels and block precedence passed');
+}

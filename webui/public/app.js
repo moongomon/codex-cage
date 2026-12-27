@@ -2763,7 +2763,7 @@ async function sendQuestionReply(text){
   if(state.active?.id!==thread.id)throw Error('会话已切换。');
   if(!prepared)throw Error(modelNotReady());
   const id='local-'+(++previewSequence);
-  upsertItem({id,type:'userMessage',content:input},'optimistic');
+  if(!state.config.redaction)upsertItem({id,type:'userMessage',content:input},'optimistic');
   try{
     await startTurnWithIndicator({threadId:thread.id,input,cwd:thread.cwd,...permissionTurnPolicy(thread.cwd,prepared.permission)},prepared.dispatch);
   }catch(error){
@@ -2812,7 +2812,7 @@ function renderAsyncQuestions(el,item){
 
 async function steerWithPreview(threadId,turnId,input){
   const id='local-'+(++previewSequence);
-  upsertItem({id,type:'userMessage',content:input,steering:true},turnId);
+  if(!state.config.redaction)upsertItem({id,type:'userMessage',content:input,steering:true},turnId);
   try{
     await rpc('turn/steer',{threadId,expectedTurnId:turnId,input});
     forgetSentImages(input);
@@ -3022,7 +3022,9 @@ async function deliverPrompt(submission){
       const policy=permissionTurnPolicy(cwd,prepared.permission);
       const optimistic={id:'local-'+Date.now(),type:'userMessage',content:parts};
       optimisticId=optimistic.id;
-      upsertItem(optimistic,'optimistic');
+      // A protected submission can return different text. Wait for the
+      // native item so an unmasked duplicate never remains in the transcript.
+      if(!state.config.redaction)upsertItem(optimistic,'optimistic');
       const reconcile=!originThreadId&&autoContinue?.firstTurn();
       try{
         await startTurnWithIndicator({threadId,input:parts,cwd,...policy,...(reconcile?{cageAutoContinue:true}:{})},prepared.dispatch);

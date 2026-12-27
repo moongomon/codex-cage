@@ -4,6 +4,8 @@ services:
     image: ${CAGE_IMAGE:-local/codex-cage:latest}
     restart: unless-stopped
     environment:
+      CAGE_REDACTION: "${CAGE_REDACTION:-}"
+      CAGE_REDACTION_MODELS: "${CAGE_REDACTION_MODELS:-/opt/cage-redact/models}"
       TZ: ${TZ:-UTC}
       CODEX_WEBUI_PASSWORD: ${WEBUI_PASSWORD:?Set WEBUI_PASSWORD in .env}
       CODEX_WEBUI_BROWSE_ROOTS: /home/dev,/workspace

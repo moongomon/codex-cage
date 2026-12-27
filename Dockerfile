@@ -1,3 +1,10 @@
+FROM golang:1.27.5 AS redact-engine
+WORKDIR /engine
+COPY webui/plugins/redact/engine/go.mod webui/plugins/redact/engine/go.sum ./
+RUN go mod download
+COPY webui/plugins/redact/engine/ ./
+RUN --network=none CGO_ENABLED=0 go build -mod=readonly -trimpath -o /cage-redact .
+
 FROM ghcr.io/okxlin/codex-claude-workstation:latest AS workstation
 USER root
 
@@ -77,6 +84,7 @@ RUN rm -f /usr/bin/code-server /usr/local/bin/code-server && \
     for dir in /usr/lib/code-server /opt/code-server; do \
       if [ -d "$dir" ]; then find "$dir" ! -type d -delete || exit 1; fi; \
     done
+COPY --from=redact-engine /cage-redact /usr/local/bin/
 COPY --from=codex-bin /tmp/bin/ /usr/local/bin/
 COPY --from=dependencies --chown=1001:1001 /app/node_modules/ /app/node_modules/
 COPY scripts/recovery.py /usr/local/lib/

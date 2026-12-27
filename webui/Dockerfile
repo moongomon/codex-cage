@@ -1,3 +1,10 @@
+FROM golang:1.27.5 AS redact-engine
+WORKDIR /engine
+COPY plugins/redact/engine/go.mod plugins/redact/engine/go.sum ./
+RUN go mod download
+COPY plugins/redact/engine/ ./
+RUN --network=none CGO_ENABLED=0 go build -mod=readonly -trimpath -o /cage-redact .
+
 FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895
 
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
@@ -19,5 +26,6 @@ RUN bun install --frozen-lockfile \
 
 COPY . .
 
+COPY --from=redact-engine /cage-redact /usr/local/bin/
 EXPOSE 8899
 CMD ["bun", "run", "start"]

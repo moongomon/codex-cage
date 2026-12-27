@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "redaction": "redaction",
     "rooms": "rooms rooms-patches",
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
@@ -37,6 +38,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "redaction": "redaction",
     "rooms": "rooms rooms-native rooms-config-refresh",
     "memory": "memory-learning memory-center cage-plugins memory-plugin",
     "models": "model-options model-send annotations",
@@ -225,6 +227,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "redaction": ("redaction", "sendraw", "respond(message", "optimisticuser", "claimoptimisticuser"),
     "rooms": ("activepane", "conversationpane", "restorepane"),
     "memory": ("plugins.nativeturn", "cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
     "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
@@ -328,6 +331,11 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path.startswith(("webui/redaction", "webui/plugins/redact/", "webui/tests/redaction", "webui/tests/resilience/redaction")) or path in {
+            "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
+            "webui/server.ts", "webui/shared-conversations.js", "Dockerfile", "webui/Dockerfile",
+        }:
+            scopes.add("redaction")
         if path in ("webui/tests/local-memory.test.js", "webui/tests/memory-plugin.test.js",
                     "webui/tests/memory-plugin.e2e.mjs"):
             # The priority editor, MCP client and prompt share one persisted rule.
@@ -522,6 +530,9 @@ def plan(paths, scopes, level="related", *, ci=False):
         } for path in paths
     ):
         browser.add("assertion-audit")
+    # CI builds the detector per isolated matrix job. Local runs, including
+    # a fresh checkout, must also test the current Go sources.
+    build_detector = [(WEB, ("bun", "run", "build:redact"))] if "redaction" in scopes and not ci else []
     browser_commands = []
     if level == "browser" or (ci and browser):
         if not browser:
@@ -541,9 +552,9 @@ def plan(paths, scopes, level="related", *, ci=False):
             )
         ] + [(WEB, ("bun", f"tests/{name}.e2e.mjs")) for name in sorted(browser)]
         if level == "browser":
-            return browser_commands
+            return build_detector + browser_commands
     if level == "resilience":
-        units.intersection_update({"rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
+        units.intersection_update({"redaction", "rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):
@@ -573,7 +584,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         not path.startswith("docs/") and not path.endswith(".md") for path in paths
     ):
         raise ValueError("No tests selected for non-documentation changes")
-    return result + browser_commands
+    return build_detector + result + browser_commands
 
 
 def all_offline_inputs():

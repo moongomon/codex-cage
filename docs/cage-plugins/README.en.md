@@ -2,6 +2,8 @@
 
 [简体中文](README.md) | [Manifest](v1/memory.manifest.json) | [Configuration](v1/memory.config.json) | [Types](v1/contract.d.ts) | [Update example](v1/example.configure.json)
 
+The [privacy masking plugin](redaction.en.md) manages rules, previews and check records. The host enforces both checks. Preview is the default.
+
 **Implementation status.** The [workstation host](../../webui/cage-plugins.js) loads the bundled [memory plugin](../../webui/plugins/memory/memory-plugin.js). All seven v1 actions are implemented for `cage.memory`. The [browser client](../../webui/public/plugin-client.js) uses [memory operations](../../webui/plugins/memory/memory-operations.js) for settings, paged reads, changes, receipts and review jobs. The plugin also registers recall, capture, invalidation, learning and the MCP service. Legacy `host/memory` calls use the same storage and adapter. Older writes without sufficient version or destination information require a refresh.
 
 A catalog entry with `configurable: true` allows configuration even with no active operations. Requests from the center and slash command carry `source` set to `center` and `remember` respectively. This adds checks and never grants access. To approve a candidate at its original destination, omit all three destination fields. The transaction checks the reviewed data revision before using the stored scope and target. Changing the destination requires a new validated selection.
