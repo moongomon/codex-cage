@@ -303,3 +303,58 @@ fault('child evidence is local to a worker, survives duplicate reconnects and ha
   check.equal(reloaded.observe('turn/completed',{...leaf,cageSilentCompletion:true}),false);
   check.equal(reloaded.observe('turn/completed',turnEvent('main','real','completed')),true);
 });
+
+import {composerAction,pauseAfterTurn} from '../../public/composer-action.js';
+
+rules('composer commands and drafts take precedence over transport controls',()=>{
+  const command={id:'remember',label:'Remember'};
+  for(const [running,ready,draft,local] of matrix([false,true],[false,true],['','0','附件'],[undefined,command])){
+    // Also exercise inconsistent snapshots. A live turn always wins over a stale pause.
+    const id=local?'remember':running?(draft?'steer':'pause'):ready&&!draft?'continue':'send';
+    const action=composerAction(running,draft,ready,local);
+    check.equal(action.id,id);
+    check.equal(action.icon,({remember:'check',pause:'pause',continue:'play'})[id]||'arrowUp');
+  }
+});
+
+generated('editing the next draft never consumes a confirmed pause',fc.array(
+  fc.oneof(fc.string(),fc.constantFrom('','  \n','0','😀'.repeat(8192))),{minLength:1,maxLength:20}
+),drafts=>{
+  const interrupted={id:'t',status:'interrupted'};
+  let saved=pauseAfterTurn('t',interrupted);
+  for(const text of [...drafts,'']){
+    saved=pauseAfterTurn(saved,interrupted);
+    check.equal(saved,'ready:t');
+    check.equal(composerAction(false,text.trim(),saved).id,text.trim()?'send':'continue');
+  }
+});
+
+// Start after clicking Pause. No event alone can create a new user request.
+rules('composer pause graph: terminal events, a delayed start and newer work',()=>traverse(
+  'requested',['requested','confirmed','cleared'],
+  ['started','interrupted','failed','completed','next','unrelated','missing'],(trace,edge)=>{
+    let state='requested',marker='t';
+    const events={
+      started:{id:'t',status:'inProgress'},next:{id:'other',status:'inProgress'},
+      unrelated:{id:'previous',status:'interrupted'},missing:{status:'interrupted'}
+    };
+    for(const action of trace){
+      const from=state;
+      if(['next','completed','failed'].includes(action))state='cleared';
+      if(state==='requested'&&action==='interrupted')state='confirmed';
+      marker=pauseAfterTurn(marker,events[action]||{id:'t',status:action});
+      check.equal(marker,{requested:'t',confirmed:'ready:t',cleared:null}[state]);
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));
+
+fault('stop and unrelated late receipts cannot create a continuation',()=>{
+  for(const status of ['interrupted','failed','completed']){
+    const event={id:'t',status};
+    check.equal(pauseAfterTurn(null,event),null);
+    check.equal(pauseAfterTurn('other',event),'other');
+    check.equal(pauseAfterTurn('ready:other',event),'ready:other');
+    check.equal(pauseAfterTurn('ready:other',event,true),null);
+  }
+});

@@ -209,6 +209,15 @@ class Selection(unittest.TestCase):
             for suite in ('local-memory','memory-chaos','memory-model'):
                 self.assertIn(suite + '.test.js', commands)
 
+    def test_composer_actions(self):
+        path = "webui/public/composer-action.js"
+        units = " ".join(self.commands(path))
+        for suite in ("working-indicator", "resilience/queue", "turn-working"):
+            self.assertIn(suite + ".test.js", units)
+        browser = self.commands(path, level="browser")
+        for suite in ("composer-submit-state", "history-drafts", "working-indicator"):
+            self.assertIn("bun tests/" + suite + ".e2e.mjs", browser)
+
     def test_working_layers(self):
         fast = self.commands("webui/public/turn-clock.js", level="fast")
         self.assertEqual(len(fast), 1)

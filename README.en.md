@@ -18,7 +18,7 @@ After the first text message is accepted in a new web chat, the workstation uses
 
 Side task starts and results appear in the main conversation’s activity. Completion alerts follow the main turn, so a child can finish while the main turn keeps working. You can still check each child’s status and pending approvals.
 
-Choose **Pause task** to interrupt the current turn. Once confirmed, choose **Continue paused task** in the same tab, even after a refresh. This sends a new message in the same conversation asking Codex to check existing results before continuing. **Stop** ends the turn without offering continuation.
+The send button changes with the task. During a turn, leave the composer empty to **Pause task**, or enter a message to **Steer**. Once the pause is confirmed, **Continue paused task** asks Codex to check existing results and continue in the same conversation, even after refreshing the tab. Typing a new message brings back **Send**. To pause or continue without sending your draft, use the current conversation’s **…** menu in the sidebar. On wider screens, you can also use the **Codex** menu at the top. Choose **Stop** in either menu to end the turn without offering continuation.
 
 A blue dot indicates a new reply in this browser. Open the conversation to clear it, or mark it manually from the context menu. Choose **Mark all read** next to **Projects** to clear all dots recorded in this browser, including conversations outside the search results and in collapsed groups. Tabs and accounts on the same site share reading progress. Clearing site data resets it.
 

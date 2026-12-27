@@ -353,7 +353,7 @@ try{
     expectRequests(calls,'host/memory',[session,session,{scope:'global',target:'',text:'A different note',pinned:true},{scope:'project',target:'/workspace/demo',text:'Keep file extensions',pinned:true}],'add');
     assert.equal(messages().length,lines.length);
     assert(!calls.some(c=>c.method==='turn/interrupt'||c.method==='host/queue'&&c.params.action==='add'));
-    assert.equal(await send.getAttribute('data-submit-mode'),'stop');
+    assert.equal(await send.getAttribute('data-submit-mode'),'pause');
     console.log('PASS /remember routing, empty input, failed retry, delayed receipt, old prefixes and active turn isolation');
   });
 }

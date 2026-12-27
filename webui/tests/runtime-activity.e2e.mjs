@@ -58,7 +58,7 @@ await page.click('[data-item-id="synced-file"]');
 const syncing=await page.evaluate(()=>({
   output:document.querySelector('[data-item-id="synced-command"] + .activity-output pre')?.textContent,
   expanded:document.querySelector('[data-item-id="synced-command"]')?.getAttribute('aria-expanded'),
-  stopping:document.querySelector('#sendButton')?.classList.contains('stop'),
+  pausable:document.querySelector('#sendButton')?.dataset.submitMode==='pause',
   turnId:document.querySelector('#sendButton')?.dataset.turnId,
   steering:[...document.querySelectorAll('.user-message')].some(node=>node.textContent==='Steer this task from the CLI.'),
   liveFile:document.querySelector('[data-item-id="synced-file"] + .activity-output')?.textContent,
@@ -74,7 +74,7 @@ await page.evaluate(()=>{
 await page.click('#toggleSidePanel');
 await page.click('#reviewTab');
 const recovered=await page.evaluate(()=>({
-  stopped:!document.querySelector('#sendButton')?.classList.contains('stop'),
+  idle:document.querySelector('#sendButton')?.dataset.submitMode==='send',
   reviewPath:document.querySelector('.review-file-name')?.textContent,
   reviewText:document.querySelector('#changeList')?.textContent,
   reviewSource:globalThis.__codexWebuiDebug.state.activeReview?.source,
@@ -92,4 +92,4 @@ const openedThreadScrollGap=await page.evaluate(()=>{const root=document.querySe
 
 console.log(JSON.stringify({running,completedLabel,syncing,recovered,openedThreadScrollGap,errors},null,2));
 await browser.close();
-if(errors.length||running.commandLabel!=='Running command'||running.commandOutput!=='starting tests\n'||running.interactiveCommand!=='echo interactive'||running.fileLabel!=='Editing files'||!running.filePath?.endsWith('runtime.ts')||!running.fileDiff?.includes('+new')||running.fileExpanded!=='true'||completedLabel?.trim()!=='Edited a file'||syncing.output!=='building\nbundled\n'||syncing.expanded!=='true'||!syncing.stopping||syncing.turnId!=='synced-turn'||!syncing.steering||!syncing.liveFile?.includes('host-live.ts')||!syncing.addedLine?.includes('+export const live = true;')||!syncing.deletedLine?.includes('−export const live = false;')||syncing.addedBackground===syncing.deletedBackground||!recovered.stopped||!recovered.reviewPath?.endsWith('host-live.ts')||!recovered.reviewText?.includes('export const live = true;')||!recovered.reviewText?.includes('export const live = false;')||recovered.reviewSource!=='fileChange'||openedThreadScrollGap>=2)process.exit(1);
+if(errors.length||running.commandLabel!=='Running command'||running.commandOutput!=='starting tests\n'||running.interactiveCommand!=='echo interactive'||running.fileLabel!=='Editing files'||!running.filePath?.endsWith('runtime.ts')||!running.fileDiff?.includes('+new')||running.fileExpanded!=='true'||completedLabel?.trim()!=='Edited a file'||syncing.output!=='building\nbundled\n'||syncing.expanded!=='true'||!syncing.pausable||syncing.turnId!=='synced-turn'||!syncing.steering||!syncing.liveFile?.includes('host-live.ts')||!syncing.addedLine?.includes('+export const live = true;')||!syncing.deletedLine?.includes('−export const live = false;')||syncing.addedBackground===syncing.deletedBackground||!recovered.idle||!recovered.reviewPath?.endsWith('host-live.ts')||!recovered.reviewText?.includes('export const live = true;')||!recovered.reviewText?.includes('export const live = false;')||recovered.reviewSource!=='fileChange'||openedThreadScrollGap>=2)process.exit(1);

@@ -86,7 +86,7 @@ try{
   const sync=()=>page.evaluate(()=>window.__codexWebuiDebug.syncActiveThread());
   const ongoing=async()=>{
     await check(1);
-    assert.equal(await page.locator('#sendButton').getAttribute('data-submit-mode'),'stop');
+    assert.equal(await page.locator('#sendButton').getAttribute('data-submit-mode'),'pause');
     assert.equal(await page.locator('.turn-final-slot .message-text').count(),0);
     assert.equal(await page.locator('.turn-event-stream .message-text').count(),1);
     assert.equal(await page.locator('[data-worked-for-divider]:visible').count(),0);

@@ -65,10 +65,10 @@ try{
     if(await status.isVisible()!==Boolean(text)||await status.textContent()!==text)
       throw Error('Unexpected composer progress '+JSON.stringify(await status.textContent())+' expected '+text);
   };
-  const stop=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,turnId:document.querySelector('#sendButton')?.dataset.turnId,stopped:document.querySelector('#sendButton')?.classList.contains('stop'),square:Boolean(document.querySelector('#sendButton rect[fill="currentColor"]'))}));
-  await page.screenshot({path:artifact('composer-submit-stop.png'),fullPage:false});
+  const pause=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,turnId:document.querySelector('#sendButton')?.dataset.turnId,bars:document.querySelectorAll('#sendButton rect').length}));
+  await page.screenshot({path:artifact('composer-submit-pause.png'),fullPage:false});
   await page.locator('#prompt').fill('Change direction while this task is running.');
-  const steer=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,stopped:document.querySelector('#sendButton')?.classList.contains('stop'),arrow:Boolean(document.querySelector('#sendButton path[d="M12 19V5"]'))}));
+  const steer=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,title:document.querySelector('#sendButton')?.title,paused:Boolean(document.querySelector('#sendButton rect')),arrow:Boolean(document.querySelector('#sendButton path[d="M12 19V5"]'))}));
   const composing = await page.evaluate(()=>{
     const prompt = document.querySelector('#prompt');
     const callsBefore = window.__composerRpcCalls.length;
@@ -92,7 +92,7 @@ try{
   await page.click('#sendButton');
   await page.waitForTimeout(100);
   const interrupt=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,call:window.__composerRpcCalls.find(call=>call.method==='turn/interrupt')}));
-  const send=await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.syncTurnSnapshot({id:'composer-turn',status:'completed',itemsView:'full',items:[]});const button=document.querySelector('#sendButton');return{mode:button?.dataset.submitMode,title:button?.title,stopped:button?.classList.contains('stop'),arrow:Boolean(button?.querySelector('path[d="M12 19V5"]'))}});
+  const send=await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.syncTurnSnapshot({id:'composer-turn',status:'completed',itemsView:'full',items:[]});const button=document.querySelector('#sendButton');return{mode:button?.dataset.submitMode,title:button?.title,paused:Boolean(button?.querySelector('rect')),arrow:Boolean(button?.querySelector('path[d="M12 19V5"]'))}});
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.state.active={id:'external-thread',name:'External thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:null};api.syncTurnSnapshot({id:'external-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerConflictMode=true;window.__composerConflictCallStart=window.__composerRpcCalls.length});
   await page.locator('#prompt').fill('Keep this message when the CLI owns the task.');
   await page.click('#sendButton');
@@ -179,9 +179,9 @@ try{
   await status.waitFor({state:'hidden'});
   if(await page.locator('#composerContextTray .attachment-card').count()!==1||await page.locator('#sendButton').isDisabled())
     throw Error('Upload did not recover');
-  const result={stop,steer,afterSteer,interrupt,send,conflict,staleSteer,staleStop,crossThread,syncRace,uploadStop,uploadSteer,uploadInterrupt,uploadDone,uploadAborted,errors};
+  const result={pause,steer,afterSteer,interrupt,send,conflict,staleSteer,staleStop,crossThread,syncRace,uploadStop,uploadSteer,uploadInterrupt,uploadDone,uploadAborted,errors};
   console.log(JSON.stringify(result,null,2));
-  if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||steer.mode!=='steer'||steer.title!=='Steer'||steer.stopped||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.expectedTurnId!=='composer-turn'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='steer'||staleSteer.input!==''||staleSteer.mode!=='send'||staleSteer.turnId!==''||JSON.stringify(staleSteer.turnCalls)!==JSON.stringify(['turn/steer','turn/start'])||staleSteer.steerTurnId!=='stale-turn'||staleSteer.startText!=='Continue after the previous turn already finished.'||staleStop.mode!=='send'||staleStop.turnId!==''||staleStop.interruptTurnId!=='stale-stop-turn'||crossThread.input!==''||crossThread.originDraft!=='This belongs to the origin thread.'||crossThread.turnId!=='other-turn'||crossThread.mode!=='stop'||JSON.stringify(crossThread.turnCalls)!==JSON.stringify(['turn/steer'])||JSON.stringify(crossThread.steerThreadIds)!==JSON.stringify(['origin-thread'])||syncRace.input!==''||syncRace.turnId!=='sync-new-turn'||JSON.stringify(syncRace.steerIds)!==JSON.stringify(['sync-old-turn','sync-new-turn'])||syncRace.startCount!==0||uploadStop.mode!=='stop'||uploadStop.sendDisabled!==false||uploadStop.attachDisabled!==true||uploadSteer.mode!=='steer'||uploadSteer.sendDisabled!==true||uploadInterrupt.turnId!=='upload-turn'||uploadDone.prompt!==''||uploadDone.sendDisabled!==false||uploadDone.attachDisabled!==false||uploadAborted.prompt!==''||uploadAborted.mode!=='send'||uploadAborted.sendDisabled!==false)process.exitCode=1;
+  if(errors.length||pause.mode!=='pause'||pause.title!=='Pause task'||pause.turnId!=='composer-turn'||pause.bars!==2||steer.mode!=='steer'||steer.title!=='Steer'||steer.paused||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='pause'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.expectedTurnId!=='composer-turn'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='pause'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.paused||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='steer'||staleSteer.input!==''||staleSteer.mode!=='send'||staleSteer.turnId!==''||JSON.stringify(staleSteer.turnCalls)!==JSON.stringify(['turn/steer','turn/start'])||staleSteer.steerTurnId!=='stale-turn'||staleSteer.startText!=='Continue after the previous turn already finished.'||staleStop.mode!=='send'||staleStop.turnId!==''||staleStop.interruptTurnId!=='stale-stop-turn'||crossThread.input!==''||crossThread.originDraft!=='This belongs to the origin thread.'||crossThread.turnId!=='other-turn'||crossThread.mode!=='pause'||JSON.stringify(crossThread.turnCalls)!==JSON.stringify(['turn/steer'])||JSON.stringify(crossThread.steerThreadIds)!==JSON.stringify(['origin-thread'])||syncRace.input!==''||syncRace.turnId!=='sync-new-turn'||JSON.stringify(syncRace.steerIds)!==JSON.stringify(['sync-old-turn','sync-new-turn'])||syncRace.startCount!==0||uploadStop.mode!=='pause'||uploadStop.sendDisabled!==false||uploadStop.attachDisabled!==true||uploadSteer.mode!=='steer'||uploadSteer.sendDisabled!==true||uploadInterrupt.turnId!=='upload-turn'||uploadDone.prompt!==''||uploadDone.sendDisabled!==false||uploadDone.attachDisabled!==false||uploadAborted.prompt!==''||uploadAborted.mode!=='send'||uploadAborted.sendDisabled!==false)process.exitCode=1;
 }finally{
   await browser?.close();
   server.kill();
@@ -220,9 +220,20 @@ for(const outcome of ['resume','newer','stop','finished','disconnect']){
     if(method==='turn/interrupt'&&outcome==='disconnect')await new Promise(()=>{});
     if(method==='turn/start')await held.promise;
   }},async({page,calls,notify})=>{
-    const resume=page.locator('#continueTurn');
+    const button=page.locator('#sendButton');
+    const resume=page.locator('#sendButton[data-submit-mode="continue"]');
+    const menu=async label=>{
+      await page.click('#toggleSidebar');
+      await page.click('.thread-item[data-id="pause-test"] .thread-options');
+      await page.locator('dialog[open]').getByRole('button',{name:label,exact:true}).click();
+      if(await page.locator('#toggleSidebar').getAttribute('aria-expanded')!=='false')throw Error('Sidebar still open');
+    };
     const count=method=>calls.filter(c=>c.method===method).length;
-    await page.click(outcome==='stop'?'#sendButton':'#pauseTurn');
+    await page.locator('#sendButton[data-submit-mode="pause"]').waitFor();
+    if(await page.locator('#pauseTurn,#continueTurn').count()||await button.getAttribute('aria-label')!=='暂停任务')
+      throw Error('Pause must replace send');
+    if(outcome==='stop')await menu('停止');
+    else await button.click();
     await waitFor(()=>count('turn/interrupt')===1);
     if(await resume.isVisible())throw Error('Unconfirmed pause');
     thread.status.type='idle';
@@ -244,16 +255,107 @@ for(const outcome of ['resume','newer','stop','finished','disconnect']){
     await resume.waitFor();
     await page.reload();
     await resume.waitFor();
+    if(await resume.getAttribute('aria-label')!=='继续任务'||!await resume.locator('path').count())throw Error('Missing resume action');
     await page.fill('#prompt','unsent draft');
+    if(await button.getAttribute('data-submit-mode')!=='send')throw Error('User input takes priority');
+    if(outcome==='newer'){
+      await page.fill('#prompt','');
+      await resume.waitFor();
+    }
     if(outcome==='newer')thread.turns.push({id:'other',status:'completed',items:[]});
     try{
-      await resume.evaluate(button=>{button.click();button.click()});
-      await waitFor(()=>count('turn/start')>0||resume.isHidden());
-      if(outcome==='resume')await waitFor(()=>count('turn/start')===1);
+      if(outcome==='resume'){
+        await menu('继续任务');
+        await waitFor(()=>count('turn/start')===1);
+      }else{
+        await resume.evaluate(button=>{button.click();button.click()});
+        await resume.waitFor({state:'hidden'});
+      }
     }finally{held.resolve()}
     await resume.waitFor({state:'hidden'});
-    if(await page.inputValue('#prompt')!=='unsent draft'||count('turn/start')!==(outcome==='resume'?1:0))throw Error('Wrong continuation '+outcome);
+    if(await page.inputValue('#prompt')!==(outcome==='resume'?'unsent draft':'')||count('turn/start')!==(outcome==='resume'?1:0))throw Error('Wrong continuation '+outcome);
     const start=calls.find(c=>c.method==='turn/start');
     if(start&&(start.params.threadId!==thread.id||!start.params.input[0].text.includes('继续')))throw Error('Incorrect continuation request');
+  });
+}
+
+// Pressing the same spot must not act on a replacement turn or a draft
+// that arrived after the press. Reopening a cached pause must show Continue.
+import {ExpectedRejection,expectRequests} from './fixture-outcomes.mjs';
+import assert from 'node:assert/strict';
+{
+  const first={id:'first',status:'inProgress',items:[]};
+  const a={...alpha,status:{type:'active'},turns:[first]};
+  const b={...beta,status:{type:'active'},turns:[{...first,id:'peer'}]};
+  const threads={a,b};
+  let starts=0,receipt;
+  const ack=Promise.withResolvers();
+  await workbench({thread:a,locale:'en',handle(method,params,message){
+    if(method==='turn/interrupt'){receipt=message.id;return ack.promise}
+    if(method==='thread/list')return {data:[a,b]};
+    const thread=threads[params?.threadId];
+    if(method==='thread/read'||method==='thread/resume')return {thread};
+    if(method==='thread/turns/list')return {data:[thread.turns.at(-1)]};
+    if(method==='turn/start'){
+      if(++starts===1)throw new ExpectedRejection('Permission denied');
+      if(starts===2)throw new ExpectedRejection('Codex request timed out: turn/start');
+    }
+  }},async({page,calls,notify})=>{
+    const button=page.locator('#sendButton');
+    const mode=name=>page.locator('#sendButton:enabled[data-submit-mode="'+name+'"]').waitFor();
+    await mode('pause');
+    const rect=await button.boundingBox();
+    await page.mouse.move(rect.x+3,rect.y+rect.height/2);
+    await page.mouse.down();
+    await page.fill('#prompt','Late draft');
+    await mode('steer');
+    await page.mouse.up();
+    assert.equal(await page.inputValue('#prompt'),'Late draft');
+    await page.fill('#prompt','');
+    await button.focus();
+    await page.keyboard.down('Space');
+    first.status='completed';
+    notify('turn/completed',{threadId:'a',turn:first});
+    const turn={id:'second',status:'inProgress',items:[]};
+    a.turns.push(turn);
+    notify('turn/started',{threadId:'a',turn});
+    await page.locator('#sendButton[data-turn-id="second"]').waitFor();
+    await page.keyboard.up('Space');
+    await page.click('#productModeButton');
+    const menu=page.locator('.quick-actions');
+    assert.equal(await menu.getByRole('button',{name:'Stop',exact:true}).count(),1);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(calls.filter(c=>c.method?.startsWith('turn/')),[]);
+    await button.click();
+    await waitFor(()=>receipt!==undefined);
+    await page.click('.thread-item[data-id="b"] .thread-name');
+    await mode('pause');
+    ack.resolve({});
+    await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),receipt);
+    await page.click('.thread-item[data-id="a"] .thread-name');
+    await page.locator('#sendButton[data-turn-id="second"]').waitFor();
+    assert.equal(await button.isDisabled(),true);
+    await button.evaluate(b=>b.click());
+    turn.status='interrupted';
+    a.status.type='idle';
+    notify('turn/completed',{threadId:'a',turn});
+    await mode('continue');
+    notify('turn/started',{threadId:'a',turn:{...turn,status:'inProgress'}});
+    await page.click('.thread-item[data-id="b"] .thread-name');
+    await mode('pause');
+    await page.click('.thread-item[data-id="a"] .thread-name');
+    await mode('continue');
+    await button.click();
+    await page.locator('#toast',{hasText:'Permission denied'}).waitFor();
+    await mode('continue');
+    await button.click();
+    await mode('send');
+    await page.reload();
+    await mode('send');
+    await page.locator('#prompt').press('Enter');
+    expectRequests(calls,'turn/interrupt',[{threadId:'a',turnId:'second'}]);
+    expectRequests(calls,'turn/start',[{threadId:'a'},{threadId:'a'}]);
+    expectRequests(calls,'turn/steer',[]);
+    assert.equal(new URL(page.url()).searchParams.get('thread'),'a');
   });
 }

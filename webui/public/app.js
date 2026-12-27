@@ -1,3 +1,4 @@
+import {composerAction,guardComposerButton,pauseAfterTurn} from './composer-action.js';
 import {reasoningLabels} from './reasoning-labels.js';
 import {deliveryLinks} from './delivery-links.js';
 import {BrowserPlugins} from './browser-plugins.js';
@@ -1128,7 +1129,7 @@ const grouping=threadGroups({
   key:preferenceKey('thread-groups',sharedMode?'shared-workspace':accounts?.current.id),
   render:renderThreads,title:titleOf,threads:()=>state.threads,toast
 });
-const actions=threadActions({rpc,threadAction,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask:replace=>startNewTask(replace,true),titleOf});
+const actions=threadActions({rpc,threadAction,turnActions,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask:replace=>startNewTask(replace,true),titleOf});
 let searchGeneration=0;
 $('#threadSearch').addEventListener('input',()=>{searchGeneration++;$('#threadHits')?.remove()});
 function renderThreads(){
@@ -1448,7 +1449,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     const currentTurn=threadRuntimeTurn(thread);
     if(!foreignThread(thread)){
       turnNotices.thread(thread);
-      observePause(thread.id,currentTurn);
+      observePause(thread.id,currentTurn,true);
     }
     rememberActiveThread(thread,replace||!deferTransition);
     loadingReadingId=null;
@@ -1458,7 +1459,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
       item.inert=false;delete item.dataset.waitingForHistory;
       if(item.dataset.pluginTurn)plugins.userMessage(item);
     }
-    syncAttachmentUploadControls();
+    syncComposerSubmitState();
     finishThreadOpening();
     $('#composer').inert=false;
     renderHeader();renderThreads();
@@ -2007,6 +2008,8 @@ function onNotification(method,p){
     if(autocompleteState.match?.type==='skill')void searchSkillSuggestions(autocompleteState.match);
   }
   if(method==='turn/completed'||(method==='item/completed'&&p.item?.type==='fileChange'))refreshVisibleFolders();
+  // A delayed start cannot reopen a turn whose pause was already confirmed.
+  if(method==='turn/started'&&p.threadId&&p.turn?.id&&pausedTurn(p.threadId)==='ready:'+p.turn.id)return;
   if(method==='turn/started'||method==='turn/completed')observePause(p.threadId,{...p.turn,status:method==='turn/started'?'inProgress':p.turn?.status});
   const announce=turnNotices.observe(method,p)&&
     (p.threadId!==state.active?.id||!activeTurnId()||activeTurnId()===p.turn.id);
@@ -2305,7 +2308,7 @@ function handlePromptKeydown(event) {
   }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    $('#composer').requestSubmit();
+    if(!event.repeat&&draftText())$('#composer').requestSubmit();
   }
 }
 async function resumeActiveThread(){
@@ -2324,6 +2327,8 @@ function composerProgress(){return {uploads:0,file:null}}
 let progress=composerProgress();
 const pendingSends=new Set();
 const commandSaves=new Map();
+const pauseBusy=new Set();
+const interruptReceipts=new Map();
 function commandKey(){
   return composerDraftId+'\n'+$('#prompt').value;
 }
@@ -2549,8 +2554,10 @@ function syncAttachmentUploadControls() {
   renderComposerProgress();
   const uploading = progress.uploads > 0 || checkingDraftFiles;
   attachmentButton.disabled = uploading;
-  const stopAvailable = Boolean(activeTurnId()) && !draftText();
-  $('#sendButton').disabled = (uploading && !stopAvailable) || (commandSaves.size>0&&commandSaves.has(commandKey()));
+  const button=$('#sendButton');
+  button.disabled=pauseBusy.has(state.active?.id)||
+    (button.dataset.submitMode==='pause'?interruptPending(state.active?.id,activeTurnId()):uploading)||
+    (commandSaves.size>0&&commandSaves.has(commandKey()));
 }
 
 attachmentButton.onclick = () => attachmentInput.click();
@@ -2817,7 +2824,7 @@ function recoverInput(sent){
 }
 async function submitWhileOpening(){
   const target=opening,generation=composerDraftId,text=draftText(),input=$('#prompt');
-  if(!text&&activeTurnId()&&target.verified===state.active?.id)return deliverPrompt();
+  if(!text&&target.verified===state.active?.id&&$('#sendButton').dataset.submitMode==='pause')return interruptTurn(true);
   if(!text||progress.uploads||checkingDraftFiles||sendingCurrentDraft())return;
   if(!state.connected||!initialOptions)return toast(modelNotReady());
   if(plugins.parse(input.value)||/^\/goal(?:\s|$)/i.test(input.value.trim()))return toast(t('Wait for this chat to sync before running a command.'));
@@ -2867,7 +2874,7 @@ async function submitWhileOpening(){
 }
 async function submitPrompt(event){
   event.preventDefault();
-  if($('#composer').inert)return;
+  if($('#composer').inert||pauseBusy.has(state.active?.id))return;
   closeComposerAutocomplete();closePermissionMenu();
   if(opening)return submitWhileOpening();
   if(preview.waiting||loadingReadingId)return;
@@ -2890,6 +2897,12 @@ async function submitPrompt(event){
   }
   const command=input.value.trim().match(/^\/goal(?:\s+([\s\S]*))?$/i);
   if(command){openGoalCommand(command[1]);return}
+  if(!draftText()){
+    const mode=$('#sendButton').dataset.submitMode;
+    if(mode==='pause')return interruptTurn(true);
+    if(mode==='continue')return continueTurn();
+    return;
+  }
   return deliverPrompt();
 }
 async function deliverPrompt(submission){
@@ -2897,22 +2910,20 @@ async function deliverPrompt(submission){
   const text=submission?.text??draftText(),turnId=submission?.turnId??activeTurnId();
   const originThreadId=state.active?.id,originGeneration=composerDraftId;
   const originChanged=()=>originGeneration!==composerDraftId||Boolean(originThreadId&&state.active?.id!==originThreadId);
-  if(!submission&&(checkingDraftFiles||progress.uploads)&&!(turnId&&!text))return;
+  if(!submission&&(checkingDraftFiles||progress.uploads))return;
   // A second submission during opening could create another thread or take
   // the first submission's one-shot options. Keep the new text editable.
-  if(!submission&&text&&!turnId&&sendingCurrentDraft())return toast(t('Sending… Waiting for Codex confirmation'));
+  if(!submission&&!turnId&&sendingCurrentDraft())return toast(t('Sending… Waiting for Codex confirmation'));
   let prepared=submission?.prepared;
-  if(!prepared&&text&&!foreignThread(state.active)&&(!turnId||selectedModel())){
+  if(!prepared&&!foreignThread(state.active)&&(!turnId||selectedModel())){
     try{
       prepared=prepareTurn();
     }catch(error){return toast(error.message)}
   }
   const pending={draft:progress,key:state.active?threadDraftKey(state.active):null};
-  if(text&&!submission){pendingSends.add(pending);renderComposerProgress()}
+  if(!submission){pendingSends.add(pending);renderComposerProgress()}
   try{
-    if(foreignThread(state.active)){if(text)await sendShared(text,false,submission);return}if(turnId&&!text){if(state.active){try{
-      if(pausedTurn(originThreadId)===turnId)sessionStorage.removeItem(pauseKey(originThreadId));
-      await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;
+    if(foreignThread(state.active))return await sendShared(text,false,submission);
     const sent=submission||takeInput(text);
     const {parts,key:originalKey}=sent,generation=composerDraftId;
     const restoreInput=()=>recoverInput(sent);
@@ -2958,7 +2969,7 @@ async function deliverPrompt(submission){
       if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);
     }
   }finally{
-    if(text&&!submission){pendingSends.delete(pending);renderComposerProgress()}
+    if(!submission){pendingSends.delete(pending);renderComposerProgress()}
   }
 }
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.cageOwner,thread.cageLastWriter,threadWriter(thread),thread.cwd,thread.updatedAt,thread.recencyAt,thread.status,thread.name,thread.cageLastReply?.id,thread.gitInfo?.branch]))}
@@ -3060,54 +3071,91 @@ $('#enqueue').onclick=async()=>{
 
 // Only a user-requested pause in this tab can offer continuation.
 const pauseKey=id=>preferenceKey('paused-turn:'+id);
-const pauseBusy=new Set();
 function pausedTurn(id){
   try{return sessionStorage.getItem(pauseKey(id))}catch{return null}
 }
-function observePause(id,turn){
+function observePause(id,turn,latest=false){
   if(!id||!turn?.id)return;
-  const saved=pausedTurn(id);
-  if(!saved)return;
-  if(saved===turn.id&&turn.status==='interrupted'){
-    sessionStorage.setItem(pauseKey(id),'ready:'+turn.id);
-  }else if((turn.status==='inProgress'&&saved!==turn.id)||
-    (['completed','failed'].includes(turn.status)&&[turn.id,'ready:'+turn.id].includes(saved))){
-    sessionStorage.removeItem(pauseKey(id));
+  if(interruptPending(id,turn.id)&&['interrupted','completed','failed'].includes(turn.status))
+    interruptReceipts.delete(id);
+  const saved=pausedTurn(id),next=pauseAfterTurn(saved,turn,latest);
+  if(next===saved)return;
+  if(next)sessionStorage.setItem(pauseKey(id),next);
+  else sessionStorage.removeItem(pauseKey(id));
+  if(state.active?.id===id)syncComposerSubmitState();
+}
+function readyPause(){
+  const thread=state.active;
+  if(!thread?.id||foreignThread(thread)||activeTurnId()||opening||loadingReadingId||preview.waiting)return null;
+  const saved=pausedTurn(thread.id);
+  return saved?.startsWith('ready:')?saved:null;
+}
+// A menu can outlive the turn it was opened for. Bind each action to the
+// original conversation and turn, including the confirmed pause marker.
+function turnActions(thread,close){
+  const id=thread?.id,turnId=activeTurnId(),saved=readyPause(),generation=composerDraftId;
+  if(!id||id!==state.active?.id||foreignThread(thread)||foreignThread(state.active)||
+     pauseBusy.has(id)||interruptPending(id,turnId)||opening||(!turnId&&!saved))return [];
+  function action(label,run){
+    const button=createControl('button',{className:'cage-action',textContent:t(label)});
+    button.onclick=()=>{
+      close();setMobileSidebarOpen(false);
+      if(generation!==composerDraftId||state.active?.id!==id||activeTurnId()!==turnId||
+        readyPause()!==saved)return toast(t('Conversation changed. Check the latest message.'));
+      void run();
+    };
+    return button;
   }
-  if(state.active?.id===id)renderPause();
+  if(!turnId)return draftText()?[action('Continue paused task',continueTurn)]:[];
+  return [...(draftText()?[action('Pause task',()=>interruptTurn(true))]:[]),
+    action('Stop',()=>interruptTurn(false))];
 }
-function renderPause(){
-  const thread=state.active,id=thread?.id,turn=activeTurnId();
-  const local=id&&!foreignThread(thread),saved=local&&pausedTurn(id);
-  const pause=$('#pauseTurn'),resume=$('#continueTurn');
-  pause.hidden=!local||!turn;
-  pause.disabled=pauseBusy.has(id);
-  resume.hidden=!!turn||!saved||!saved.startsWith('ready:');
-  resume.disabled=pauseBusy.has(id);
+function interruptPending(id,turnId){
+  return Boolean(turnId&&interruptReceipts.get(id)?.turnId===turnId);
 }
-$('#pauseTurn').onclick=async()=>{
+// A bridge failure can follow a successful write. Never replay that write.
+function requestRejected(error){
+  return typeof error.code==='string'&&!/timed? ?out|exited|shutting down|disconnect|connection|bridge request failed|fetch failed/i.test(error.message);
+}
+async function interruptTurn(pause){
   const thread=state.active,id=thread?.id,turnId=activeTurnId();
-  if(!id||!turnId||foreignThread(thread)||pauseBusy.has(id))return;
+  if(!id||!turnId||foreignThread(thread)||pauseBusy.has(id)||interruptPending(id,turnId))return;
   pauseBusy.add(id);
+  // Track the target even if another conversation is visible at receipt time.
+  const receipt={turnId};
+  interruptReceipts.set(id,receipt);
   try{
-    sessionStorage.setItem(pauseKey(id),turnId);
-    renderPause();
+    if(pause)sessionStorage.setItem(pauseKey(id),turnId);
+    else if(pausedTurn(id))sessionStorage.removeItem(pauseKey(id));
+    syncComposerSubmitState();
     await rpc('turn/interrupt',{threadId:id,turnId});
+    // The receipt can precede the terminal event. Allow a manual retry if
+    // neither the event nor polling confirms the interruption.
+    if(interruptReceipts.get(id)===receipt){
+      setTimeout(()=>{
+        if(interruptReceipts.get(id)!==receipt)return;
+        interruptReceipts.delete(id);
+        if(state.active?.id===id)syncComposerSubmitState();
+      },5000);
+    }
   }catch(error){
-    // A transport failure may follow a successful interrupt. Reconcile on reload.
-    if(!error.silentTransportSwitch&&!(error instanceof TypeError)&&pausedTurn(id)===turnId)
+    interruptReceipts.delete(id);
+    if(requestRejected(error)&&pausedTurn(id)===turnId)
       sessionStorage.removeItem(pauseKey(id));
-    if(state.active?.id===id&&!error.silentTransportSwitch)toast(error.message);
+    if(state.active?.id!==id||activeTurnId()!==turnId)return;
+    if(bridgeErrorCode(error)===NO_ACTIVE_TURN)setActiveTurnId('');
+    else if(!error.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200);
   }finally{
-    pauseBusy.delete(id);renderPause();
+    pauseBusy.delete(id);syncComposerSubmitState();
     if(state.active?.id===id)scheduleActiveThreadSync(0);
   }
-};
-$('#continueTurn').onclick=async()=>{
-  const thread=state.active,id=thread?.id,saved=pausedTurn(id);
-  if(!id||foreignThread(thread)||activeTurnId()||!saved?.startsWith('ready:')||pauseBusy.has(id))return;
-  const current=()=>state.active?.id===id&&!foreignThread(state.active)&&!activeTurnId()&&pausedTurn(id)===saved;
-  pauseBusy.add(id);renderPause();
+}
+async function continueTurn(){
+  const thread=state.active,id=thread?.id,saved=readyPause(),generation=composerDraftId;
+  if(!saved||pauseBusy.has(id)||sendingCurrentDraft())return;
+  const current=()=>generation===composerDraftId&&state.active?.id===id&&readyPause()===saved;
+  pauseBusy.add(id);syncComposerSubmitState();
+  let dispatched=false;
   try{
     const prepared=prepareTurn(false);
     const resumed=await resumeActiveThread();
@@ -3123,30 +3171,33 @@ $('#continueTurn').onclick=async()=>{
     const policy=permissionTurnPolicy(thread.cwd,prepared.permission);
     // Consume before dispatch. A lost response must not trigger a replay.
     sessionStorage.removeItem(pauseKey(id));
+    dispatched=true;
     await startTurnWithIndicator({threadId:id,input:[{type:'text',text:t('Continue the paused task. Check existing results first and avoid repeating completed actions.')}],
       cwd:thread.cwd,...policy},prepared.dispatch);
   }catch(error){
-    if(state.active?.id===id)toast(error.message);
+    const rejected=requestRejected(error);
+    if(dispatched&&rejected&&!pausedTurn(id)&&
+       (state.active?.id!==id||!activeTurnId()))sessionStorage.setItem(pauseKey(id),saved);
+    if(state.active?.id===id)toast(dispatched&&!rejected?
+      t('Could not confirm whether the task resumed. Check the latest message before retrying.'):error.message);
   }finally{
-    pauseBusy.delete(id);renderPause();
+    pauseBusy.delete(id);syncComposerSubmitState();
     if(state.active?.id===id)scheduleActiveThreadSync(0);
   }
-};
+}
 
+guardComposerButton($('#sendButton'),$('#prompt'),()=>JSON.stringify([
+  composerDraftId,state.active?.id,activeTurnId(),readyPause(),$('#sendButton').dataset.submitMode,draftText()
+]));
 function syncComposerSubmitState(){
-  renderPause();
   const local=plugins.parse($('#prompt').value),active=activeTurnId(),draft=draftText();
+  const {id,label,icon}=composerAction(active,draft,readyPause(),local);
   $('#enqueue').hidden=Boolean(local)||!active||!draft;
   const button=$('#sendButton');
-  if(!button)return;
-  const mode=local?local.id:active?(draft?'steer':'stop'):'send';
-  const label=local?local.label:mode==='stop'?'Stop':mode==='steer'?'Steer':'Send message';
-  button.dataset.submitMode=mode;
-  button.classList.toggle('stop',mode==='stop');
-  button.classList.toggle('steer',mode==='steer');
-  button.innerHTML=codexIcon(mode==='stop'?'square':local?'check':'arrowUp');
-  button.title=t(label);
-  button.setAttribute('aria-label',t(label));
+  button.dataset.submitMode=id;
+  button.classList.toggle('steer',id==='steer');
+  button.innerHTML=codexIcon(icon);
+  setIconLabel(button,t(label));
   syncAttachmentUploadControls();
 }
 function syncTurnWorkingIndicator(snapshot){
@@ -3313,7 +3364,7 @@ function threadRuntimeTurn(thread){
 }
 function syncTurnRuntime(turn){
   if(linkedSideActivity(turn)&&activeTurnId()===turn.rootTurnId)return;
-  observePause(state.active?.id,turn);
+  observePause(state.active?.id,turn,true);
   if(turn?.status==='inProgress')setActiveTurnId(turn.id,turn);
   else if(turn?.id){
     workingClock.finish(state.active?.id,turn.id);
@@ -3794,6 +3845,7 @@ $('#productModeButton').onclick=()=>{
   const menu=document.createElement('dialog');
   menu.className='cage-menu quick-actions';menu.setAttribute('aria-label','Codex 快捷操作');
   menu.onclose=()=>menu.remove();
+  menu.append(...turnActions(state.active,()=>menu.close()));
   for(const [caption,id] of [['新建对话','newTask'],['搜索会话','sidebarSearchButton'],['任务中心','taskCenterButton'],...plugins.quickActions(),['对话工具','sessionButton'],['浏览器','openPreview'],['设置','accountSettings'],['关闭',null]]){
     const action=createControl('button');
     action.type='button';action.className='cage-action';action.textContent=caption;

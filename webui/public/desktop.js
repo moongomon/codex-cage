@@ -76,7 +76,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,threadAction,state,mark,unread,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,threadAction,turnActions,state,mark,unread,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -145,6 +145,7 @@ export function threadActions({rpc,threadAction,state,mark,unread,group,changePr
         ?[button(wasUnread?'标为已读':'标为未读',async()=>{
           close();if(unread(thread)===wasUnread)mark(thread);
         })]:[]),
+      ...(turnActions?.(thread,close)||[]),
       ...(group?[button('会话分组',()=>{close();group(thread)})]:[]),
       button('更换项目',()=>{close();changeProject(thread)}),
       button('重命名',()=>rename(thread)),

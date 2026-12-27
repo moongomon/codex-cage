@@ -451,8 +451,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .composer-footer{min-height:43px;gap:4px;padding:3px 7px 7px}
 .composer-left,.composer-right{gap:3px}
 .composer-circle-button{width:28px;height:28px;display:inline-grid;flex:0 0 28px;place-items:center;border-radius:50%;color:var(--app-text-secondary);line-height:0}
-#continueTurn:not([hidden]){align-self:center;margin:4px auto}
-#continueTurn[hidden],#pauseTurn[hidden],#enqueue[hidden]{display:none}
+#enqueue[hidden]{display:none}
 #enqueue:disabled{opacity:.45;cursor:default}
 .composer-circle-button:hover{background:var(--app-hover);color:var(--app-text)}
 .composer-circle-button .icon-slot{width:16px;height:16px;min-width:16px}
@@ -540,7 +539,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .send-button{width:32px;height:32px;flex:0 0 32px;border-radius:50%;margin-left:1px;background:var(--app-text);color:var(--app-main)}
 .send-button:hover{filter:brightness(.9)}
 .send-button .icon-slot,.send-button .icon-slot>svg{width:16px;height:16px}
-.send-button[data-submit-mode=stop] .icon-slot>svg{width:18px;height:18px}
+.send-button:is([data-submit-mode=pause],[data-submit-mode=continue]) .icon-slot>svg{width:20px;height:20px;transform:none}
 @media(max-width:720px){
   .composer textarea{min-height:62px}
   .composer-footer{overflow:hidden}
