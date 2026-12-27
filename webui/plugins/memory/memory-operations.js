@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {join} from 'node:path';
 import {MemoryInputError,priorityConditions,validate} from './local-memory.js';
 import manifest from './ui/cage-memory.manifest.json' with {type:'json'};
+import {recallKeys,validRecallLimits} from './ui/memory-limits.js';
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const hash=value=>createHash('sha256').update(JSON.stringify(value,(_,v)=>
@@ -107,7 +108,8 @@ function validateConfig(c){
   requireRule(c.id===manifest.id&&c.format==='cage.plugin.config'&&c.schemaVersion===1&&c.settingsVersion===1&&
     ['off',...manifest.modes].includes(c.mode));
   const s=c.settings;
-  fields(s,['capture','recall','learning','thresholds']);
+  fields(s,['capture','recall','learning','thresholds'],['recallLimits']);
+  if('recallLimits' in s)requireRule(validRecallLimits(s.recallLimits));
   requireRule([s.capture,s.recall,s.learning].every(x=>typeof x==='boolean'));
   const t=s.thresholds;
   fields(t,['recallPermille','similarPermille','relatedPermille','conversations']);
@@ -116,10 +118,12 @@ function validateConfig(c){
 }
 function configure(service,from,to){
   const db=service.store.db,old=from.settings,next=to.settings,t=next.thresholds;
-  if(Object.keys(t).some(k=>t[k]!==old.thresholds[k])){
+  const limits=next.recallLimits;
+  if(Object.keys(t).some(k=>t[k]!==old.thresholds[k])||
+    limits&&recallKeys.some(k=>limits[k]!==old.recallLimits[k])){
     const {version}=service.store.thresholds();
     service.updateThresholds({version,recall:t.recallPermille/10,similar:t.similarPermille/10,
-      related:t.relatedPermille/10,conversations:t.conversations},true);
+      related:t.relatedPermille/10,conversations:t.conversations,recallLimits:limits},true);
   }
   if(old.recall!==next.recall)db.query('UPDATE settings SET enabled=? WHERE id=1').run(+next.recall);
   if(old.learning!==next.learning)db.query('UPDATE learning_config SET enabled=? WHERE id=1').run(+next.learning);
@@ -128,7 +132,7 @@ function configure(service,from,to){
 }
 function snapshot(service){
   return {...service.store.change({action:'list'}),...service.prefs(),
-    learning:service.learn.snapshot(),thresholds:service.store.thresholds()};
+    learning:service.learn.snapshot(),thresholds:service.store.thresholds(),recallLimits:service.store.recallLimits()};
 }
 function dataRevision({items,learning,enabled}){
   return hash([items,enabled,learning?.candidates,learning?.autoIds,learning?.pending,learning?.organization]);
@@ -320,7 +324,9 @@ export class MemoryOperations{
     const reply=this.commit(p,digest,result,()=>{
       if(p.input.dataRevision)requireRule(p.input.dataRevision===dataRevision(snapshot(service)),'plugin_stale');
       const output=service.learn.manage(params,similar);
-      return {output:{...output,dataRevision:dataRevision(snapshot(service)),...service.prefs(),learning:service.learn.snapshot(),thresholds:service.store.thresholds()},
+      const state=snapshot(service);
+      return {output:{...output,dataRevision:dataRevision(state),...service.prefs(),learning:state.learning,
+        thresholds:state.thresholds,recallLimits:state.recallLimits},
         outcome:output.similarId?'rejected':'committed'};
     });
     if(op==='candidate-clear')this.host.changed();

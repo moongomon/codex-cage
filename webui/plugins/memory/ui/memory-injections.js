@@ -1,6 +1,7 @@
 import {pluginClient,pluginTransport} from '../../../public/plugin-client.js';
 import {uiValue} from '../../../public/ui-values.js';
 import {codexIcon} from '../../../public/codex-icons.js';
+import {maxRecall} from './memory-limits.js';
 
 const labels={global:'Global',project:'Project',session:'Session'};
 const identifier=value=>typeof value==='string'&&/^[a-zA-Z0-9._-]{1,128}$/.test(value);
@@ -49,7 +50,7 @@ export function injectionHistory({state,rpc,plugins}){
         for(const {el,turn} of group){
           const record=rows.find(r=>r?.turn===turn);
           if(!el.isConnected||el.dataset.pluginTurn!==turn||
-             !Number.isInteger(record?.count)||record.count<0||record.count>8||
+             !Number.isInteger(record?.count)||record.count<0||record.count>maxRecall||
              el.querySelector('.memory-injection'))continue;
           show(el,root,record.count,async()=>{
             const result=await api.read(entry,'injections',{root,turns:[turn],detail:true});

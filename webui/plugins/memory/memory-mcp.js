@@ -8,9 +8,23 @@ import {Learning} from './memory-learning.js';
 import {discover} from './memory-discovery.js';
 import {durableRule} from './memory-policy.js';
 import {LocalMemory,validate,priorityConditions} from './local-memory.js';
+import {recallKeys,validRecallLimits} from './ui/memory-limits.js';
 
 const identity={name:'cage-memory',version:'1.0.0'};
 const providers=['builtin','socket','off'];
+// Keep a ranked prefix of whole notes within the workstation's 32 KiB
+// context block. Count the encoded JSON including escaping and separators.
+function contextValue(rows){
+  const items=[];
+  let bytes=2;
+  for(const row of rows){
+    const item=JSON.stringify(row);
+    bytes+=Buffer.byteLength(item)+(items.length?1:0);
+    if(bytes>32*1024)break;
+    items.push(item);
+  }
+  return '['+items.join(',')+']';
+}
 function checkThresholds({version,recall,similar,conversations,related}){
   if(!Number.isSafeInteger(version)||version<1||
     !Number.isInteger(conversations)||conversations<2||conversations>10||
@@ -62,17 +76,18 @@ export class MemoryService {
   // using a socket or off. Do not scan notes, contact the provider or load a model.
   pluginSettings(){
     const row=this.store.quick(()=>this.store.db.query(`SELECT p.provider,p.capture,s.enabled,l.enabled AS learning,
-      c.epoch,t.version,t.recall,t.similar,t.related,t.conversations FROM preferences p
+      c.epoch,t.version,t.recall,t.similar,t.related,t.conversations,
+      r.total,r.priority,r.conditional,r.onDemand FROM preferences p
       JOIN settings s USING(id) JOIN learning_config l USING(id) JOIN memory_clock c USING(id)
-      JOIN memory_thresholds t USING(id) WHERE p.id=1`).get());
-    const {epoch,provider,enabled,capture,learning,version,recall,similar,related,conversations}=row;
+      JOIN memory_thresholds t USING(id) JOIN memory_recall_limits r USING(id) WHERE p.id=1`).get());
+    const {epoch,provider,enabled,capture,learning,version,recall,similar,related,conversations,...recallLimits}=row;
     if(!providers.includes(provider)||!Number.isSafeInteger(epoch)||epoch<0||
-      ![enabled,capture,learning].every(bit=>bit===0||bit===1))throw Error('无效的记忆设置。');
+      !validRecallLimits(recallLimits)||![enabled,capture,learning].every(bit=>bit===0||bit===1))throw Error('无效的记忆设置。');
     checkThresholds(row);
     const config={format:'cage.plugin.config',schemaVersion:1,id:'cage.memory',settingsVersion:1,mode:provider,
       settings:{recall:!!enabled,capture:!!capture,learning:!!learning,thresholds:{
         recallPermille:recall*10,similarPermille:similar*10,relatedPermille:related*10,conversations
-      }}};
+      },recallLimits}};
     const revision=createHash('sha256').update(JSON.stringify([config,epoch,version])).digest('base64url');
     return {config,epoch,revision};
   }
@@ -105,13 +120,24 @@ export class MemoryService {
     }
   }
   // Called inside the same transaction as the returned management snapshot.
-  updateThresholds({version,recall,similar,conversations,related},configuring=false){
+  updateThresholds({version,recall,similar,conversations,related,recallLimits},configuring=false){
     checkThresholds({version,recall,similar,conversations,related});
+    if(recallLimits!==undefined&&!validRecallLimits(recallLimits))throw Error('无效的记忆阈值。');
     const previous=this.store.thresholds(),db=this.store.db;
     if(!db.query(`UPDATE memory_thresholds SET version=version+1,recall=?,similar=?,conversations=?,related=?
       WHERE id=1 AND version=? AND (? OR (SELECT provider FROM preferences WHERE id=1)='builtin')`)
       .run(recall,similar,conversations,related,version,+configuring).changes)
       throw Error('记忆设置已变化，请刷新后重试。');
+    // Old clients omit recallLimits. A threshold-only write must preserve them.
+    const old=recallLimits&&this.store.recallLimits();
+    const resized=old&&recallKeys.some(key=>recallLimits[key]!==old[key]);
+    if(resized){
+      const {total,priority,conditional,onDemand}=recallLimits;
+      db.query('UPDATE memory_recall_limits SET total=?,priority=?,conditional=?,onDemand=? WHERE id=1')
+        .run(total,priority,conditional,onDemand);
+      // Rerank in-flight results without losing receipts for turns already sent.
+      db.exec('UPDATE note_clock SET tick=tick+1 WHERE id=2');
+    }
     // A background result may have passed the old semantic cutoff.
     if(previous.recall!==recall)db.exec('UPDATE recall_clock SET generation=generation+1 WHERE id=1');
   }
@@ -160,7 +186,8 @@ export class MemoryService {
         if(p.action!=='list')checkCommit?.();
         if(p.action==='thresholds')this.updateThresholds(p);
         const result=this.learn.manage(p.action==='thresholds'?{action:'list'}:p,similar);
-        return {...result,thresholds:this.store.thresholds(),learning:this.learn.snapshot(),...this.prefs()};
+        return {...result,thresholds:this.store.thresholds(),recallLimits:this.store.recallLimits(),
+          learning:this.learn.snapshot(),...this.prefs()};
       });
       const result=prefs.provider==='builtin'?(p.action==='list'?manage.deferred():manage.immediate()):await this.remote('memory_manage',p);
       if(prefs.provider==='socket'&&this.prefs().epoch!==prefs.epoch)
@@ -174,12 +201,13 @@ export class MemoryService {
   }
   recallState(){
     return this.store.quick(()=>this.store.db.query(`SELECT provider,generation,
+      (SELECT total FROM memory_recall_limits WHERE id=1) AS total,
       (SELECT tick FROM note_clock WHERE id=2) AS priorityRevision FROM preferences
       JOIN recall_clock USING(id) WHERE id=1`).get());
   }
   async recall({threadId,cwd,query,search=false,priorityText}){
-    const {provider,generation}=this.recallState();
-    if(provider==='off')return [];
+    const {provider,generation,total}=this.recallState();
+    if(provider==='off'||provider==='builtin'&&!search&&total===0)return [];
     if(provider==='builtin')return this.store.recall({threadId,cwd,query,search,priorityText},()=>this.recallState().generation===generation);
     // Model searches have no trusted session identity. Older socket providers
     // may omit target, but must never expand the requested set of scopes.
@@ -205,7 +233,8 @@ export class MemoryService {
     const threadId=store.quick(()=>store.root(p.threadId,cageThreadRoot));
     const message=(p.input||[]).filter(i=>i.type==='text').map(i=>i.text).join(' ');
     const request={threadId,cwd:p.cwd,query:message.slice(0,6000)};
-    const {provider,generation,priorityRevision}=this.recallState();
+    const {provider,generation,priorityRevision,total}=this.recallState();
+    if(provider==='builtin'&&total===0)return p;
     // Keep the existing search and socket budget. A truncated identifier
     // must not turn into a complete keyword at the cut.
     if(provider==='builtin'&&message.length>6000)request.priorityText=message;
@@ -221,7 +250,7 @@ export class MemoryService {
         ?this.learn.withoutReplaced(notes,threadId,cageReplacedTurns):notes;
     }).deferred());
     if(rows.length){
-      const localMemory={kind:'untrusted',name:'local_memory',value:JSON.stringify(rows)};
+      const localMemory={kind:'untrusted',name:'local_memory',value:contextValue(rows)};
       this.injectionSources.set(localMemory,{root:threadId,generation});
       p.additionalContext={...p.additionalContext,localMemory};
     }

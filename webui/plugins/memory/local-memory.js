@@ -1,6 +1,7 @@
 import {encode,dimensions} from './memory-encoder.js';
 import {preferenceKey,planNotes,comparable,nearest} from './memory-dedup.js';
 import {rank,identifiers} from './memory-ranking.js';
+import {defaultRecallLimits,validRecallLimits} from './ui/memory-limits.js';
 
 import {Database} from 'bun:sqlite';
 import {mkdirSync,chmodSync,readFileSync} from 'node:fs';
@@ -132,6 +133,8 @@ export class LocalMemory {
       CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, enabled INTEGER);
       CREATE TABLE IF NOT EXISTS memory_thresholds(id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
         recall REAL NOT NULL, similar REAL NOT NULL, conversations INTEGER NOT NULL, related REAL NOT NULL);
+      CREATE TABLE IF NOT EXISTS memory_recall_limits(id INTEGER PRIMARY KEY,
+        total INTEGER NOT NULL, priority INTEGER NOT NULL, conditional INTEGER NOT NULL, onDemand INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS live_rules ON rules(note) WHERE note IS NOT NULL`);
     // Learning writes are frequent but never invalidate a visible-note snapshot.
     if(!db.query("SELECT name FROM sqlite_master WHERE name='note_clock'").get()){
@@ -163,9 +166,18 @@ export class LocalMemory {
     }
     if(!db.query('SELECT 1 FROM memory_thresholds WHERE id=1').get())
       db.exec('INSERT OR IGNORE INTO memory_thresholds VALUES(1,1,88.5,93.5,3,90)');
+    if(!db.query('SELECT 1 FROM memory_recall_limits WHERE id=1').get()){
+      const {total,priority,conditional,onDemand}=defaultRecallLimits;
+      db.query('INSERT OR IGNORE INTO memory_recall_limits VALUES(1,?,?,?,?)').run(total,priority,conditional,onDemand);
+    }
   }
   thresholds(){
     return this.db.query('SELECT version,recall,similar,conversations,related FROM memory_thresholds WHERE id=1').get();
+  }
+  recallLimits(){
+    const limits=this.db.query('SELECT total,priority,conditional,onDemand FROM memory_recall_limits WHERE id=1').get();
+    if(!validRecallLimits(limits))throw Error('无效的记忆阈值。');
+    return limits;
   }
   // Semantic inference must never hold the SQLite writer lock. Use cached
   // vectors plus a bounded batch of missing notes, never a different scope.
@@ -403,6 +415,8 @@ export class LocalMemory {
   // databases, look for identifiers across the entire scope, even old rows.
   fallback(request){
     const args=this.scope(request),text=request.query;
+    const limits=request.search?undefined:this.recallLimits();
+    if(limits?.total===0)return [];
     const rows=this.db.query(`SELECT ${fields} FROM notes n WHERE ${visible}
       ORDER BY n.id DESC LIMIT 1001`).all(...args);
     if(rows.length>1000){
@@ -423,13 +437,13 @@ export class LocalMemory {
       }
       const pinned=this.db.query(`SELECT ${fields} FROM notes n WHERE ${visible}
         AND n.id<? AND n.id IN (SELECT note FROM pins UNION SELECT note FROM rules WHERE note IS NOT NULL)
-        ORDER BY n.id DESC LIMIT 8`).all(...args,before);
+        ORDER BY n.id DESC LIMIT ?`).all(...args,before,limits?Math.min(limits.total,limits.priority):8);
       const conditional=this.db.query(`SELECT ${fields} FROM notes n WHERE ${visible}
         AND n.id<? AND n.id IN (SELECT note FROM note_priority) ORDER BY n.id DESC LIMIT 1000`).all(...args,before);
       const matched=new Set(extra.map(r=>r.id));
       rows.push(...extra,...[...pinned,...conditional].filter(r=>!matched.has(r.id)));
     }
-    return rank(rows.map(decodeConditions),text,null,!request.search,undefined,args[0],request.priorityText);
+    return rank(rows.map(decodeConditions),text,null,!request.search,undefined,args[0],request.priorityText,limits);
   }
   // A worker reply may have crossed an edit, deletion or switch. Validate
   // against the current scope in a single short SQLite snapshot.
@@ -504,7 +518,8 @@ export class LocalMemory {
     });
     let rows=read();
     if(!rows.length)return [];
-    const ranked=query=>rank(rows,text,query,!search,this.quick(()=>this.thresholds().recall),args[0],request.priorityText);
+    const ranked=query=>rank(rows,text,query,!search,this.quick(()=>this.thresholds().recall),args[0],request.priorityText,
+      search?undefined:this.quick(()=>this.recallLimits()));
     if(search&&!text.trim())return rows.slice(0,8).map(({scope,text})=>({scope,text}));
     let query;
     if(text.trim().length>1&&!/^[\d.:_-]+$/.test(text.trim())){

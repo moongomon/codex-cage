@@ -31,11 +31,13 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
     for(const {id,scope,target} of data.learning?.candidates??[])candidates.set(id,{scope,target});
     return data;
   }
-  async function load(){
-    const {entry,config}=snapshot;
-    if(config.mode==='off'||entry.reason==='providerUnavailable')
+  async function load(candidate){
+    const {entry,config}=candidate;
+    if(config.mode==='off'||entry.reason==='providerUnavailable'){
+      snapshot=candidate;
       return {provider:config.mode,enabled:false,items:[],capture:config.settings.capture,
         error:config.mode==='off'?undefined:t('Memory service unavailable.')};
+    }
     const first=await api.read(entry,'list',{limit:100});
     let cursor=first.nextCursor;
     const seen=new Set();
@@ -48,7 +50,11 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
       cursor=next.nextCursor;
     }
     if(!valid())throw stale();
-    return rememberView(first);
+    // A failed refresh leaves the previous form on screen. Do not grant that
+    // form a newer revision until the entire replacement has loaded.
+    const data=rememberView(first);
+    snapshot=candidate;
+    return data;
   }
   return async params=>{
     // Older hosts only publish views and commands. Never downgrade a request
@@ -61,14 +67,15 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
     }
     const {action,pluginGuard,expectedEpoch,...input}=params;
     api??=pluginClient(pluginTransport(rpc),pluginGuard?.source);
-    if(!snapshot||action==='list')snapshot=await api.get(id);
-    const {entry,config}=snapshot;
+    const candidate=!snapshot||action==='list'?await api.get(id):snapshot;
+    const {entry,config}=candidate;
     const live=pluginGuard&&plugins.guard(pluginGuard.source);
     if(!valid()||entry.generation!==generation||pluginGuard&&(
       live?.generation!==pluginGuard.generation||live?.revision!==pluginGuard.revision||pluginGuard.revision!==entry.revision||pluginGuard.generation!==entry.generation||
       pluginGuard.source==='center'&&!entry.views.includes('center')||
       pluginGuard.source==='remember'&&!entry.commands.includes('remember')))throw stale();
-    if(action==='list')return load();
+    if(action==='list')return load(candidate);
+    snapshot??=candidate;
     const write={requestId:crypto.randomUUID(),confirmed:true};
     const update=['provider','capture','learningSwitch','thresholds'].includes(action)||action==='switch'&&config.mode==='builtin';
     let operation=operations[action]||action;
@@ -81,6 +88,7 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
       if(action==='thresholds'){
         const {recall,similar,related,conversations}=input;
         next.settings.thresholds={recallPermille:recall*10,similarPermille:similar*10,relatedPermille:related*10,conversations};
+        if(input.recallLimits!==undefined)next.settings.recallLimits=input.recallLimits;
       }
     }else{
       if(!entry.operations.includes(operation))throw stale();
@@ -122,9 +130,9 @@ export function memoryAccess({rpc,plugins,thread,current=()=>true}){
     }
     if(!valid())return;
     if(update||!output||operation==='candidate-clear'){
-      snapshot=await api.get(id);
-      if(snapshot.entry.revision!==receipt.revision||snapshot.entry.generation!==entry.generation)throw stale();
-      return load();
+      const fresh=await api.get(id);
+      if(fresh.entry.revision!==receipt.revision||fresh.entry.generation!==entry.generation)throw stale();
+      return load(fresh);
     }
     return rememberView(output);
   };

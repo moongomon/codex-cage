@@ -999,3 +999,85 @@ test('generated conditional keyword boundaries never change the source or fallba
   }),{seed:510198,numRuns:80});
   expect((await a.change({action:'list'})).items).toEqual(before);
 }));
+
+test('generated: recall caps admit the highest ranked unique notes, skipping full classes',()=>{
+  const count=fc.oneof(fc.constantFrom(0,1,8,32),fc.integer({min:0,max:32}));
+  const note=fc.record({type:fc.constantFrom('priority','conditional','onDemand','miss'),
+    key:fc.integer({min:0,max:40})});
+  fc.assert(fc.property(fc.record({total:count,priority:count,conditional:count,onDemand:count}),
+    fc.array(note,{minLength:1,maxLength:90}),(limits,entries)=>{
+      // All texts match equally. Conditional matches come first, then tied
+      // priority notes, then ordinary notes (including untriggered conditions).
+      const rows=entries.map(({type,key},id)=>({
+        id,scope:'global',text:'berry item '+String(key).padStart(2,'0'),pinned:Number(type==='priority'),
+        ...(['conditional','miss'].includes(type)?{priorityWhen:{projects:[],keywords:[type==='miss'?'pear':'berry']}}:{})
+      }));
+      const expected=new Set();
+      for(const kind of ['conditional','priority','onDemand']){
+        const order=[...rows].reverse().filter(({id})=>{
+          const type=entries[id].type;
+          return kind===(type==='miss'?'onDemand':type);
+        });
+        const unique=[...new Set(order.map(row=>row.text))].filter(t=>!expected.has(t));
+        for(const text of unique.slice(0,limits[kind]))expected.add(text);
+      }
+      const recalled=rank(rows,'berry',null,true,88.5,null,undefined,limits);
+      expect(recalled.map(n=>n.text)).toEqual([...expected].slice(0,limits.total));
+      expect(rank(rows,'berry',null,false,88.5,null,undefined,limits)).toEqual(rank(rows,'berry',null,false));
+    }),{seed:632712,numRuns:120,verbose:true});
+});
+
+test('recall caps apply in the worker, late fallback and scoped reads, without changing explicit search',()=>fixture(async(a,b)=>{
+  a.store.embed=b.store.embed=async()=>null;
+  const limits={total:14,conditional:3,priority:9,onDemand:2};
+  const items=[];
+  for(let i=0;i<20;i++){
+    items.push({scope:'global',text:'pinned '+i,pinned:true},
+      {scope:'global',text:'rule '+i,priorityWhen:{projects:['/demo']}},
+      {scope:'project',target:'/demo',text:'fruit '+String(i).padStart(2,'0')},
+      {scope:'session',target:'foreign',text:'invisible '+i,priorityWhen:{keywords:['fruit']}},
+      {scope:'global',text:'ignored '+i,pinned:true,enabled:false});
+  }
+  await a.change({action:'import',items});
+  const set=recallLimits=>b.change({action:'thresholds',...b.store.thresholds(),recallLimits});
+  expect(await trigger(a,null,'fruit')).toHaveLength(8);
+  await set(limits);
+  const expected=['rule 19','rule 18','rule 17','fruit 19','fruit 18',
+    ...Array.from({length:9},(_,i)=>'pinned '+(19-i))];
+  const fallback={run:async()=>null};
+  for(const bg of [null,fallback])expect(await trigger(a,bg,'fruit')).toEqual(expected);
+  const bg=new BackgroundRecall(dirname(dirname(b.socket)),join(import.meta.dir,'../plugins/memory/memory-worker.js'),3000);
+  try{
+    const fromWorker=await bg.run({threadId:'physical',cwd:'/demo',query:''},a.recallState().generation);
+    expect(fromWorker.map(n=>n.text)).toEqual(expected.filter(t=>!t.startsWith('fruit')));
+  }finally{bg.close()}
+  const gate=Promise.withResolvers();
+  const pending=trigger(a,{run:()=>gate.promise},'fruit');
+  await set({...limits,conditional:0,priority:0});
+  gate.resolve(expected.map(text=>({text,scope:'global'})));
+  expect(await pending).toEqual(['fruit 19','fruit 18']);
+  await set({...limits,total:0});
+  let calls=0;
+  a.store.embed=async()=>{calls++;return null};
+  expect(await trigger(a,{run:()=>{calls++;return []}},'fruit')).toEqual([]);
+  expect(await a.recall({query:'fruit'})).toEqual([]);
+  expect(calls).toBe(0);
+  expect((await a.recall({query:'pinned',search:true})).length).toBe(8);
+  expect((await b.change({action:'list'})).items.length).toBe(items.length);
+}));
+
+test('recall caps fit whole escaped UTF-8 notes into the context budget in rank order',()=>fixture(async(a,b)=>{
+  const items=Array.from({length:32},(_,i)=>({scope:'global',pinned:true,
+    text:'note '+i+' '+('梨"\\\n'.repeat(145))+'end'}));
+  await a.change({action:'import',items});
+  await a.change({action:'thresholds',...a.store.thresholds(),
+    recallLimits:{total:32,priority:32,conditional:32,onDemand:32}});
+  const ranked=await b.recall({query:''});
+  expect(ranked).toHaveLength(32);
+  const {additionalContext:{localMemory}}=await b.attach({threadId:'long',input:[]});
+  const rows=JSON.parse(localMemory.value);
+  expect(rows.length).toBeGreaterThan(8);
+  expect(rows).toEqual(ranked.slice(0,rows.length));
+  expect(Buffer.byteLength(localMemory.value)).toBeLessThanOrEqual(32768);
+  expect(Buffer.byteLength(JSON.stringify(ranked.slice(0,rows.length+1)))).toBeGreaterThan(32768);
+}));

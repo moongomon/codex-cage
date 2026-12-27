@@ -25,7 +25,10 @@
 #memoryCenter .memory-number .tool-row{flex-wrap:nowrap;gap:4px}
 #memoryCenter .memory-number small{width:84px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums}
 #memoryCenter .memory-number input{flex:none;width:84px;text-align:right;font-variant-numeric:tabular-nums}
-.memory-thresholds .dialog-actions{margin-top:16px}
+.memory-thresholds h3{font-size:14px;margin:12px 0 0}
+#memoryCenter .memory-thresholds .dialog-actions{position:sticky;bottom:-8px;z-index:1;background:var(--app-panel);border-top:1px solid var(--app-border);padding:12px 0 8px;margin-top:4px}
+#memoryCenter .memory-thresholds{scroll-padding-bottom:72px}
+#memoryCenter .memory-thresholds .settings-row{overflow-wrap:anywhere}
 #memoryCenter textarea{width:100%;min-height:68px;display:block}
 .memory-compose{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
 .memory-compose .tool-row{justify-content:space-between}

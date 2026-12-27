@@ -16,6 +16,7 @@
       "recall": true,
       "capture": false,
       "learning": true,
+      "recallLimits": {"total": 8, "priority": 8, "conditional": 8, "onDemand": 8},
       "thresholds": {
         "recallPermille": 885,
         "similarPermille": 935,

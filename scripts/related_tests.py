@@ -113,6 +113,7 @@ EXTRA = {
     "memory-worker": "session memory",
     "memory-background": "session memory",
     "memory-ranking": "memory",
+    "memory-limits": "memory session",
     "memory-dedup": "session memory",
     "memory-requirements": "memory",
     "bundled-grants": "memory bridge session",

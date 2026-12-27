@@ -1,8 +1,15 @@
 import {button,field,node,row,skeleton} from '../../../public/panel-kit.js';
 import {ui,uiValue} from '../../../public/ui-values.js';
+import {defaultRecallLimits,maxRecall,validRecallLimits} from './memory-limits.js';
 
 const tabs={library:'Memories',automation:'Automation',thresholds:'Thresholds',service:'Service'};
-const limits=[
+const recallFields=[
+  ['total','Total per turn','Caps all three types together. Zero skips automatic recall without pausing learning.'],
+  ['conditional','Conditional priority limit','Project or keyword matches are selected first.'],
+  ['priority','Priority limit','Counts priority notes that match the message or fill unused slots.'],
+  ['onDemand','On-demand limit','Includes relevant notes whose priority conditions did not match.']
+];
+const thresholds=[
   ['recall','Semantic recall','Higher values reduce matches based on meaning alone. Keyword matches and priority recall still apply.',88.5],
   ['similar','Similar memory warning','Lower values flag more possible duplicates and group more messages into recurring topics.',93.5],
   ['conversations','Conversations required','Learning needs independent conversations across multiple UTC dates. Changes apply to new evidence.',3],
@@ -25,7 +32,7 @@ export function memoryToggle(title,hint,enabled,change){
   return label;
 }
 
-function thresholdForm(values,update,view){
+function thresholdForm(values,limits,update,view){
   const form=node('form',null,'memory-thresholds');
   if(!values){
     form.append(node('small','Thresholds require the built-in memory service.'));
@@ -33,31 +40,45 @@ function thresholdForm(values,update,view){
   }
   form.append(node('small','These values apply to all accounts sharing this local memory. Changes take effect after saving.'));
   const inputs=new Map();
-  for(const [key,title,hint] of limits){
+  function add(key,title,hint,original,reset,min,max,step){
     const label=node('label',null,'settings-row');
-    const count=key==='conversations';
-    const input=field(title,values[key],'number');
+    const input=field(title,original,'number');
     input.name=key;
     input.required=true;
-    input.min=count?'2':'70';
-    input.max=count?'10':'100';
-    input.step=count?'1':'0.1';
+    input.min=String(min);
+    input.max=String(max);
+    input.step=String(step);
+    if(step===1)input.inputMode='numeric';
     const value=node('span',null,'memory-number');
     const number=row(input);
-    if(!count)number.append(node('span','%'));
-    const range=node('small',ui`${Number(input.min)}–${Number(input.max)}`);
+    if(step!==1)number.append(node('span','%'));
+    const range=node('small',ui`${min}–${max}`);
     value.append(number,range);
     label.append(description(title,hint),value);
     form.append(label);
-    inputs.set(key,input);
+    inputs.set(key,{input,original,reset});
   }
-  const changed=()=>[...inputs].some(([key,input])=>input.valueAsNumber!==values[key]);
+  // Older workstations do not advertise these fields. Keep their existing
+  // threshold form usable without suggesting that a limit would be saved.
+  const supported=validRecallLimits(limits);
+  if(supported){
+    form.append(node('h3','Automatic recall limits'),
+      node('small','Set a type to zero to skip it. These limits do not affect manual searches.'));
+    for(const [key,title,hint] of recallFields)
+      add(key,title,hint,limits[key],defaultRecallLimits[key],0,maxRecall,1);
+    form.append(node('h3','Matching and learning'));
+  }
+  for(const [key,title,hint,reset] of thresholds){
+    const count=key==='conversations';
+    add(key,title,hint,values[key],reset,count?2:70,count?10:100,count?1:0.1);
+  }
+  const changed=()=>[...inputs.values()].some(({input,original})=>input.valueAsNumber!==original);
   const save=button('Save thresholds');
   save.type='submit';
   save.classList.add('primary-action');
   const refresh=()=>{save.disabled=!changed()};
   const reset=button('Restore defaults',()=>{
-    for(const [key,,,value] of limits)inputs.get(key).value=String(value);
+    for(const {input,reset} of inputs.values())input.value=String(reset);
     refresh();
   });
   const footer=row(reset,save);
@@ -69,7 +90,8 @@ function thresholdForm(values,update,view){
     event.preventDefault();
     if(!changed()||!form.reportValidity())return;
     const params={action:'thresholds',version:values.version};
-    for(const [key,input] of inputs)params[key]=input.valueAsNumber;
+    for(const [key] of thresholds)params[key]=inputs.get(key).input.valueAsNumber;
+    if(supported)params.recallLimits=Object.fromEntries(recallFields.map(([key])=>[key,inputs.get(key).input.valueAsNumber]));
     void update(params);
   };
   refresh();
@@ -152,7 +174,7 @@ export function renderCenter(view,data,parts,update){
     learningView
   );
   if(!builtin||!learning)automation.append(node('small','Automatic learning requires the built-in memory service.'));
-  sections(view,{library,automation,thresholds:builtin&&(view.pendingForm??thresholdForm(thresholds,update,view)),service});
+  sections(view,{library,automation,thresholds:builtin&&(view.pendingForm??thresholdForm(thresholds,data.recallLimits,update,view)),service});
 }
 
 export function installMemoryCenter(plugins,open){

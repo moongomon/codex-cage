@@ -68,6 +68,7 @@ class Selection(unittest.TestCase):
     def test_plugin_catalog_and_managed_entry_points(self):
         for path in ("webui/cage-plugins.js", "webui/public/cage-plugins.js",
                      "webui/plugins/memory/ui/cage-memory.manifest.json", "webui/plugins/memory/ui/memory-injections.js",
+                     "webui/plugins/memory/ui/memory-limits.js",
                      "webui/tests/plugin-fixture.mjs"):
             with self.subTest(path=path):
                 plan = " ".join(" ".join(cmd) for _, cmd in selector.plan([path], [], ci=True))

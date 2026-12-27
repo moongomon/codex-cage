@@ -75,6 +75,7 @@
 | `settings.capture` | `preferences.capture` | 自动写入许可。关闭不影响主动保存。 |
 | `settings.learning` | `learning_config.enabled` | 内置学习实际运行要求召回、写入、学习同时开启。 |
 | `settings.thresholds` | `memory_thresholds` | `recallPermille / similarPermille / relatedPermille / conversations` 对应 `recall / similar / related / conversations`。保留阈值版本及已学习条目原有证据要求。 |
+| `settings.recallLimits` | `memory_recall_limits` | 内置自动召回的 `total`、`priority`、`conditional`、`onDemand` 共用阈值版本。各项为 0–32 的整数，默认均为 8。写入时须提供完整四项，省略整个字段会保留原值。[计数规则](../local-memory.md#自动召回条数) |
 
 默认值见[完整配置](v1/memory.config.json)。已有库优先，关闭状态也须直接读底表，不能用关闭时的展示快照替代原开关。停用学习、写入、召回或切离内置服务前，明确告知并确认清除未确认观察和任务，保留正式记忆。自定义服务沿用受信本机 `provider.sock` 和原接口。其召回状态由该服务管理，内置参数保留但暂停使用。不得把替代服务数据写回内置库。
 

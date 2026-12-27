@@ -674,3 +674,92 @@ fault('conditional priority and receipt commit together across a second failure,
   ]},write()));
   check.deepEqual(await c.notes(),before);
 }));
+
+const defaultLimits={total:8,priority:8,conditional:8,onDemand:8};
+const larger={total:13,priority:12,conditional:0,onDemand:1};
+const withLimits=(config,recallLimits)=>({...config,settings:{...config.settings,recallLimits}});
+
+rules('recall limits validate all four fields and preserve legacy writes and snapshots',()=>fixture(async(a,b,open)=>{
+  const original=await a.api.get(id);
+  check.deepEqual(original.config.settings.recallLimits,defaultLimits);
+  const invalid=[null,[],{}, {...larger,other:1}];
+  for(const key of Object.keys(larger)){
+    const partial={...larger};delete partial[key];
+    invalid.push(partial);
+    for(const value of [-1,33,0.5,'1',false,null])invalid.push({...larger,[key]:value});
+  }
+  for(const limits of invalid){
+    await check.rejects(a.api.configure(original,withLimits(original.config,limits),write()),{code:'plugin_invalid'});
+    await check.rejects(b.service.change({action:'thresholds',...b.service.store.thresholds(),recallLimits:limits}));
+  }
+  check.deepEqual(await a.api.get(id),original);
+  const old=await b.api.get(id);
+  await a.api.configure(original,withLimits(original.config,larger),write());
+  await check.rejects(b.api.configure(old,old.config,write()),{code:'plugin_stale'});
+  const fresh=open('clean');
+  const view=await fresh.api.get(id);
+  check.deepEqual(view.config.settings.recallLimits,larger);
+  const next=structuredClone(view.config);
+  delete next.settings.recallLimits;
+  next.settings.thresholds.similarPermille=901;
+  await fresh.api.configure(view,next,write());
+  const result=await b.service.change({action:'thresholds',...b.service.store.thresholds(),recall:89});
+  check.deepEqual(result.recallLimits,larger);
+  check.equal(result.thresholds.similar,90.1);
+  check.equal(result.thresholds.recall,89);
+  check.deepEqual((await a.api.get(id)).config.settings.recallLimits,larger);
+}));
+
+fault('recall limits rollback, receipt replay, restart and a concurrent in-flight turn',()=>fixture(async(a,b,open)=>{
+  const db=a.host.operations.db;
+  await b.service.change({action:'import',items:Array.from({length:16},(_,i)=>({text:'Pear '+i,pinned:true,scope:'global'}))});
+  const before=await a.api.get(id),next=withLimits(before.config,larger),w=write();
+  const send=()=>b.host.context({threadId:'pending',input:[]});
+  const context=await send(),attempt=b.host.begin(context);
+  const items=JSON.parse(context.additionalContext.localMemory.value);
+  check.equal(items.length,8);
+  for(const point of ['UPDATE ON memory_thresholds','UPDATE ON memory_recall_limits','UPDATE ON note_clock','INSERT ON plugin_memory_receipts']){
+    db.exec("CREATE TEMP TRIGGER stop AFTER "+point+" BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    try{await check.rejects(a.api.configure(before,next,w))}
+    finally{db.exec('DROP TRIGGER stop')}
+    await check.rejects(a.api.receipt(id,w.requestId),{code:'plugin_unknown'});
+    check.deepEqual(await a.api.get(id),before);
+    check.deepEqual(await send(),context);
+  }
+  const {receipt}=await a.api.configure(before,next,w);
+  a.host.close();
+  const fresh=open('a');
+  check.deepEqual((await fresh.api.configure(before,next,w)).receipt,receipt);
+  check.equal(fresh.service.store.thresholds().version,2);
+  b.host.resolve(attempt,'earlier');
+  check.deepEqual(await injectionRead(fresh,'pending',['earlier'],true),[{turn:'earlier',count:8,items}]);
+  check.equal(JSON.parse((await send()).additionalContext.localMemory.value).length,12);
+  check.equal((await b.notes()).length,16);
+}));
+
+test('rules: recall limits graph: shared changes, disabled classes, reset and invalid retries',()=>fixture(async(a,b)=>{
+  const items=Array.from({length:16},(_,i)=>({scope:'global',text:'seed '+i,pinned:true}));
+  const baseline=(await a.service.change({action:'import',items})).items;
+  const states={defaults:defaultLimits,larger,none:{...larger,priority:0}};
+  const counts={defaults:8,larger:12,none:0};
+  // A lookup and an invalid update never change stored values. A successful
+  // replacement selects its own state, irrespective of previous limits.
+  let paths=0;
+  const change=recallLimits=>a.service.change({action:'thresholds',...a.service.store.thresholds(),recallLimits});
+  await traverse('defaults',Object.keys(states),[...Object.keys(states),'read','invalid'],async(trace,edge)=>{
+    paths++;
+    await change(defaultLimits);
+    let state='defaults';
+    for(const action of trace){
+      const from=state;
+      if(action==='invalid')await check.rejects(change({...larger,total:33}));
+      else if(action!=='read'){await change(states[action]);state=action}
+      const peer=await b.service.change({action:'list'});
+      check.deepEqual(peer.recallLimits,states[state]);
+      check.deepEqual(peer.items,baseline);
+      check.equal((await b.service.recall({query:''})).length,counts[state]);
+      edge({action,from,to:state});
+    }
+  },{pairs:true});
+  check.equal(paths,15+75);
+}),30000);

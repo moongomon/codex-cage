@@ -75,6 +75,7 @@ Use UTF-8 JSON, at most 64 KiB per manifest or configuration, depth 16. Reject d
 | `settings.capture` | `preferences.capture` | Allows automatic saves. Turning it off preserves manual saves. |
 | `settings.learning` | `learning_config.enabled` | Learning runs only when all three switches are on in built-in mode. |
 | `settings.thresholds` | `memory_thresholds` | Map recallPermille, similarPermille, relatedPermille and conversations to recall, similar, related and conversations. Preserve threshold version and evidence requirements at promotion. |
+| `settings.recallLimits` | `memory_recall_limits` | Built-in automatic recall uses `total`, `priority`, `conditional` and `onDemand`. Each accepts an integer from 0 to 32 and defaults to 8. Supply all four or omit the object to preserve existing values. Changes share the threshold version. See [counting rules](../local-memory.en.md#automatic-recall-limits). |
 
 See [defaults](v1/memory.config.json). Existing settings take precedence. When disabled, read the underlying settings rather than the disabled display snapshot. Confirm removal of pending observations and jobs before pausing learning, capture, recall or leaving the built-in provider. Preserve saved notes. The trusted local `provider.sock` keeps its own recall switch and existing protocol. Retain inactive built-in parameters and never mirror external provider data.
 

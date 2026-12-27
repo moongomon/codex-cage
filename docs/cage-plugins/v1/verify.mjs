@@ -19,13 +19,13 @@ function check(validate, input, expected = true) {
   assert.equal(validate(input), expected, JSON.stringify({input, errors:validate.errors}))
   checks++
 }
-function closed(validate, obj) {
+function closed(validate, obj, optional = []) {
   check(validate, obj)
   check(validate, {...obj, accountId:'foreign'}, false)
   for (const key of Object.keys(obj)) {
     const patch = {...obj}
     delete patch[key]
-    check(validate, patch, false)
+    check(validate, patch, optional.includes(key))
   }
 }
 
@@ -40,7 +40,7 @@ for (const name of ['memory', 'clock']) {
     if (m.contributes[kind]) check(manifest, {...m, permissions:m.permissions.filter(g => g !== grant)}, false)
   }
   closed(config, c)
-  closed(settings, c.settings)
+  closed(settings, c.settings, name === 'memory' ? ['recallLimits'] : [])
   const linked = x => config(x) && x.id === m.id && x.settingsVersion === m.settingsVersion &&
     (x.mode === 'off' || m.modes.includes(x.mode)) && settings(x.settings)
   for (const mode of [...m.modes, 'off']) check(linked, {...c, mode})
@@ -78,6 +78,14 @@ for (const name of ['memory', 'clock']) {
     assert.deepEqual(entry.operations, operations.filter(o => o.when.modes.includes('builtin')).map(o => o.id))
     assert.deepEqual(entry.views, [])
     assert(views.find(v => v.id === 'center').when.requireMcp)
+    const limits = c.settings.recallLimits
+    assert.deepEqual(limits, {total:8, priority:8, conditional:8, onDemand:8})
+    closed(recallLimits => settings({...c.settings, recallLimits}), limits)
+    for (const key of Object.keys(limits)) {
+      for (const n of [-1,0,0.5,32,33,'8',null]) {
+        check(settings, {...c.settings, recallLimits:{...limits, [key]:n}}, n === 0 || n === 32)
+      }
+    }
     for (const key of Object.keys(c.settings.thresholds)) {
       const [min,max] = key === 'conversations' ? [2,10] : [700,1000]
       for (const n of [min-1,min,min+0.5,max,max+1,String(max),null]) {

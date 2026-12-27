@@ -20,7 +20,7 @@ Type `/` and choose `/remember` to insert the command. Add the note and submit t
 
 Only a complete `/remember` command at the start of the message triggers a direct save. Empty commands, missing scope targets and failed saves keep your input and never fall back to sending a message. The command stays out of the task queue even during an active turn. Ordinary text, including the former Chinese prefixes, goes to Codex as usual. Requests through model tools, automatic capture and learning still follow the existing settings.
 
-The WebUI binds project and session scope. Manage scoped notes in settings. Up to eight matching or pinned notes are recalled per turn. Automatic capture recognizes a limited set of short preferences and project conventions after a successful turn. Switching off automatic capture does not prevent explicit saves.
+The WebUI binds project and session scope. Manage scoped notes in settings. By default, up to eight matching or pinned notes are recalled per turn. Automatic capture recognizes a limited set of short preferences and project conventions after a successful turn. Switching off automatic capture does not prevent explicit saves.
 
 ## Conditional priority
 
@@ -28,7 +28,7 @@ In **Memory center → Memories** or **Settings → General → Local shared mem
 
 - Enter one item per line. Up to 8 absolute paths match the exact directory and its descendants, with case preserved. **Use current project** fills in a path. Normalization does not resolve symlinks.
 - Enter up to 16 keywords of at most 80 UTF-16 units each. Literal matching ignores case and checks the full text of the current input. ASCII letters, digits and underscores form identifiers, so `app` does not match `apple`. Earlier messages and tool outputs cannot trigger a rule.
-- Visibility and enabled state apply first. Any match puts a note ahead of ordinary results. Otherwise it remains eligible on relevance alone. Up to 8 distinct texts are included. Ordinary priority notes still fill unused slots. Active searches ignore priority conditions.
+- Visibility and enabled state apply first. Any match puts a note ahead of ordinary results. Otherwise it remains eligible on relevance alone. The default limit is 8 distinct texts per turn. Ordinary priority notes still fill unused slots. Active searches ignore priority conditions.
 - Save **On demand** or **Priority** to clear conditions. Editing only the text preserves them, including on split notes. Continuous organization skips conditional notes. JSON imports and exports preserve conditions. Older workstations recall these notes on demand. Use project scope to restrict visibility.
 
 ## Viewing injected memories
@@ -47,6 +47,23 @@ The shared home database keeps the text of the most recent 4,096 turn records ac
 - **Automation** controls recall into the current conversation, capture of explicit preferences after successful turns and learning from repeated preferences. For manual saves with recall, turn off automatic capture. This also pauses learning. Turning off recall in the built-in service pauses capture and learning and makes model management tools unavailable. Pausing learning clears pending observations and jobs but keeps saved notes.
 - **Thresholds** is available for the built-in provider. Edit values or select **Restore defaults**, then choose **Save thresholds**. Settings persist in the shared local database across restarts. If another account saved changes first, refresh and review the latest values before trying again.
 - **Service** switches between the built-in provider, a custom local provider and disabled memory for all accounts sharing the database. Switching providers leaves existing notes in place. If another account switches providers, writes from an older view are rejected. Refresh and check the active provider before retrying.
+
+### Automatic recall limits
+
+In **Memory center → Thresholds**, enter whole numbers from 0 to 32 and choose **Save thresholds**. Each limit defaults to 8. All accounts sharing the library use the new limits from the next turn. **Restore defaults** resets both the limits and the matching and learning thresholds below. Save to apply the reset.
+
+| Setting | What counts |
+|---|---|
+| Total per turn | All automatically included notes. Identical text counts once. |
+| Conditional priority limit | Notes triggered by a matching project or keyword, selected first. |
+| Priority limit | Priority notes that match the message or fill unused slots. |
+| On-demand limit | Ordinary relevant notes, including those whose priority conditions did not match. |
+
+Limits do not reserve slots. Once a type reaches its limit, selection continues with other types in rank order. For example, a total of 12 and a conditional priority limit of 3 allow up to 3 triggered notes. Other types can fill the remaining slots. To include 12 notes of one type, set both the total and that type’s limit to at least 12.
+
+Set a type to 0 to skip it. A total of 0 skips automatic recall and leaves manual search, capture and learning settings unchanged. The 32 KiB context budget can reduce the count. Only whole notes are included, in rank order. Expand **Injected memories** below a message to check the actual count. Changing limits leaves earlier records intact.
+
+### Matching and learning
 
 | Threshold | Default | Range | Effect |
 |---|---:|---:|---|

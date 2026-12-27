@@ -7,6 +7,16 @@
     "recall": {"type": "boolean"},
     "capture": {"type": "boolean"},
     "learning": {"type": "boolean"},
+    "recallLimits": {
+      "type": "object", "additionalProperties": false,
+      "required": ["total", "priority", "conditional", "onDemand"],
+      "properties": {
+        "total": {"$ref": "#/$defs/limit"},
+        "priority": {"$ref": "#/$defs/limit"},
+        "conditional": {"$ref": "#/$defs/limit"},
+        "onDemand": {"$ref": "#/$defs/limit"}
+      }
+    },
     "thresholds": {
       "type": "object", "additionalProperties": false,
       "required": ["recallPermille", "similarPermille", "relatedPermille", "conversations"],
@@ -18,5 +28,8 @@
       }
     }
   },
-  "$defs": {"permille": {"type": "integer", "minimum": 700, "maximum": 1000}}
+  "$defs": {
+    "permille": {"type": "integer", "minimum": 700, "maximum": 1000},
+    "limit": {"type": "integer", "minimum": 0, "maximum": 32}
+  }
 }

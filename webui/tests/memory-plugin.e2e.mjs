@@ -293,3 +293,103 @@ async function injectionMessages(){
     rmSync(dir,{recursive:true,force:true});
   }
 }
+
+// The number shown on an earlier turn must survive a subsequent lower limit.
+{
+  const dir=mkdtempSync(join(tmpdir(),'recall-limits-ui-'));
+  const primary=new MemoryService(dir),peer=new MemoryService(dir);
+  primary.store.embed=peer.store.embed=async()=>null;
+  const plugin=new WorkstationPlugins({memory:()=>primary,command:'bun',script:'fixture',request});
+  const list=()=>peer.change({action:'list'});
+  const defaults={total:8,priority:8,conditional:8,onDemand:8};
+  const desired={total:12,priority:32,conditional:0,onDemand:1};
+  let drop=true,past;
+  try{
+    const notes=Array.from({length:16},(_,i)=>({scope:'global',text:'Orchard variety '+i,pinned:true}));
+    await primary.change({action:'import',items:notes});
+    await withPanel(async(method,p,thread)=>{
+      if(past&&['thread/list','thread/read','thread/resume'].includes(method)){
+        const current={...thread,turns:[past]};
+        return method==='thread/list'?{data:[current]}:{thread:current};
+      }
+      if(method!=='host/cagePlugins')return;
+      const result=await plugin.rpc(p).catch(error=>{
+        if(error.code==='plugin_stale')throw Object.assign(new ExpectedRejection(error.message),{code:error.code});
+        throw error;
+      });
+      if(drop&&p.action==='configure'){drop=false;throw new ExpectedRejection('Lost response')}
+      return result;
+    },async(page,calls)=>{
+      const dialog=page.locator('#memoryCenter'),form=dialog.locator('.memory-thresholds');
+      const field=key=>form.locator('input[name="'+key+'"]');
+      const save=dialog.getByRole('button',{name:'Save thresholds'});
+      const verify=async limits=>{
+        for(const [key,n] of Object.entries(limits))assert.equal(await field(key).inputValue(),String(n));
+      };
+      const open=async()=>{
+        await page.click('#memoryCenterButton');
+        await dialog.getByRole('tab',{name:'Thresholds'}).click();
+        await form.waitFor();
+      };
+      const writes=()=>calls.filter(c=>c.method==='host/cagePlugins'&&c.params.action==='configure');
+      await page.selectOption('#languageSelect','en',{force:true});
+      await open();await verify(defaults);
+      for(const value of ['-1','33','1.5','']){
+        await field('conditional').fill(value);
+        await save.click();
+        assert.equal(writes().length,0);
+      }
+      for(const [key,n] of Object.entries(desired))await field(key).fill(String(n));
+      await save.click();
+      await dialog.getByText('Thresholds saved.').waitFor();
+      assert.equal(writes().length,1);
+      assert.equal(calls.filter(c=>c.params.action==='receipt').at(-1).params.requestId,writes()[0].params.requestId);
+      assert.deepEqual((await list()).recallLimits,desired);
+      const context=await plugin.context({threadId:'one',input:[{type:'text',text:'Example'}]});
+      const sent=JSON.parse(context.additionalContext.localMemory.value);
+      assert.equal(sent.length,12);
+      plugin.resolve(plugin.begin(context,'turn/start'),'many');
+      past={id:'many',status:'completed',items:[{type:'userMessage',id:'msg',content:[{type:'text',text:'Example'}]}]};
+      await page.reload();await open();await verify(desired);
+      await field('priority').fill('2');
+      // A peer saves before the local catalog learns of the new revision.
+      // The failed refresh must not rebase the retained draft onto that revision.
+      const revised={...desired,conditional:5};
+      await peer.change({action:'thresholds',...(await list()).thresholds,recallLimits:revised});
+      page.once('dialog',d=>d.accept());
+      await dialog.locator('[data-refresh]').click();
+      await dialog.getByText('Memory settings changed. Refresh and try again.').waitFor();
+      await verify({...desired,priority:2});
+      await save.click();
+      await dialog.locator('[aria-busy=false].memory-content').waitFor();
+      assert.deepEqual((await list()).recallLimits,revised);
+      assert.equal(writes().length,1);
+      page.once('dialog',d=>d.accept());
+      await dialog.locator('[data-refresh]').click();
+      await dialog.locator('[aria-busy=false].memory-content').waitFor();
+      await verify(revised);
+      await page.setViewportSize({width:320,height:680});
+      await page.selectOption('#languageSelect','zh-CN',{force:true});
+      for(const name of ['每轮召回总上限','优先召回上限','条件优先召回上限','按需召回上限'])
+        await form.getByRole('spinbutton',{name,exact:true}).waitFor();
+      assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await form.getByRole('button',{name:'恢复默认值'}).click();
+      await verify(defaults);
+      assert.deepEqual((await list()).recallLimits,revised);
+      await form.getByRole('button',{name:'保存阈值'}).click();
+      await dialog.getByText('阈值已保存。').waitFor();
+      assert.deepEqual((await list()).recallLimits,defaults);
+      await page.keyboard.press('Escape');
+      const summary=page.locator('.memory-injection summary');
+      await summary.locator('data[value="12"]').waitFor();
+      await summary.click();
+      await page.locator('.memory-injection-body bdi').first().waitFor();
+      assert.deepEqual(await page.locator('.memory-injection-body bdi').allTextContents(),sent.map(n=>n.text));
+      assert(!calls.some(c=>['turn/start','turn/steer','host/memory'].includes(c.method)));
+      console.log('PASS recall limits, receipt loss, peer conflict, narrow Chinese form, reset and earlier injection counts');
+    });
+  }finally{
+    plugin.close();primary.store.db.close();peer.store.db.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+}

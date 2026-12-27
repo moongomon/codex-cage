@@ -1,3 +1,5 @@
+import {defaultRecallLimits} from './ui/memory-limits.js';
+
 // Technical synonyms supplement short queries that lack sentence context.
 const aliases=new Map();
 for(const group of [['部署','上线','deploy','deployment'],['测试','用例','tests','testing'],['备份','backup'],['重启','restart'],['简短','简洁','brief','concise']]){
@@ -49,8 +51,9 @@ function triggered(when,project,phrase){
     when.keywords.some(keyword=>containsKeyword(phrase,keyword)));
 }
 
-export function rank(rows,query,vector,includePins,recall=88.5,project=null,priorityText){
-  if(!rows.length)return [];
+export function rank(rows,query,vector,includePins,recall=88.5,project=null,priorityText,limits=defaultRecallLimits){
+  const totalLimit=includePins?limits.total:8;
+  if(!rows.length||!totalLimit)return [];
   const phrase=query.trim().toLowerCase();
   const message=priorityText?.toLowerCase()??phrase;
   const terms=new Set(tokens(phrase));
@@ -97,15 +100,23 @@ export function rank(rows,query,vector,includePins,recall=88.5,project=null,prio
   fuse('similarity',threshold);
   for(const c of candidates)if(c.similarity<=threshold)c.similarity=0;
   const seen=new Set(),result=[];
+  const used={priority:0,conditional:0,onDemand:0};
   candidates.sort((a,b)=>Number(b.priority)-Number(a.priority)||b.exact-a.exact||b.score-a.score||
     Number(b.lexical>0)-Number(a.lexical>0)||b.similarity-a.similarity||
     b.lexical-a.lexical||b.row.pinned-a.row.pinned||b.row.id-a.row.id);
   for(const {row,score,exact,priority} of candidates){
     if(!priority&&!exact&&!score&&!(includePins&&row.pinned))continue;
     if(seen.has(row.text))continue;
+    if(includePins){
+      // A condition that didn't match grants no priority. That note can still
+      // qualify on demand. Charge each accepted text to exactly one class.
+      const kind=priority?'conditional':row.pinned?'priority':'onDemand';
+      if(used[kind]>=limits[kind])continue;
+      used[kind]++;
+    }
     seen.add(row.text);
     result.push({scope:row.scope,text:row.text});
-    if(result.length===8)break;
+    if(result.length===totalLimit)break;
   }
   return result;
 }

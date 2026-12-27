@@ -36,6 +36,8 @@ With [built-in local memory](docs/local-memory.en.md) enabled, try “Remember t
 
 When adding or editing a note in Memory center, select [Conditional priority](docs/local-memory.en.md#conditional-priority) to prioritize it when the project or message matches. Other turns can still recall it on demand.
 
+Set [automatic recall limits](docs/local-memory.en.md#automatic-recall-limits) in **Memory center → Thresholds**. Adjust the per-turn total and the individual limits for priority, conditional priority and on-demand notes. The default is up to eight notes per turn in total.
+
 With recall enabled, expand **Injected memories** below your message to see the text and scope of each note included when you sent it. **No memories injected** means the turn included none. Editing or deleting a note in the library leaves [past records](docs/local-memory.en.md#viewing-injected-memories) unchanged.
 
 Choose `/remember` from the slash menu, add your text and submit to save a global note directly without sending it to Codex. For a narrower scope, use `/remember project text` or `/remember session text`. Ordinary requests go to Codex as usual.
