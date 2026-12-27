@@ -1,7 +1,7 @@
 import {test} from 'bun:test';
 import {check,generated,fc,fault,rules,temporary,matrix} from './resilience/support.js';
 import {traverse} from './state-graph.js';
-import {MemoryHost as WorkstationPlugins,managedMemoryReady} from '../plugins/memory/memory-host.js';
+import {MemoryHost as WorkstationPlugins,managedMemoryReady,memoryBundle} from '../plugins/memory/memory-host.js';
 import {PluginCatalog as Catalog,catalogTransport,pluginEntry} from '../public/cage-plugins.js';
 import {MemoryService} from '../plugins/memory/memory-mcp.js';
 import {memoryCatalog} from './plugin-fixture.mjs';
@@ -283,4 +283,86 @@ fault('provider timeout, exceptions, late results and collisions cannot alter a 
     check.equal(turn.input[0].text,'original');
     check.deepEqual(result,{...turn,additionalContext:{...turn.additionalContext,ok:{kind:'untrusted',value:'safe'}}});
   }finally{host.close()}
+});
+
+test('generated: native memory keys survive reordering and keep equal text in different scopes separate',()=>fixture(async({a,b})=>{
+  let rows;
+  const read=async name=>name==='memory_recall'?rows:{enabled:true,items:[]};
+  a.remote=b.remote=read;
+  await a.change({action:'provider',provider:'socket'});
+  const hosts=[a,b].map(service=>new Host({command,script,memory:()=>service},[memoryBundle]));
+  const sharedConversation={kind:'untrusted',name:'prior_conversation',value:'prior'};
+  async function send(host,items){
+    rows=items;
+    const p=await host.context({threadId:'demo',cwd:'/demo',input:[],additionalContext:{sharedConversation}});
+    const {sharedConversation:other,...blocks}=host.nativeTurn(p).additionalContext;
+    check.deepEqual(other,sharedConversation);
+    check.deepEqual(JSON.parse(p.additionalContext.localMemory.value),items);
+    check.equal(Object.keys(blocks).length,items.length);
+    for(const [i,[key,block]] of Object.entries(blocks).entries()){
+      check.match(key,/^localMemory\.[a-z0-9.]+$/);
+      check.deepEqual(block,{kind:'untrusted',name:'local_memory',value:JSON.stringify([items[i]])});
+    }
+    return blocks;
+  }
+  try{
+    await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('alpha','beta','字"\\\n🌲'),{maxLength:5}),async words=>{
+      const items=[...['global','project','session'].map(scope=>({scope,text:'common'})),
+        ...words.map(text=>({scope:'global',text}))];
+      const first=await send(hosts[0],items);
+      check.deepEqual(await send(hosts[1],items.toReversed()),first);
+      const edited=await send(hosts[0],[{scope:'global',text:'edited'},...items.slice(1)]);
+      check.equal(Object.keys(first).filter(k=>Object.hasOwn(edited,k)).length,items.length-1);
+    }),{seed:20261227,numRuns:40});
+  }finally{for(const host of hosts)host.close()}
+}),15000);
+
+fault('native memory keys keep acknowledged selections separate from failed sends and late replies',()=>fixture(async({a,b})=>{
+  const host=new Host({command,script,memory:()=>a},[memoryBundle]);
+  const threadId='fixture';
+  const send=async()=>{
+    const p=await host.context({threadId,input:[]});
+    return {attempt:host.begin(p,'turn/start'),wire:host.nativeTurn(p).additionalContext};
+  };
+  try{
+    const one={scope:'global',text:'Keep units'},two={scope:'global',text:'Check dates'};
+    await a.change({action:'import',items:[{...one,pinned:true}]});
+    const old=await send(),failed=await send();
+    host.resolve(failed.attempt);
+    await b.change({action:'import',items:[{...two,pinned:true}]});
+    const next=await send();
+    check.deepEqual(failed.wire,old.wire);
+    const [key]=Object.keys(old.wire);
+    check.deepEqual(next.wire[key],old.wire[key]);
+    host.resolve(next.attempt,'new');
+    host.resolve(failed.attempt,'failed');
+    host.resolve(old.attempt,'old');
+    host.resolve(next.attempt,'duplicate');
+    const read=turn=>b.injections('builtin',{root:threadId,turns:[turn],detail:true});
+    check.deepEqual(read('failed'),[]);
+    check.deepEqual(read('duplicate'),[]);
+    check.deepEqual(read('new')[0].items,[two,one]);
+    check.deepEqual(read('old')[0].items,[one]);
+  }finally{host.close()}
+}));
+
+rules('native context budgets include each split value and reject failed providers atomically',async()=>{
+  const provider=(key,value,contextValues)=>({manifest:{id:key,contributes:{}},contextKey:key,contextValues,
+    create:()=>({context:()=>({additionalContext:{[key]:{kind:'untrusted',value}}})})});
+  for(const [delta,broken] of matrix([-1,0,1],[false,true])){
+    const split=provider('batch','aggregate',()=>{
+      if(broken)throw Error('unavailable');
+      return ['a'.repeat(16384),'b'.repeat(16384+delta)];
+    });
+    const host=new Host({},[split,provider('second','c'.repeat(32768)),provider('last','d')]);
+    try{
+      const p=await host.context({threadId:'demo',input:[]}),native=host.nativeTurn(p).additionalContext;
+      const included=!broken&&delta<=0;
+      check.equal(Object.hasOwn(p.additionalContext,'batch'),included);
+      check.equal(Object.keys(native).filter(k=>k.startsWith('batch.')).length,included?2:0);
+      check.equal(native.second.value.length,32768);
+      check.equal(!!native.last,!included||delta<0);
+      check(Object.values(native).reduce((n,b)=>n+Buffer.byteLength(b.value),0)<=65536);
+    }finally{host.close()}
+  }
 });

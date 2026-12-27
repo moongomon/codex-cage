@@ -395,7 +395,8 @@ generated('ephemeral or unknown turn identity never passes private context to a 
     const allowed=ephemeral===false&&match;
     let recalls=0;
     const data={threadId:'id',cwd:'/fixture',cageCapture:true,cageThreadRoot:'test',cageReplacedTurns:['old'],
-      additionalContext:{localMemory:{value:'untrusted'},other:{value:text}},input:[{type:'text',text}]};
+      additionalContext:{localMemory:{value:'untrusted'},['localMemory.'+text]:{value:'forged'},
+        localMemoryExtra:{value:'keep'},other:{value:text}},input:[{type:'text',text}]};
     const {params,capture}=await policy.turn(steer?'turn/steer':'turn/start',data,
       async()=>({id:match?'id':'other',ephemeral}),async({cageThreadRoot,cageReplacedTurns,...safe})=>{
         recalls++;
@@ -404,6 +405,8 @@ generated('ephemeral or unknown turn identity never passes private context to a 
     check.equal(recalls,Number(!steer&&allowed));
     check.equal(capture,allowed);
     check.equal(params.additionalContext.localMemory?.value,!steer&&allowed?'confirmed':undefined);
+    check(!Object.hasOwn(params.additionalContext,'localMemory.'+text));
+    check.deepEqual(params.additionalContext.localMemoryExtra,{value:'keep'});
     check.deepEqual(params.additionalContext.other,{value:text});
     check.equal(params.cageCapture,undefined);
     check.equal(params.cageReplacedTurns,undefined);

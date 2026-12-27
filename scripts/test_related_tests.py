@@ -219,6 +219,13 @@ class Selection(unittest.TestCase):
             for suite in ('local-memory','memory-chaos','memory-model'):
                 self.assertIn(suite + '.test.js', commands)
 
+    def test_native_memory_keys_cover_plugin_and_thread_policy(self):
+        self.assertIn("plugins.nativeturn", selector.HINTS["memory"])
+        for path in ("cage-plugins", "plugins/memory/memory-mcp", "plugins/memory/memory-host", "runtime-policy"):
+            plan = " ".join(self.commands("webui/" + path + ".js", level="resilience"))
+            for suite in ("cage-plugins.test.js", "resilience/bridge.test.js"):
+                self.assertIn(suite, plan)
+
     def test_composer_actions(self):
         path = "webui/public/composer-action.js"
         units = " ".join(self.commands(path))

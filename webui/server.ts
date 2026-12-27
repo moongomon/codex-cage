@@ -313,7 +313,7 @@ async function nativeRequest(method: string, params: any = {}) {
     searches.set(id,{key:searchKey,method});
   }
   const attempt=capture?plugins.begin(params,method):undefined;
-  try{sendRaw({ id, method, params })}catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
+  try{sendRaw({id,method,params:method==='turn/start'?plugins.nativeTurn(params):params})}catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);

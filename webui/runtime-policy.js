@@ -59,10 +59,16 @@ export class ThreadPluginPolicy{
   async turn(method,p,read,attach){
     const {cageCapture,cageThreadRoot,cageReplacedTurns,...params}=p;
     const id=p.threadId,generation=this.generation;
-    for(const {context} of reservations)if(params.additionalContext && Object.hasOwn(params.additionalContext,context)){
-      params.additionalContext={...params.additionalContext};
-      delete params.additionalContext[context];
-      if(!Object.keys(params.additionalContext).length)delete params.additionalContext;
+    // Both the legacy block and per-item keys belong to the workstation.
+    // Strip them even on steers, temporary threads and plugin-free builds.
+    if(params.additionalContext){
+      const keys=Object.keys(params.additionalContext).filter(key=>
+        reservations.some(({context})=>key===context||key.startsWith(context+'.')));
+      if(keys.length){
+        params.additionalContext={...params.additionalContext};
+        for(const key of keys)delete params.additionalContext[key];
+        if(!Object.keys(params.additionalContext).length)delete params.additionalContext;
+      }
     }
     const skip={params,capture:false};
     if(!id||this.kinds.get(id)===true)return skip;

@@ -33,9 +33,11 @@ In **Memory center → Memories** or **Settings → General → Local shared mem
 
 ## Viewing injected memories
 
-With recall enabled, expand **Injected memories** below the first message of a turn. The count appears before you expand it. Each note shows its original text and scope (global, project or session) in the order sent. If a turn included “Use metric units in examples”, the record still shows that text after you switch to imperial units.
+With recall enabled, expand **Injected memories** below the first message of a turn. The count appears before you expand it. The list shows the original text and scope (global, project or session) of each note submitted to Codex, in recall order. If a turn included “Use metric units in examples”, the record still shows that text after you switch to imperial units.
 
-- **No memories injected** confirms that the turn included no notes. Older messages, unconfirmed sends and missing records have no label. The app never reconstructs them from the current library.
+Each note has its own identifier. Codex can reuse a note selected on consecutive turns while its scope and text stay the same, even if other notes change or move. The count tracks submissions for this turn. Seeing the same note again does not imply an extra copy in context. A note selected again after a gap may add another copy.
+
+- **No memories injected** means no notes were submitted for this turn. Earlier notes may remain in context. Older messages, unconfirmed sends and missing records have no label. The app never reconstructs them from the current library.
 - Follow-ups within a running turn do not trigger fresh recall. The record excludes later model tool searches, temporary conversations and direct `/remember` saves.
 - Turning off automatic capture leaves records visible. Disabling the plugin or built-in recall hides them. After a provider switch, only records from the selected provider appear.
 

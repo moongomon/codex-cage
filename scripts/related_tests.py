@@ -125,7 +125,7 @@ EXTRA = {
     "memory-view": "memory session extensions",
     "memory-messages": "memory session",
     "memory-injections": "memory session history",
-    "memory-mcp": "session memory",
+    "memory-mcp": "session memory bridge",
     "memory-stdio": "session memory",
     "memory-discovery": "memory",
     "memory-patterns": "memory",
@@ -226,7 +226,7 @@ PYTHON = {
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
     "rooms": ("activepane", "conversationpane", "restorepane"),
-    "memory": ("cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
+    "memory": ("plugins.nativeturn", "cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
     "bridge": ("localonlyflags", "checkthreadconfig", "host/migration", "migration", "localreport"),
     "session": ("command-tools", "shortcuts", "copyreply", "exportconversation", "voicesessions", "dictation", "cancelvoice", "voicescope", "host/voice", "realtime", "liveevent"),
     "models": ("turnmodelsettings", "startturnwithindicator", "modeloptions", "modelpreferences", "host/preferences", "configuredrpc", "turn/settings/update", "configurationpanel"),

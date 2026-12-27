@@ -474,6 +474,44 @@ async function singleTest(){
   assert.equal((await pref('read',{cwd})).rows.model_verbosity.effective,'high');
   console.log('PASS experimental change survives restart and preference can be restored');
 }
+async function memoryKeysTest(){
+  const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
+  const api=pluginClient(pluginTransport(rpc),'center');
+  const manage=async input=>{
+    const {epoch,expectedGeneration,expectedRevision}=await rpc('host/memory',{action:'list',threadId});
+    return rpc('host/memory',{threadId,...input,expectedEpoch:epoch,expectedGeneration,expectedRevision});
+  };
+  // Use exact identifiers to vary rank without a concurrent vector-cache write.
+  const pin='Metric 314159',a='Apricot 271828',b='Sailing 161803';
+  const add=text=>manage({action:'add',scope:'global',text,pinned:true});
+  const remove=({id,version})=>manage({action:'delete',id,version});
+  const send=async(text,selected,history)=>{
+    const offset=calls.length;
+    const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text,text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id&&p.turn.status==='completed');
+    const {entry}=await api.get('cage.memory');
+    const [receipt]=await api.read(entry,'injections',{root:threadId,turns:[turn.id],detail:true});
+    assert.deepEqual(receipt.items.map(n=>n.text),selected);
+    const requests=calls.slice(offset).filter(r=>!r.text?.format?.schema);
+    assert.equal(requests.length,1);
+    const blocks=requests[0].input.filter(i=>i.type==='function_call_output'&&i.name==='local_memory');
+    const actual=blocks.flatMap(i=>JSON.parse(i.output)).map(n=>n.text);
+    assert.deepEqual(actual.toSorted(),history.toSorted());
+    assert(blocks.every(i=>JSON.parse(i.output).length===1));
+  };
+  const [first]=(await add(pin)).items;
+  await send('0',[pin],[pin]);
+  const [second]=(await add(a)).items;
+  await send('271828',[a,pin],[pin,a]);
+  await send('314159',[pin,a],[pin,a]);
+  await remove(second);
+  const [third]=(await add(b)).items;
+  await send('161803',[b,pin],[pin,a,b]);
+  await remove(third);
+  await send('0',[pin],[pin,a,b]);
+  await remove(first);
+  console.log('PASS Codex reuses one memory per key through changed selection and ranking');
+}
 async function editRestartTest(){
   const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
   const run=(method,params={})=>rpc(method,{threadId,...params});
@@ -592,7 +630,7 @@ try{
     assert(!existsSync(join(root,'.cage-memory')));
     console.log('PASS no installed plugins, real turn without memory tools, guidance or storage');
   }else if(profilesMode)await profilesTest();
-  else {await singleTest();await editRestartTest();await notificationTest()}
+  else {await singleTest();await memoryKeysTest();await editRestartTest();await notificationTest()}
 }finally{
   hold?.resolve();ws?.terminate();model.stop(true);
   await stop(app);

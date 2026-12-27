@@ -278,6 +278,7 @@ export class MemoryHost{
 
 export const memoryBundle={
   manifest:memoryManifest,contextKey:'localMemory',legacy:'host/memory',
+  contextValues:value=>JSON.parse(value).map(note=>JSON.stringify([note])),
   create:options=>new MemoryHost(options),
   targets(method,p){
     const input=method===this.legacy?p:p.input;

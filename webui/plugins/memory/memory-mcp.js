@@ -13,13 +13,13 @@ import {recallKeys,validRecallLimits} from './ui/memory-limits.js';
 const identity={name:'cage-memory',version:'1.0.0'};
 const providers=['builtin','socket','off'];
 // Keep a ranked prefix of whole notes within the workstation's 32 KiB
-// context block. Count the encoded JSON including escaping and separators.
+// context budget. Each native entry has its own pair of JSON brackets.
 function contextValue(rows){
   const items=[];
-  let bytes=2;
+  let bytes=0;
   for(const row of rows){
     const item=JSON.stringify(row);
-    bytes+=Buffer.byteLength(item)+(items.length?1:0);
+    bytes+=Buffer.byteLength(item)+2;
     if(bytes>32*1024)break;
     items.push(item);
   }

@@ -1078,6 +1078,7 @@ test('recall caps fit whole escaped UTF-8 notes into the context budget in rank 
   const rows=JSON.parse(localMemory.value);
   expect(rows.length).toBeGreaterThan(8);
   expect(rows).toEqual(ranked.slice(0,rows.length));
-  expect(Buffer.byteLength(localMemory.value)).toBeLessThanOrEqual(32768);
-  expect(Buffer.byteLength(JSON.stringify(ranked.slice(0,rows.length+1)))).toBeGreaterThan(32768);
+  const wireBytes=items=>items.reduce((n,row)=>n+Buffer.byteLength(JSON.stringify([row])),0);
+  expect(wireBytes(rows)).toBeLessThanOrEqual(32768);
+  expect(wireBytes(ranked.slice(0,rows.length+1))).toBeGreaterThan(32768);
 }));

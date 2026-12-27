@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {bundles} from './bundled-plugins.js';
 
 const rejected=code=>Object.assign(Error('工作站插件请求未完成。'),{code});
@@ -6,6 +7,20 @@ export function pluginTargets(method,p){
   const bundle=bundles.find(b=>method===b.legacy||
     method==='host/cagePlugins'&&p.action==='run'&&p.id===b.manifest.id);
   return bundle?.targets?.(method,p)??[];
+}
+
+// Codex reuses unchanged entries by key. Keep occurrence numbers local to
+// identical values so adding or reordering other entries cannot change a key.
+function keyedBlocks(key,block,values){
+  const blocks={},seen=new Map();
+  for(const value of values){
+    if(typeof value!=='string')throw rejected('plugin_invalid');
+    const digest=createHash('sha256').update(value).digest('hex');
+    const n=seen.get(digest)??0;
+    seen.set(digest,n+1);
+    blocks[key+'.'+digest+(n?'.'+n:'')]={...block,value};
+  }
+  return blocks;
 }
 
 // Each trusted bundle owns its storage, configuration and activation. The
@@ -45,6 +60,10 @@ export class WorkstationPlugins{
     this.each(p=>{if(p.inventory)rows=p.inventory(rows)});
     return rows;
   }
+  // Only project trusted, budgeted contributions onto the native request.
+  // The ranked aggregate stays intact for begin() and its receipt.
+  nativeTurns=new WeakMap();
+  nativeTurn(params){return this.nativeTurns.get(params)??params}
   async context(params){
     const {cageThreadRoot,cageReplacedTurns,...clean}=params;
     const pieces=await Promise.all([...this.live.values()].map(async({instance,def})=>{
@@ -55,22 +74,25 @@ export class WorkstationPlugins{
         const timeout=new Promise(resolve=>{timer=setTimeout(resolve,250)});
         const reply=await Promise.race([instance.context(structuredClone(params)),timeout]);
         const block=reply?.additionalContext?.[def.contextKey];
-        if(block?.kind==='untrusted'&&typeof block.value==='string'&&Buffer.byteLength(block.value)<=32768)
-          return {generation,instance,def,block};
+        if(block?.kind!=='untrusted'||typeof block.value!=='string'||Buffer.byteLength(block.value)>32768)return;
+        const blocks=def.contextValues?keyedBlocks(def.contextKey,block,def.contextValues(block.value)):{[def.contextKey]:block};
+        const bytes=Object.values(blocks).reduce((n,item)=>n+Buffer.byteLength(item.value),0);
+        if(bytes<=32768)return {generation,instance,def,block,blocks,bytes};
       }catch{/* An optional provider must not reject a user turn. */}
       finally{clearTimeout(timer)}
     }));
-    let remaining=65536;
+    let remaining=65536,native=clean.additionalContext;
     for(const part of pieces){
       if(!part)continue;
-      const {generation,instance,def,block}=part;
+      const {generation,instance,def,block,blocks,bytes}=part;
       if(this.live.get(def.manifest.id)?.instance!==instance||generation!==instance.generation||
-        Object.hasOwn(clean.additionalContext??{},def.contextKey))continue;
-      const bytes=Buffer.byteLength(block.value);
-      if(bytes>remaining)continue;
+        Object.hasOwn(clean.additionalContext??{},def.contextKey)||bytes>remaining||
+        Object.keys(blocks).some(key=>Object.hasOwn(native??{},key)))continue;
       remaining-=bytes;
       clean.additionalContext={...clean.additionalContext,[def.contextKey]:block};
+      native={...native,...blocks};
     }
+    if(native!==params.additionalContext)this.nativeTurns.set(clean,{...clean,additionalContext:native});
     return clean;
   }
   begin(params,method){
