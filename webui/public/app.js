@@ -30,6 +30,7 @@ import {skillSuggestions} from './extensions.js';
 import {gitPanel} from './git-panel.js';
 import {installTaskCenter} from './task-center.js';
 import {installGoals} from './goals.js';
+import {TurnNotices} from './turn-notices.js';
 import {turnClock,elapsedSeconds} from './turn-clock.js';
 import {installAttention} from './attention.js';
 import {historyPreview as createHistoryPreview} from './history-preview.js';
@@ -135,7 +136,9 @@ function resetQueueView(){
 function refreshDiagnostics(){
   $('#settingsPlaceholderRows .extension-list')?.dispatchEvent(new Event('refresh-diagnostics'));
 }
+const turnNotices=new TurnNotices();
 function bridgeDisconnected(){
+  turnNotices.live.clear();
   plugins.disconnect();
   liveEvent('offline');
   leaveConnections();
@@ -1442,7 +1445,11 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     }
     state.active=thread;
     autoContinue?.reset(result.thread);
-    if(!foreignThread(thread))observePause(thread.id,thread.turns?.at(-1));
+    const currentTurn=threadRuntimeTurn(thread);
+    if(!foreignThread(thread)){
+      turnNotices.thread(thread);
+      observePause(thread.id,currentTurn);
+    }
     rememberActiveThread(thread,replace||!deferTransition);
     loadingReadingId=null;
     opening?.finish({thread});
@@ -1466,7 +1473,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     }
     if(transition)state.composerMentions=[];
     renderContextTray();renderContextUsage();
-    if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(thread.turns?.at(-1));
+    if(!foreignThread(thread)&&(!thread.status||thread.status.type==='active'))syncTurnRuntime(currentTurn);
     if(transition)restoreDraft(threadDraftKey(thread),view);
     if(transition&&view){
       if(initialOptions)restoreViewModel(view);
@@ -1711,8 +1718,34 @@ function claimOptimisticUser(item,root,turnId){
   return el;
 }
 function agentMessageIdFamily(id){const value=String(id||'');return /^item[-_]/.test(value)?'app':/^(?:msg_|host-message-)/.test(value)?'rollout':''}
-function claimEquivalentAgentMessage(item,turnId){const family=agentMessageIdFamily(item.id);if(!family)return null;const text=agentMessageText(item,''),commentary=Boolean(item.phase==='commentary'||item.phase==='partial_answer'||item.questions?.length);for(const[id,node]of state.items){if(agentMessageIdFamily(id)===family||node.closest('[data-turn-id]')?.dataset.turnId!==turnId)continue;const body=node.querySelector('.message-text'),existingCommentary=node.dataset.localConversationCommentary!==undefined;if(existingCommentary===commentary&&body?.dataset.raw===text){state.items.set(item.id,node);return node}}return null}
-function placeAgentMessage(el,item,timeline){const commentary=item.phase==='commentary'||item.phase==='partial_answer'||item.questions?.length||el.dataset.beforeSteer==='true',slot=timeline.querySelector(commentary?'.turn-event-stream':'.turn-final-slot');el.className=commentary?'assistant-response assistant-commentary':'assistant-response';if(commentary){delete el.dataset.localConversationFinalAssistant;el.dataset.localConversationCommentary=''}else{delete el.dataset.localConversationCommentary;el.dataset.localConversationFinalAssistant=''}if(el.parentElement!==slot)slot.append(el)}
+function isCommentary(item){
+  return Boolean(item.phase==='commentary'||item.phase==='partial_answer'||item.questions?.length);
+}
+function claimEquivalentAgentMessage(item,turnId){
+  const family=agentMessageIdFamily(item.id);
+  if(!family)return null;
+  const text=agentMessageText(item,''),commentary=isCommentary(item);
+  for(const [id,node] of state.items){
+    if(agentMessageIdFamily(id)===family||node.closest('[data-turn-id]')?.dataset.turnId!==turnId)continue;
+    const existingCommentary=node.dataset.localConversationCommentary!==undefined;
+    const preamble=node.dataset.beforeSpawn&&!item.phase;
+    if((existingCommentary===commentary||preamble)&&node.querySelector('.message-text')?.dataset.raw===text){
+      state.items.set(item.id,node);
+      return node;
+    }
+  }
+  return null;
+}
+function placeAgentMessage(el,item,timeline){
+  if(item.phase==='final_answer')el.dataset.explicitFinal='true';
+  const commentary=isCommentary(item)||el.dataset.beforeSteer==='true'||
+    (el.dataset.beforeSpawn==='true'&&!el.dataset.explicitFinal);
+  const slot=timeline.querySelector(commentary?'.turn-event-stream':'.turn-final-slot');
+  el.className=commentary?'assistant-response assistant-commentary':'assistant-response';
+  el.toggleAttribute('data-local-conversation-final-assistant',!commentary);
+  el.toggleAttribute('data-local-conversation-commentary',commentary);
+  if(el.parentElement!==slot)slot.append(el);
+}
 function fileOwner(item){
   const owner=item.cageFileOwner||state.active?.cageOwner;
   return sharedMode&&accounts.profiles.some(p=>p.shared&&p.id===owner)?owner:undefined;
@@ -1722,9 +1755,61 @@ function workstationFileUrl(url,endpoint){
     (sharedMode&&accounts.profiles.some(p=>p.shared&&url.pathname===accountPath(endpoint,p.id))));
 }
 function imageCwd(item={}){return item.cwd||state.active?.cwd||state.config.defaultCwd||'.'}
-function sideTaskStatus(item,threadId){const agent=item.agentsStates?.[threadId];if(agent?.status)return agent.status;if(item.type==='subAgentActivity')return item.kind==='interrupted'?'interrupted':'running';return item.status==='failed'?'errored':item.status==='completed'?'completed':'running'}
-function updateSideTasks(item){if(item.type==='collabAgentToolCall'){for(const threadId of item.receiverThreadIds||[]){const previous=state.sideTasks.get(threadId)||{};state.sideTasks.set(threadId,{...previous,threadId,prompt:item.prompt||previous.prompt||'',model:item.model||previous.model||'',reasoningEffort:item.reasoningEffort||previous.reasoningEffort||'',status:sideTaskStatus(item,threadId),message:item.agentsStates?.[threadId]?.message||previous.message||''})}}else if(item.type==='subAgentActivity'){const previous=state.sideTasks.get(item.agentThreadId)||{};state.sideTasks.set(item.agentThreadId,{...previous,threadId:item.agentThreadId,agentPath:item.agentPath||previous.agentPath||'',status:sideTaskStatus(item,item.agentThreadId)})}renderSideTasks()}
-function renderSideTasks(){const list=$('#sideTaskList');if(!list)return;list.innerHTML='';for(const task of state.sideTasks.values()){const button=createControl('button');button.type='button';button.className='side-task-card';button.dataset.threadId=task.threadId;button.innerHTML=`${codexIcon('messageSquare')}<span class="side-task-copy"><strong>${escapeHtml(task.agentPath||task.model||'Side task')}</strong><small></small></span><span class="side-task-status ${escapeHtml(task.status||'running')}">${escapeHtml(task.status||'running')}</span>`;button.querySelector('small').append(uiList([task.model,task.reasoningEffort,task.message||task.prompt||task.threadId]));button.onclick=async()=>{button.disabled=true;button.setAttribute('aria-busy','true');await openThread(task.threadId,{id:task.threadId,name:task.agentPath||task.model||'Side task',preview:task.prompt||task.message||'',cwd:state.active?.cwd||state.config.defaultCwd,source:'local',sideTask:true});if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}};list.append(button)}if(!state.sideTasks.size)list.innerHTML='<div class="side-task-empty">Side tasks started by this chat will appear here.</div>';const summary=$('#summarySideTasks');if(summary)summary.replaceChildren(state.sideTasks.size?uiValue(state.sideTasks.size):'No side tasks',state.sideTasks.size?(state.sideTasks.size===1?' side task':' side tasks'):'')}
+function sideTaskStatus(item,threadId){
+  const status=item.agentsStates?.[threadId]?.status;
+  if(status)return status;
+  if(item.type==='subAgentActivity')return ['completed','interrupted'].includes(item.kind)?item.kind:'running';
+  if(item.status==='failed')return 'errored';
+  // A successful spawn or message delivery says nothing about the result.
+  if(['spawnAgent','sendInput','resumeAgent'].includes(item.tool))return 'running';
+  return item.status==='completed'?'completed':'running';
+}
+function updateSideTasks(item){
+  if(!foreignThread(state.active))turnNotices.activity(state.active?.id,item);
+  const ids=item.type==='subAgentActivity'?[item.agentThreadId]:item.receiverThreadIds||[];
+  for(const threadId of ids){
+    if(!threadId||threadId===state.active?.id)continue;
+    const previous=state.sideTasks.get(threadId);
+    const status=sideTaskStatus(item,threadId);
+    if(previous){
+      if(item.startedAtMs!=null&&item.startedAtMs<previous.eventTime)continue;
+      if(['completed','interrupted','errored'].includes(previous.status)&&
+         status==='running'&&(item.kind==='started'||item.tool==='spawnAgent'))continue;
+    }
+    state.sideTasks.set(threadId,{threadId,status,eventTime:item.startedAtMs??previous?.eventTime,
+      agentPath:item.agentPath||previous?.agentPath||'',prompt:item.prompt||previous?.prompt||'',
+      model:item.model||previous?.model||'',reasoningEffort:item.reasoningEffort||previous?.reasoningEffort||'',
+      message:item.agentsStates?.[threadId]?.message||previous?.message||''});
+  }
+  renderSideTasks();
+}
+function renderSideTasks(){
+  const list=$('#sideTaskList');
+  if(!list)return;
+  list.replaceChildren();
+  for(const task of state.sideTasks.values()){
+    const name=task.agentPath||task.model;
+    const button=createControl('button',{className:'side-task-card'});
+    button.dataset.threadId=task.threadId;
+    button.innerHTML=`${codexIcon('messageSquare')}<span class="side-task-copy"><strong></strong><small></small></span><span class="side-task-status"></span>`;
+    button.querySelector('strong').append(name?uiValue(name):'Side task');
+    button.querySelector('small').append(uiList([task.model,task.reasoningEffort,task.message||task.prompt||task.threadId]));
+    const badge=button.querySelector('.side-task-status');
+    badge.className+=' '+task.status;
+    badge.textContent=task.status;
+    button.onclick=async()=>{
+      button.disabled=true;
+      button.setAttribute('aria-busy','true');
+      await openThread(task.threadId,{id:task.threadId,name:name||'Side task',preview:task.prompt||task.message||'',
+        cwd:state.active?.cwd||state.config.defaultCwd,source:'local',sideTask:true});
+      if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}
+    };
+    list.append(button);
+  }
+  const count=state.sideTasks.size;
+  if(!count)list.innerHTML='<div class="side-task-empty">Side tasks started by this chat will appear here.</div>';
+  $('#summarySideTasks')?.replaceChildren(count?uiValue(count):'No side tasks',count?(count===1?' side task':' side tasks'):'');
+}
 function upsertItem(item,turnId,root=$('#conversation'),live=true){
   if(item.type==='reasoning'){
     const previous=state.activityItems.get(turnId)?.get(String(item.id));
@@ -1741,6 +1826,16 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true){
     }
   }
   root.querySelector('#emptyState')?.remove();
+  if((item.type==='subAgentActivity'&&item.kind==='started'||item.type==='collabAgentToolCall'&&item.tool==='spawnAgent')&&
+     !state.activityItems.get(turnId)?.has(String(item.id))){
+    // Older providers can omit the phase on a progress message. A subsequent
+    // spawn puts that preamble in the event stream, ahead of the activity.
+    const timeline=state.turns.get(turnId);
+    for(const message of timeline?.querySelectorAll('.turn-final-slot > :not([data-explicit-final])')||[]){
+      message.dataset.beforeSpawn='true';
+      placeAgentMessage(message,{},timeline);
+    }
+  }
   let el=state.items.get(item.id);if(!el&&item.type==='userMessage')el=claimOptimisticUser(item,root,turnId);if(!el&&item.type==='agentMessage')el=claimEquivalentAgentMessage(item,turnId);if(!el){
     if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML=`<div class="user-bubble"><div class="user-message"></div>${buttonHtml({class:'user-edit'})}</div>`;const timeline=state.turns.get(turnId);
       const stream=timeline?.querySelector('.turn-event-stream');
@@ -1913,7 +2008,9 @@ function onNotification(method,p){
   }
   if(method==='turn/completed'||(method==='item/completed'&&p.item?.type==='fileChange'))refreshVisibleFolders();
   if(method==='turn/started'||method==='turn/completed')observePause(p.threadId,{...p.turn,status:method==='turn/started'?'inProgress':p.turn?.status});
-  if(method==='turn/completed')maybeNotifyTaskCompleted(p);
+  const announce=turnNotices.observe(method,p)&&
+    (p.threadId!==state.active?.id||!activeTurnId()||activeTurnId()===p.turn.id);
+  if(announce&&p.turn.status==='completed')maybeNotifyTaskCompleted(p);
   goals.notify(method,p);
   if(method==='thread/compacted'||(p.item?.type==='contextCompaction'&&['item/started','item/completed'].includes(method))){
     if(!state.active||p.threadId!==state.active.id)return;
@@ -1928,13 +2025,12 @@ function onNotification(method,p){
     return;
   }
   if(method==='host/queue'){renderQueue(p);return;}
-  if(method==='turn/completed')noteReply(state.threads.find(t=>t.id===p.threadId)||(!p.threadId||state.active?.id===p.threadId?state.active:null),p.turn);
+  if(announce)noteReply(state.threads.find(t=>t.id===p.threadId)||(!p.threadId||state.active?.id===p.threadId?state.active:null),p.turn);
   if(method==='turn/completed')workingClock.finish(p.threadId||state.active?.id,p.turn?.id);
   if(['turn/completed','turn/started','serverRequest/resolved'].includes(method))refreshAttention();
   if(method==='thread/status/changed'||method==='turn/started'||method==='turn/completed')updateSidebarThreadActivity(method,p);
   if (p.threadId && p.threadId !== state.active?.id) {
     if (method === 'turn/completed') {
-      maybeNotifyTaskCompleted(p);
       refreshThreadsSoon();
       return;
     }
@@ -3202,7 +3298,21 @@ async function openUserMessageEditor(el,item,turnId,threadId){
   area.setSelectionRange(area.value.length,area.value.length);
 }
 function setActiveTurnId(turnId='',snapshot){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncTurnWorkingIndicator(snapshot)}
+function linkedSideActivity(turn){
+  return turn?.rootTurnId&&turn.rootTurnId!==turn.id&&turn.items?.length&&turn.items.every(item=>
+    item.type==='subAgentActivity'||(item.type==='collabAgentToolCall'&&item.tool==='spawnAgent'));
+}
+function threadRuntimeTurn(thread){
+  const last=thread.turns?.at(-1);
+  // An auxiliary record at the end of a history page cannot settle the
+  // in-progress root turn. Only use the explicit link in an active thread.
+  if(thread.status?.type==='active'&&linkedSideActivity(last)){
+    return thread.turns.findLast(t=>t.id===last.rootTurnId&&t.status==='inProgress')||last;
+  }
+  return last;
+}
 function syncTurnRuntime(turn){
+  if(linkedSideActivity(turn)&&activeTurnId()===turn.rootTurnId)return;
   observePause(state.active?.id,turn);
   if(turn?.status==='inProgress')setActiveTurnId(turn.id,turn);
   else if(turn?.id){

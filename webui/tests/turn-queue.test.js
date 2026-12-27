@@ -148,3 +148,50 @@ test('station activity includes jobs outside the recent page and drops late repl
   expect(rows[50].name).toBe('thread/readfalse');
   expect(rows[50].turns).toBeUndefined();
 });
+
+test('child completions resolve their requests without reporting a finished user task',async()=>{
+  const spawn={parent_thread_id:'main',depth:1};
+  for(const evidence of [
+    {method:'thread/started',params:{thread:{id:'child',parentThreadId:'main'}}},
+    ...['subAgent','subagent'].map(key=>({method:'thread/started',params:{
+      thread:{id:'child',source:{[key]:{thread_spawn:spawn}}}}})),
+    {method:'thread/started',params:{thread:{id:'main',turns:[{items:[
+      {type:'subAgentActivity',kind:'started',agentThreadId:'child'}
+    ]}]}}},
+    {method:'item/started',params:{threadId:'main',item:{
+      type:'collabAgentToolCall',tool:'spawnAgent',receiverThreadIds:['child']}}},
+    {method:'item/completed',params:{threadId:'main',item:{
+      type:'subAgentActivity',kind:'started',agentThreadId:'child'}}},
+  ]){
+    const a=new Attention(),q=new TurnQueue(()=>{throw Error('unexpected send')},()=>{});
+    const start=(threadId,id)=>{
+      const params={threadId,turn:{id}};
+      a.observe({method:'turn/started',params});
+      q.started(params);
+    };
+    const end=async(threadId,id)=>{
+      const params={threadId,turn:{id,status:'completed'}};
+      const announce=a.observe({method:'turn/completed',params});
+      await q.completed({...params,cageSilentCompletion:!announce});
+      return announce;
+    };
+    start('main','root');
+    start('child','leaf');
+    a.observe(evidence);
+    a.observe({method:'item/completed',params:{threadId:'child',item:{
+      type:'collabAgentToolCall',tool:'sendMessage',receiverThreadIds:['main']}}});
+    for(const [id,threadId,turnId] of [[1,'main','root'],[2,'child','leaf']]){
+      a.observe({id,method:'item/commandExecution/requestApproval',params:{threadId,turnId}});
+    }
+    expect(a.snapshot().waiting).toHaveLength(2);
+    expect(await end('child','leaf')).toBe(false);
+    expect(a.snapshot().finished).toEqual([]);
+    expect(a.snapshot().waiting).toEqual([{threadId:'main',kind:'approval'}]);
+    expect(q.activity()).toEqual({running:1,lastFinished:null});
+    expect(await end('main','root')).toBe(true);
+    expect(await end('main','root')).toBe(false);
+    expect(a.snapshot().finished).toEqual([{threadId:'main',turnId:'root',status:'completed'}]);
+    expect(q.activity()).toEqual({running:0,lastFinished:{id:'root',status:'completed'}});
+    expect(a.snapshot().waiting).toEqual([]);
+  }
+});

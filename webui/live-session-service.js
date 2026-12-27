@@ -55,7 +55,7 @@ function messageItem(payload) {
   if (payload?.type !== "message" || payload.role !== "assistant") return null;
   const text = contentText(payload.content);
   if (!text) return null;
-  return { id: payload.id || `host-message-${Date.now()}`, type: "agentMessage", text, phase: payload.phase || "final_answer" };
+  return { id: payload.id || `host-message-${Date.now()}`, type: "agentMessage", text, phase: payload.phase ?? null };
 }
 
 function reasoningItem(payload) {

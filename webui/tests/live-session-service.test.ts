@@ -178,3 +178,15 @@ test('the task start event timestamp backs up missing started_at, never later ac
   expect(event(100).turn.startedAt).toBe(100);
   expect(event().turn.startedAt).toBe(Date.parse('2026-01-01T00:00:00.000Z')/1000);
 });
+
+test("polling preserves an absent phase on a preamble before delegation", () => {
+  const state = parseRollout([
+    line("event_msg", { type: "task_started", turn_id: "parent" }),
+    line("response_item", { type: "message", role: "assistant", id: "msg_preview", content: "Checking" }),
+    line("response_item", { type: "function_call", name: "spawn_agent", call_id: "job" }),
+    line("event_msg", { type: "task_complete", turn_id: "child" }),
+  ].join(""));
+  expect(state.turn.items[0]).toMatchObject({ text: "Checking", phase: null });
+  expect(state.turn.status).toBe("inProgress");
+  expect(state.active).toBe(true);
+});

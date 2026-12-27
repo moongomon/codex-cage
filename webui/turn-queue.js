@@ -135,20 +135,23 @@ export class TurnQueue {
       queue.sending=null;
       if(!queue.turn)queue.turn=turnId;
       this.#publish(threadId);
-      if(queue.earlyEnd&&queue.earlyEnd.id===turnId)return this.completed({threadId,turn:queue.earlyEnd});
+      if(queue.earlyEnd?.turn.id===turnId)return this.completed(queue.earlyEnd);
     }else if(queue.error&&queue.items[0]?.id===item.clientId){
       queue.items.shift();
       queue.error=null;
       this.#publish(threadId);
     }
   }
-  async completed({threadId,turn}){
+  async completed({threadId,turn,cageSilentCompletion}){
     const queue=this.#threads.get(threadId);
     if(!queue||!turn?.id||queue.turn!==turn.id)return;
     // Wait for the exact client receipt or start response before advancing.
-    if(queue.busy){queue.earlyEnd={id:turn.id,status:turn.status};return}
+    if(queue.busy){
+      queue.earlyEnd??={threadId,turn:{id:turn.id,status:turn.status},cageSilentCompletion};
+      return;
+    }
     queue.earlyEnd=null;
-    this.#lastFinished={id:turn.id,status:turn.status};
+    if(!cageSilentCompletion)this.#lastFinished={id:turn.id,status:turn.status};
     queue.turn=null;
     if(!queue.items.length){this.#threads.delete(threadId);return;}
     if(turn.status==='completed'&&!queue.error)return this.advance(threadId,queue);
@@ -166,10 +169,10 @@ export class TurnQueue {
     try{
       const {model,effort,collaborationMode}=item.settings||{};
       const result=await this.start({threadId,clientUserMessageId:item.id,input:item.input,model,effort,collaborationMode,...forwardModelFields(item.settings)});
-      if(queue.sending===item&&queue.earlyEnd&&result?.turn?.id===queue.earlyEnd.id){
+      if(queue.sending===item&&queue.earlyEnd&&result?.turn?.id===queue.earlyEnd.turn.id){
         queue.busy=queue.sending=null;
         this.#publish(threadId);
-        return this.completed({threadId,turn:queue.earlyEnd});
+        return this.completed(queue.earlyEnd);
       }
       if(queue.sending===item&&!queue.turn){
         if(!result?.turn?.id)throw Error('未能确认任务是否已启动，请先检查对话。');
@@ -177,7 +180,7 @@ export class TurnQueue {
       }
     }catch(e){
       if(queue.sending===item){
-        if(queue.earlyEnd?.id===queue.turn){queue.turn=null;queue.earlyEnd=null}
+        if(queue.earlyEnd?.turn.id===queue.turn){queue.turn=null;queue.earlyEnd=null}
         queue.items.unshift(item);
         queue.error=e.message;
       }

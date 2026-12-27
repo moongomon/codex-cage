@@ -180,6 +180,13 @@ class Selection(unittest.TestCase):
         self.assertNotIn("turn-working.test.js",commands[0])
         self.assertNotIn("resilience/terminal.test.js",commands[0])
 
+    def test_side_task_notices(self):
+        path = "webui/public/turn-notices.js"
+        related = " ".join(self.commands(path))
+        for suite in ("resilience/queue", "turn-queue", "task-center", "working-indicator"):
+            self.assertIn(suite + ".test.js", related)
+        self.assertIn("bun tests/working-indicator.e2e.mjs", self.commands(path, level="browser"))
+
     def test_task_center_layers(self):
         for path in ("webui/task-center.js", "webui/public/task-center.js"):
             related = self.commands(path)

@@ -220,3 +220,86 @@ rules('queue ownership graph: lost receipt, repeated client id and competing Web
     }
   }
 ));
+
+import {TurnNotices} from '../../public/turn-notices.js';
+const childActivity={threadId:'main',item:{type:'subAgentActivity',kind:'started',agentThreadId:'child'}};
+const turnEvent=(threadId,id,status,extra)=>({threadId,turn:{id,status,...extra}});
+generated('child activity, replies and duplicate completions cannot advance a queued parent',fc.array(
+  fc.constantFrom('spawn','old','child','childFailed','childStopped','parent'),{minLength:1,maxLength:50}
+),async ops=>{
+  const notices=new TurnNotices(),sent=[];
+  const q=new TurnQueue(async p=>{sent.push(p.threadId);return {turn:{id:'next'}}},()=>{});
+  const main=turnEvent('main','root','inProgress');
+  notices.observe('turn/started',main);
+  q.started(main);
+  q.change({threadId:'main',turnId:'root',action:'add',input:[{type:'text',text:'follow up'}]});
+  let announced=0,finished=false;
+  for(const op of [...ops,'parent']){
+    if(op==='spawn')notices.observe('item/completed',childActivity);
+    else{
+      const status={childFailed:'failed',childStopped:'interrupted'}[op]||'completed';
+      const event=op.startsWith('child')?turnEvent('child','leaf',status,{rootTurnId:'root'}):
+        turnEvent('main',op==='old'?'previous':'root',status);
+      const announce=notices.observe('turn/completed',event);
+      if(announce)announced++;
+      await q.completed({...event,cageSilentCompletion:!announce});
+      if(op==='parent'&&!finished){
+        finished=true;
+        notices.observe('turn/started',turnEvent('main','next','inProgress'));
+      }
+    }
+    check.equal(announced,Number(finished));
+    check.deepEqual(sent,finished?['main']:[]);
+    check.equal(q.list('main').items.length,Number(!finished));
+  }
+});
+rules('side task graph: spawn, child results and root delivery in either order',()=>traverse(
+  'open',['open','spawned','returned','ended','ended-spawned','ended-returned'],
+  ['spawn','child','finish','reconnect'],async(trace,edge)=>{
+    const notices=new TurnNotices();
+    const start=()=>notices.observe('turn/started',turnEvent('main','root','inProgress'));
+    start();
+    let state='open',count=0;
+    for(const action of trace){
+      const from=state;
+      const ended=state.startsWith('ended');
+      if(action==='spawn'){
+        notices.observe('item/started',childActivity);
+        if(state==='open'||state==='ended')state=ended?'ended-spawned':'spawned';
+      }else if(action==='child'){
+        // The spawn notification can be lost. Native child turns retain the root id.
+        check.equal(notices.observe('turn/completed',turnEvent('child','leaf','completed',{rootTurnId:'root'})),false);
+        state=ended?'ended-returned':'returned';
+      }else if(action==='finish'){
+        count+=Number(notices.observe('turn/completed',turnEvent('main','root','completed')));
+        if(!ended)state=state==='open'?'ended':'ended-'+state;
+      }else{
+        notices.live.clear();
+        if(!ended)start();
+      }
+      check.equal(count,Number(state.startsWith('ended')));
+      check.equal(notices.live.has('main'),!state.startsWith('ended'));
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));
+fault('child evidence is local to a worker, survives duplicate reconnects and has a bounded history',()=>{
+  const a=new TurnNotices(),b=new TurnNotices();
+  a.observe('item/completed',childActivity);
+  b.observe('item/completed',{...childActivity,item:{...childActivity.item,sharedHistory:true}});
+  const leaf=turnEvent('child','leaf','completed');
+  for(let i=0;i<2;i++)a.live.clear();
+  a.observe('turn/started',turnEvent('child','leaf','inProgress'));
+  for(const n of [16,512,2048]){
+    for(let i=0;i<n;i++){
+      a.activity('main',{type:'subAgentActivity',kind:'started',agentThreadId:'agent-'+i});
+      a.observe('turn/completed',turnEvent('agent-'+i,'task-'+i,'completed'));
+    }
+    check.ok(a.children.size<=1024&&a.ended.size<=1024);
+  }
+  check.equal(a.observe('turn/completed',leaf),false);
+  check.equal(b.observe('turn/completed',leaf),true);
+  const reloaded=new TurnNotices();
+  check.equal(reloaded.observe('turn/completed',{...leaf,cageSilentCompletion:true}),false);
+  check.equal(reloaded.observe('turn/completed',turnEvent('main','real','completed')),true);
+});

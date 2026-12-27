@@ -217,6 +217,7 @@ function startCodex() {
     for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
     pending.clear();
     attention.pending.clear();
+    attention.notices.live.clear();
     taskCenter.reset();
     if (codex === child) codex = null;
     if (shuttingDown) maybeFinishShutdown();
@@ -326,6 +327,7 @@ async function nativeRequest(method: string, params: any = {}) {
           plugins.changed();
         }
         if(opening||method==='thread/read'){
+          attention.notices.thread(value?.thread);
           pluginThreads.remember(value?.thread,params.ephemeral===true);
           if(opening&&params.ephemeral===true&&value?.thread?.ephemeral!==true){
             reject(new Error('无法建立临时会话'));
@@ -408,7 +410,10 @@ function handleCodex(message: any) {
   }
   quotaEvents?.observe(message);
   accountHealth?.observe(message);
-  attention.observe(message);
+  const announce=attention.observe(message);
+  // Keep the child's own lifecycle on the wire even if the browser joined
+  // after its parent emitted the spawn activity.
+  if(message.method==='turn/completed'&&!announce)message.params.cageSilentCompletion=true;
   taskCenter.observe(message);
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
@@ -445,7 +450,7 @@ function handleCodex(message: any) {
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
-    if (message.method === "turn/completed") notifyNtfyTurnCompleted(message.params || {});
+    if (message.method === "turn/completed" && announce && message.params.turn.status==="completed") notifyNtfyTurnCompleted(message.params || {});
     if(!clients.size&&!sseClients.size)startupWarnings.observe(message);
     broadcast({ type: "codex/notification", payload: safeNotification(message) });
   }

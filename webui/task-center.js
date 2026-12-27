@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {threadSpawn} from './public/turn-notices.js';
 import {saveState} from './account-state.js';
 
 const sources=['cli','vscode','exec','appServer','subAgent','subAgentThreadSpawn','subAgentReview','subAgentOther','unknown'];
@@ -6,7 +7,7 @@ const terminal=new Set(['completed','failed','interrupted']);
 const listing={archived:false,modelProviders:[],sourceKinds:sources,limit:50,sortKey:'updated_at',sortDirection:'desc'};
 
 function parentOf(thread){
-  return thread.parentThreadId||thread.source?.subagent?.thread_spawn?.parent_thread_id||null;
+  return thread.parentThreadId||threadSpawn(thread)?.parent_thread_id||null;
 }
 
 // Persist only task identifiers, status, timings and counts.
@@ -134,7 +135,7 @@ export class TaskCenter {
       const ended=this.ended.get(t.id);
       const stats=running?live:ended&&ended.end+1>=t.updatedAt?ended:null;
       const status=pending||(running?'running':t.status?.type==='systemError'?'failed':stats?.status||'idle');
-      const spawn=t.source?.subagent?.thread_spawn;
+      const spawn=threadSpawn(t);
       rows.push({
         id:t.id,parent:parentOf(t),
         title:(t.name||t.agentNickname||t.preview||t.id).slice(0,120),

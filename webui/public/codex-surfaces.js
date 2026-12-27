@@ -288,12 +288,13 @@ export function summarizeActivity(item) {
     };
   }
   if (item.type === "subAgentActivity") return {
-    label: item.kind === "interrupted" ? "Side task interrupted" : item.kind === "interacted" ? "Side task active" : "Side task started",
+    label: item.kind === "completed" ? "Side task completed" : item.kind === "interrupted" ? "Side task interrupted" :
+      item.kind === "started" ? "Side task started" : item.kind === "interacted" ? "Side task active" : "Updated side task",
     detail: item.agentPath || item.agentThreadId || "",
     category: "side-task",
     animation: "local-context",
-    active: item.kind !== "interrupted" && active,
-    tone: item.kind === "interrupted" ? "error" : active ? "active" : "success",
+    active: item.kind !== "interrupted" && item.kind !== "completed" && active,
+    tone: item.kind === "interrupted" ? "error" : item.kind !== "completed" && active ? "active" : "success",
   };
   if (item.type === "webSearch") return {
     label: active ? "Searching the web" : failed ? "Search failed" : "Searched the web",
