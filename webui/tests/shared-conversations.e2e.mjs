@@ -37,6 +37,20 @@ try {
   await wait(()=>document.querySelector('#threadTitle').textContent==='Shared fixture title');
   await page.locator('.thread-item.active .thread-name').filter({hasText:'Shared fixture title'}).waitFor();
   console.log('PASS automatic title after the first message');
+  async function verifyInjections(count){
+    const prompts=page.locator('#conversation .user-turn');
+    assert.equal(await prompts.count(),count);
+    for(let i=0;i<count;i++){
+      const record=prompts.nth(i).locator('.memory-injection');
+      await record.locator('summary data[value="1"]').waitFor();
+      await record.locator('summary').click();
+      const value=record.locator('.memory-injection-body bdi');
+      await value.waitFor();
+      assert.equal(await value.textContent(),'Use metric units in fixture replies.');
+      await record.locator('summary').click();
+    }
+  }
+  await verifyInjections(1);
   async function verifyCommand(){
     if(!process.env.CAGE_TEST_COMMAND)return;
     const row=page.locator('#conversation .command-shell-command code').filter({hasText:process.env.CAGE_TEST_COMMAND});
@@ -66,6 +80,7 @@ try {
   await verifyCommand();
   assert.equal(address().get('threadOwner'),'default');
   await verifyWriter(0,'default');
+  await verifyInjections(1);
   const row=page.locator('.thread-item[data-id="'+before+'"]');
   const menu=page.locator('dialog.cage-menu[open]');
   const option=name=>menu.getByRole('button',{name,exact:true});
@@ -138,6 +153,7 @@ try {
   await verifyCommand();
   const text=await page.innerText('#conversation');
   assert(text.includes(sample)&&text.includes('second question'));
+  await verifyInjections(2);
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL(url=>url.searchParams.get('account')==='default'&&url.searchParams.get('thread')===before);
@@ -175,6 +191,8 @@ try {
   const edited=await page.innerText('#conversation');
   assert(edited.includes(sample)&&edited.includes('second question')&&edited.includes('continue after editing'));
   assert(!edited.includes('reply from first account'));
+  await verifyInjections(3);
+  console.log('PASS native memory receipts under each prompt across handoffs, resend and reload');
   assert.equal(address().get('thread'),before);
   console.log('PASS editing after handoff preserves the conversation, URL, title and sidebar after reload');
   assert.deepEqual(errors,[]);

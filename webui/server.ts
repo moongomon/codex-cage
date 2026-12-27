@@ -311,7 +311,7 @@ async function nativeRequest(method: string, params: any = {}) {
     params=options;
     searches.set(id,{key:searchKey,method});
   }
-  const attempt=capture?plugins.begin(params):undefined;
+  const attempt=capture?plugins.begin(params,method):undefined;
   try{sendRaw({ id, method, params })}catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
@@ -332,6 +332,7 @@ async function nativeRequest(method: string, params: any = {}) {
             return;
           }
         }
+        if(method==='thread/delete')plugins.deleted(params.threadId);
         if(method==='turn/start')quotaEvents?.accepted(params.threadId,value?.turn);
         if(attempt)plugins.resolve(attempt,value?.turn?.id||value?.turnId);
         resolvePromise(value);

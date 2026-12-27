@@ -454,3 +454,166 @@ fault('busy and full libraries reject edits atomically and allow a corrected ret
   await edit('普通修改');
   check.deepEqual(await b.notes(),[...before.slice(0,-1),{...target,text:'普通修改',version:target.version+1}]);
 }));
+
+const injectionRead=async({api},root,turns,detail=false)=>
+  api.read((await api.get(id)).entry,'injections',{root,turns,...(detail?{detail}: {})});
+
+test('accepted prompt shows the actual ordered context after edits, handoff and restart',()=>fixture(async(a,b,open)=>{
+  const root='original',threadId='successor',turn='first';
+  await a.service.change({action:'capture',capture:false});
+  for(const [scope,target,text] of [['global','','Oranges'],['project','/demo','Apples'],['session',root,'Pears'],['session','other','Plums']])
+    await a.service.change({action:'add',scope,target,text,pinned:true});
+  const p=await a.host.context({threadId,cageThreadRoot:root,cwd:'/demo',input:[{type:'text',text:'Apples'}]});
+  const items=JSON.parse(p.additionalContext.localMemory.value);
+  check.deepEqual(items.map(i=>i.text).sort(),['Apples','Oranges','Pears']);
+  const attempt=a.host.begin(p);
+  check.deepEqual(await injectionRead(b,root,[turn]),[]);
+  a.host.resolve(attempt,turn);
+  a.host.resolve(attempt,'duplicate');
+  a.host.resolve(a.host.begin({threadId,expectedTurnId:turn},'turn/steer'),turn);
+  check.equal(a.service.pending.size,0);
+  for(const item of await b.notes())await b.service.change({action:'delete',id:item.id,version:item.version});
+  a.host.resolve(a.host.begin(await a.host.context({threadId,cwd:'/demo',input:p.input})),'empty');
+  a.host.close();
+  const fresh=open('a');
+  check.deepEqual(await injectionRead(fresh,root,['old',turn,'empty','duplicate']),[{turn,count:3},{turn:'empty',count:0}]);
+  check.deepEqual(await injectionRead(fresh,root,[turn],true),[{turn,count:3,items}]);
+  check.deepEqual(await injectionRead(b,threadId,[turn],true),[]);
+  check.deepEqual(await fresh.notes(),[]);
+  const before=await b.api.get(id);
+  await b.service.change({action:'switch',enabled:false});
+  await check.rejects(b.api.read(before.entry,'injections',{root,turns:[turn]}),{code:'plugin_stale'});
+  await check.rejects(injectionRead(fresh,root,[turn]),{code:'plugin_disabled'});
+  await b.service.change({action:'switch',enabled:true});
+  fresh.host.invalidate(threadId,[turn]);
+  check.deepEqual(await injectionRead(b,root,[turn,'empty']),[{turn:'empty',count:0}]);
+}));
+
+rules('injection reads require one root, unique bounded turns and a single detail target',()=>fixture(async({api,host})=>{
+  const {entry}=await api.get(id),root='one',turns=Array.from({length:64},(_,i)=>String(i));
+  const read=input=>api.read(entry,'injections',input);
+  check.deepEqual(await read({root,turns}),[]);
+  for(const input of [{root,turns:[]},{root,turns:[...turns,'64']},{root,turns:['x','x']},
+    {root,turns,detail:true},{root,turns,detail:false},{root:'',turns},{root,turns:[1]},{root,turns,extra:true}])
+    await check.rejects(read(input),{code:'plugin_invalid'});
+  await check.rejects(api.run(entry,'injections',{root,turns},write()),{code:'plugin_invalid'});
+  await check.rejects(host.legacy({action:'injections',root,turns}),{code:'plugin_invalid'});
+}));
+
+// One start per trace. Rejected and disposed attempts cannot regain an
+// acknowledgement. A steer shares the turn but cannot replace its receipt.
+rules('injection graph: acknowledgement, duplicate, rejection, replacement and reset',()=>fixture(async(a,b)=>{
+  const threadId='chat',p={threadId,input:[]};
+  let n=0;
+  await traverse('pending',['pending','accepted','lost','removed'],
+    ['ack','reject','reset','revert','steer'],async(trace,edge)=>{
+      const turn='trace'+n++,attempt=a.host.begin(p);
+      let state='pending';
+      for(const action of trace){
+        const from=state;
+        if(action==='ack'){
+          a.host.resolve(attempt,turn);
+          if(state==='pending')state='accepted';
+        }else if(action==='reject'||action==='reset'){
+          if(action==='reject')a.host.resolve(attempt);
+          else a.host.reset();
+          if(state==='pending')state='lost';
+        }else if(action==='revert'){
+          b.host.invalidate(threadId,[turn]);
+          state='removed';
+        }else a.host.resolve(a.host.begin({...p,expectedTurnId:turn},'turn/steer'),turn);
+        check.deepEqual(b.service.injections('builtin',{root:threadId,turns:[turn]}),
+          state==='accepted'?[{turn,count:0}]:[]);
+        edge({action,from,to:state});
+      }
+    },{pairs:true});
+  check.equal(n,120);
+  check.deepEqual(await b.notes(),[]);
+}));
+
+test('generated: interleaved acknowledgements preserve scope, order and text',()=>fixture(async(a,b)=>{
+  let n=0,items;
+  a.service.remote=async name=>name==='memory_recall'?items:{enabled:true,items:[]};
+  await a.service.change({action:'provider',provider:'socket'});
+  const note=fc.record({scope:fc.constantFrom('project','session','global'),
+    text:fc.oneof(fc.constant('字'.repeat(600)),fc.constant('Edit · <b>样例</b>'),fc.stringMatching(/^[a-j]{1,24}$/))});
+  await fc.assert(fc.asyncProperty(fc.array(note,{maxLength:8}),async sample=>{
+    items=sample.map(({scope,text})=>({scope,text}));
+    const threadId='home'+n,turn='first'+n,other='second'+n++;
+    const first=a.host.begin(await a.host.context({threadId,cwd:'/demo',input:[]}));
+    a.host.resolve(a.host.begin({threadId,input:[]}),other);
+    a.host.resolve(first,turn);
+    check.deepEqual(await injectionRead(b,threadId,[turn],true),[{turn,count:items.length,items}]);
+    check.deepEqual(await injectionRead(b,threadId,[other,turn]),[{turn:other,count:0},{turn,count:items.length}]);
+    check.deepEqual(await injectionRead(b,'other',[turn]),[]);
+  }),{seed:Number(process.env.CAGE_SEED??20261214),numRuns:Number(process.env.CAGE_RUNS??80),
+    path:process.env.CAGE_PATH??'',verbose:true});
+}),15000);
+
+fault('history failures never block learning retraction, accepted sends or lock recovery',()=>fixture(async(a,b,open)=>{
+  const threadId='chat',p={threadId,input:[{type:'text',text:'请用中文回答'}]},db=a.service.store.db;
+  const send=async id=>{
+    a.host.resolve(a.host.begin(p),id);
+    await a.host.complete({threadId,turn:{id,status:'completed'}});
+  };
+  db.exec("CREATE TRIGGER fail_record BEFORE INSERT ON memory_injections BEGIN SELECT RAISE(ABORT,'failure'); END");
+  await send('failed');
+  db.exec('DROP TRIGGER fail_record');
+  check.equal(a.service.learn.snapshot().pending,1);
+  a.host.invalidate(threadId,['failed']);
+  await send('ok');
+  check.deepEqual(await injectionRead(b,threadId,['failed','ok']),[{turn:'ok',count:0}]);
+  db.exec("CREATE TRIGGER fail_cleanup BEFORE UPDATE ON memory_injections BEGIN SELECT RAISE(ABORT,'failure'); END");
+  a.host.invalidate(threadId,['ok']);
+  check.deepEqual(await injectionRead(b,threadId,['ok'],true),[]);
+  db.exec('DROP TRIGGER fail_cleanup');
+  a.host.close();
+  const c=open('c');
+  check.equal(c.service.store.db.query('SELECT payload FROM memory_injections WHERE turn=?').get('ok').payload,null);
+  check.deepEqual(await injectionRead(c,threadId,['ok']),[]);
+  await c.service.learn.drain();
+  check.deepEqual(c.service.learn.snapshot().candidates,[]);
+  c.host.resolve(c.host.begin({threadId,input:[]}),'later');
+  check.deepEqual(await injectionRead(b,threadId,['later']),[{turn:'later',count:0}]);
+  b.service.store.db.exec('BEGIN IMMEDIATE');
+  try{c.host.deleted(threadId)}
+  finally{b.service.store.db.exec('ROLLBACK')}
+  c.host.close();
+  check.deepEqual(await injectionRead(b,threadId,['later']),[]);
+  b.host.resolve(b.host.begin({threadId:'next',input:[]}),'new');
+  check.deepEqual(await injectionRead(b,'next',['new']),[{turn:'new',count:0}]);
+}));
+
+test('injection history is bounded across workers and survives repeated storage reopen',()=>fixture(async(a,b,open)=>{
+  const threadId='bounded',p={threadId,input:[]};
+  for(const [start,end] of [[0,1],[1,4096],[4096,4101]]){
+    a.service.store.db.transaction(()=>{
+      for(let i=start;i<end;i++)a.host.resolve(a.host.begin(p),'t'+i);
+    }).immediate();
+    const fresh=open('a');
+    check.equal(fresh.service.store.db.query('SELECT count(*) n FROM memory_injections').get().n,Math.min(end,4096));
+    check.deepEqual(await injectionRead(fresh,threadId,['t'+(end-1)]),[{turn:'t'+(end-1),count:0}]);
+  }
+  check.deepEqual(await injectionRead(b,threadId,['t0','t4','t5']),[{turn:'t5',count:0}]);
+}),15000);
+
+fault('deleting a chat retries local cleanup after two failures without touching other chats',()=>fixture(async(a,b,open)=>{
+  for(const threadId of ['gone','kept'])
+    a.host.resolve(a.host.begin({threadId,input:[]}),threadId+'-turn');
+  const read=(station,root)=>injectionRead(station,root,[root+'-turn']);
+  check.equal((await read(b,'gone')).length,1);
+  const forget=a.service.forgetInjections.bind(a.service);
+  let attempts=0;
+  a.service.forgetInjections=(threadId,ids)=>{
+    if(++attempts<=2)throw Error('busy');
+    return forget(threadId,ids);
+  };
+  a.host.deleted('gone');
+  for(let i=0;i<60&&attempts<3;i++)await Bun.sleep(30);
+  check.equal(attempts,3);
+  a.host.close();
+  check.equal(attempts,3);
+  const fresh=open('a');
+  check.deepEqual(await read(fresh,'gone'),[]);
+  check.deepEqual(await read(fresh,'kept'),[{turn:'kept-turn',count:0}]);
+}));

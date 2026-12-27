@@ -1449,6 +1449,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     opening=null;
     for(const item of document.querySelectorAll('#conversation > [data-waiting-for-history]')){
       item.inert=false;delete item.dataset.waitingForHistory;
+      if(item.dataset.pluginTurn)plugins.userMessage(item);
     }
     syncAttachmentUploadControls();
     finishThreadOpening();
@@ -1778,6 +1779,12 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true){
       el.querySelector('.user-edit')?.remove();
       renderSharedAttachments(el,item);
     }else attachUserMessageEditor(el,item,turnId);
+    // Only a confirmed initial prompt can have per-turn contributions.
+    // Transcripts prefix the source turn ID. Native IDs are opaque.
+    if(turnId&&!el.dataset.optimisticUser&&!el.dataset.steering&&!item.steering)
+      el.dataset.pluginTurn=item.sharedHistory?String(turnId).replace(/^shared-/,''):turnId;
+    else delete el.dataset.pluginTurn;
+    plugins.userMessage(el);
   }
   if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item),owner=fileOwner(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd,owner})+renderItemImages(item,{cwd,owner,className:'message-image-grid structured-message-images',excludeText:text});deliveryLinks(body,turnId,{workstationFileUrl,t,toast,fileAccessMessage});renderAsyncQuestions(el,item);syncWorkedForDivider(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
@@ -3075,6 +3082,9 @@ async function startTurnWithIndicator(params,dispatch){
     if(state.active?.id===params.threadId){
       if(opening)opening.writes++;
       if(turn?.status==='completed'&&turn.items?.length)syncTurnSnapshot(turn,params.threadId);
+      // The user item can arrive before the native acceptance receipt.
+      const prompt=turn?.id&&$('#conversation').querySelector('[data-plugin-turn="'+CSS.escape(turn.id)+'"]');
+      if(prompt)plugins.userMessage(prompt);
     }
     if(state.active?.id===params.threadId&&turn?.status==='inProgress'
       &&(pending.isConnected||activeTurnId()===turn.id)){

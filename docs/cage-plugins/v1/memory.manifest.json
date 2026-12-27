@@ -32,6 +32,7 @@
       "when": {"modes": ["builtin", "socket"]}
     }],
     "operations": [
+      {"id": "injections", "effect": "read", "when": {"modes": ["builtin", "socket"]}},
       {"id": "list", "effect": "read", "when": {"modes": ["builtin", "socket"]}},
       {"id": "add", "effect": "write", "when": {"modes": ["builtin", "socket"]}},
       {"id": "edit", "effect": "write", "when": {"modes": ["builtin", "socket"]}},

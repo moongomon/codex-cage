@@ -181,6 +181,9 @@ export class Learning {
       return earliest.size>=sources[0].minimum&&new Set([...earliest.values()].map(t=>Math.floor(t/day))).size>=2;
     });
   }
+  retracted(root,id){
+    return !!this.db.query('SELECT 1 FROM learning_retractions WHERE turn=?').get(hash(root,id));
+  }
   invalidate(root,ids){
     const db=this.db;
     db.transaction(()=>{

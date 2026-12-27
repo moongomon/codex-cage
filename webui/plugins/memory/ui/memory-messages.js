@@ -1,4 +1,7 @@
 export const messages={
+  "Injected memories": "注入记忆",
+  "No memories injected": "未注入记忆",
+  "Record unavailable. Close and reopen to retry.": "记录暂不可用，请收起后再展开重试。",
   "Semantic statistics": "语义统计",
   "Messages analyzed": "已统计消息",
   "Topics in multiple conversations": "跨会话话题",

@@ -77,6 +77,12 @@ function inputFor(op,p){
     case 'provider-switch':fields(p,['enabled']);requireRule(typeof p.enabled==='boolean');break;
     case 'history-review':fields(p,['days']);requireRule(p.days===30);break;
     case 'import':fields(p,['items']);requireRule(Array.isArray(p.items)&&p.items.length<=1000);p.items.forEach(i=>note(i));break;
+    case 'injections':
+      fields(p,['root','turns'],['detail']);
+      requireRule(opaque(p.root)&&Array.isArray(p.turns)&&p.turns.length>0&&p.turns.length<=64&&
+        p.turns.every(opaque)&&new Set(p.turns).size===p.turns.length&&
+        (!('detail' in p)||p.detail===true&&p.turns.length===1));
+      break;
     case 'list':
       fields(p,[],['cursor','limit']);
       if('limit' in p)requireRule(positive(p.limit)&&p.limit<=100);
@@ -279,6 +285,11 @@ export class MemoryOperations{
   }
   async apply(op,{p,result,digest,epoch}){
     const service=this.host.memory();
+    if(op==='injections'){
+      const {config}=this.check(p);
+      requireRule(config.mode==='socket'||config.mode==='builtin'&&config.settings.recall,'plugin_disabled');
+      return {...result,output:service.injections(config.mode,p.input)};
+    }
     const input=await this.scoped(p.input);
     const params={action:action(op),...input};
     if(op==='list'){
@@ -320,7 +331,7 @@ export class MemoryOperations{
     const service=this.host.memory();
     const op=operations.find(o=>action(o.id)===p.action);
     requireRule(!('topic' in p||'observed' in p||'cageThreadRoot' in p)&&
-      (op||['provider','switch','capture','thresholds','learningSwitch'].includes(p.action)));
+      (op&&op.id!=='injections'||['provider','switch','capture','thresholds','learningSwitch'].includes(p.action)));
     if(p.action!=='list')requireRule((pluginGuard?.generation??expectedGeneration)===generation&&
       (pluginGuard?.revision??expectedRevision)===service.pluginSettings().revision,'plugin_stale');
     if(pluginGuard!==undefined){

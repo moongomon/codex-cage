@@ -21,6 +21,7 @@ const host=new WorkstationPlugins({memory:()=>service,command:'bun',script:'fixt
   }});
 let lost=true,polls=0,expectedError;
 try{
+  await injectionMessages();
   await withPanel(async(method,p)=>{
     if(method==='host/memory')throw Error('unexpected fallback');
     if(method!=='host/cagePlugins')return;
@@ -125,4 +126,98 @@ try{
 }finally{
   host.close();service.store.db.close();other.store.db.close();
   rmSync(home,{recursive:true,force:true});
+}
+
+// Keep the receipts in the real plugin database. Only the native turn
+// transport and the timing of its acknowledgement are simulated here.
+async function injectionMessages(){
+  const user=(id,text)=>({type:'userMessage',id,content:[{type:'text',text}]});
+  const older={id:'unknown',status:'completed',items:[user('old','Same text')]};
+  const empty={id:'empty',status:'completed',items:[user('zero','Same text')]};
+  const turns=[older,empty],threadId='one';
+  host.resolve(host.begin({threadId,input:[]},'turn/start'),empty.id);
+  const raw='Edit · <sample>'+('示例'.repeat(240));
+  const saved=await other.change({action:'add',scope:'session',target:threadId,pinned:true,text:raw});
+  const ack=Promise.withResolvers(),earlyRead=Promise.withResolvers();
+  let fail=true,details=0;
+  await withPanel(async(method,p,thread,send)=>{
+    if(method==='thread/list'||method==='thread/read'||method==='thread/resume'){
+      const current={...thread,turns,canAcceptDirectInput:true};
+      return method==='thread/list'?{data:[current]}:{thread:current};
+    }
+    if(method==='turn/start'){
+      assert.equal(p.threadId,threadId);
+      assert.equal(p.input[0].text,'Same text');
+      const context=await host.context(p);
+      assert.deepEqual(JSON.parse(context.additionalContext.localMemory.value),[{scope:'session',text:raw}]);
+      const attempt=host.begin(context,method),item=user('initial','Same text');
+      const turn={id:'current',status:'inProgress',items:[item]};
+      send('turn/started',{threadId,turn});
+      send('item/started',{threadId,turnId:turn.id,item});
+      await ack.promise;
+      host.resolve(attempt,turn.id);
+      turns.push(turn);
+      return {turn};
+    }
+    if(method!=='host/cagePlugins')return;
+    if(p.operation==='injections'&&p.input.detail){
+      details++;
+      if(fail){fail=false;throw new ExpectedRejection('Disconnected')}
+    }
+    const result=await host.rpc(p);
+    if(p.operation==='injections'&&p.input.turns.includes('current')&&!ack.sent){
+      assert(!result.output.some(row=>row.turn==='current'));
+      earlyRead.resolve();
+    }
+    return result;
+  },async(page,calls,send)=>{
+    await page.selectOption('#languageSelect','en',{force:true});
+    const row=page.locator('[data-prompt-turn=current]').first();
+    const summary=row.locator('summary'),value=row.locator('.memory-injection-body bdi');
+    await page.getByText('No memories injected',{exact:true}).waitFor();
+    assert.equal(await page.locator('[data-prompt-turn=unknown] .memory-injection').count(),0);
+    await page.fill('#prompt','Same text');
+    await page.click('#sendButton');
+    await Promise.race([earlyRead.promise,Bun.sleep(5000).then(()=>{throw Error('Missing early read')})]);
+    assert.equal(await summary.count(),0);
+    ack.sent=true;
+    ack.resolve();
+    await summary.locator('data[value="1"]').waitFor();
+    assert.equal(details,0);
+    assert(!(await page.locator('#conversation').textContent()).includes(raw));
+    await other.change({action:'delete',id:saved.items[0].id,version:saved.items[0].version});
+    await summary.click();
+    await row.getByText('Record unavailable. Close and reopen to retry.').waitFor();
+    await summary.click();
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    await value.waitFor();
+    assert.equal(await value.textContent(),raw);
+    assert.equal(await row.locator('sample').count(),0);
+    await page.selectOption('#languageSelect','zh-CN',{force:true});
+    await summary.getByText('注入记忆').waitFor();
+    await row.locator('.memory-injection-body small').getByText('会话').waitFor();
+    assert.equal(await value.textContent(),raw);
+    await page.setViewportSize({width:320,height:750});
+    assert(await value.evaluate(el=>el.getBoundingClientRect().right<=innerWidth&&el.getBoundingClientRect().left>=0));
+    turns.at(-1).status='completed';
+    turns.at(-1).items.push(user('steer','Follow up'));
+    await page.reload();
+    await summary.waitFor();
+    assert.equal(await value.count(),0);
+    await page.fill('#prompt','Unsent');
+    for(const enabled of [false,true]){
+      await other.change({action:'switch',enabled});
+      send('host/cagePlugins/changed',{id:manifest.id,apiVersion:1});
+      await summary.waitFor({state:enabled?'visible':'detached'});
+    }
+    assert.equal(await page.locator('.user-turn summary').count(),1);
+    await summary.click();
+    await value.waitFor();
+    assert.equal(await value.textContent(),raw);
+    assert.equal(await page.inputValue('#prompt'),'Unsent');
+    assert.equal(await row.locator('.user-message').textContent(),'Same text');
+    assert.deepEqual(calls.filter(c=>['turn/start','turn/steer','host/edit','thread/start'].includes(c.method)).map(c=>c.method),['turn/start']);
+    console.log('PASS per-message memory receipts, delayed acknowledgement, retry, reload, language and revocation');
+  });
 }

@@ -58,7 +58,8 @@ class Selection(unittest.TestCase):
 
     def test_plugin_catalog_and_managed_entry_points(self):
         for path in ("webui/cage-plugins.js", "webui/public/cage-plugins.js",
-                     "webui/plugins/memory/ui/cage-memory.manifest.json", "webui/tests/plugin-fixture.mjs"):
+                     "webui/plugins/memory/ui/cage-memory.manifest.json", "webui/plugins/memory/ui/memory-injections.js",
+                     "webui/tests/plugin-fixture.mjs"):
             with self.subTest(path=path):
                 plan = " ".join(" ".join(cmd) for _, cmd in selector.plan([path], [], ci=True))
                 for file in ("memory-plugin.test.js", "memory-plugin.e2e.mjs", "cage-plugins.test.js", "local-memory.test.js", "cage-plugins.e2e.mjs",
@@ -235,8 +236,14 @@ class Selection(unittest.TestCase):
             ),
             [],
         )
-        with self.assertRaises(ValueError):
-            self.commands("webui/tests/shared-conversations.e2e.mjs", level="browser")
+        # Changing the dual-workstation fixture selects offline coverage only.
+        path = "webui/tests/shared-conversations.e2e.mjs"
+        for opts in ({"level": "browser"}, {"ci": True}):
+            args = [arg for _, cmd in selector.plan([path], [], **opts) for arg in cmd]
+            self.assertIn("tests/memory-plugin.e2e.mjs", args)
+            self.assertIn("tests/history-drafts.e2e.mjs", args)
+            self.assertNotIn("tests/shared-conversations.e2e.mjs", args)
+            self.assertNotIn("test:profiles", args)
 
     def test_git_scope_includes_untracked_and_deletions_but_staged_is_precise(self):
         with (

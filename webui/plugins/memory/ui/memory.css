@@ -56,3 +56,19 @@
   #memory-page-service select,#memoryCenter .memory-toolbar input{flex-basis:100%}
   #memoryCenter .memory-toolbar select{max-width:100%}
 }
+
+.memory-footer{display:flex;align-items:flex-start;justify-content:flex-end;gap:6px;max-width:100%;min-width:0}
+.memory-footer:empty,.user-bubble:has(.user-message-edit) .memory-injection{display:none}
+.memory-injection{min-width:0;max-width:100%;color:var(--app-text-tertiary);font-size:11.5px;line-height:20px;text-align:left}
+.memory-injection summary{display:flex;align-items:center;justify-content:flex-end;gap:5px;cursor:pointer;list-style:none;border-radius:5px}
+.memory-injection summary::-webkit-details-marker{display:none}
+.memory-injection summary:hover,.memory-injection[open] summary{color:var(--app-text)}
+.memory-injection summary .icon-slot,.memory-injection summary svg{height:13px;width:13px;min-width:13px}
+.memory-injection[open] summary>:last-child{transform:rotate(180deg)}
+.memory-injection data{font-variant-numeric:tabular-nums}
+.memory-injection-body{margin-top:5px;max-height:min(42dvh,400px);overflow:auto;overscroll-behavior:contain;max-width:520px;padding:3px 12px;border:1px solid var(--app-border);background:var(--app-input);border-radius:12px;color:var(--app-text-secondary);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.memory-injection-body>div{display:flex;align-items:baseline;gap:10px;padding:8px 0}
+.memory-injection-body>div+div{border-top:1px solid var(--app-border)}
+.memory-injection-body small{color:var(--app-text-tertiary);flex:none}
+.memory-injection-body .ui-value{white-space:pre-wrap;min-width:0}
+@media(max-width:720px){.memory-injection summary{min-height:30px}}

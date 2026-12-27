@@ -73,10 +73,10 @@ export class WorkstationPlugins{
     }
     return clean;
   }
-  begin(params){
+  begin(params,method){
     const attempts=[];
     this.each(p=>{
-      const attempt=p.begin?.(params);
+      const attempt=p.begin?.(params,method);
       if(attempt)attempts.push([p,attempt]);
     });
     if(attempts.length)return attempts;
@@ -91,6 +91,7 @@ export class WorkstationPlugins{
     this.each(p=>jobs.push(p.complete?.(event)));
     return Promise.allSettled(jobs);
   }
+  deleted(thread){this.each(p=>p.deleted?.(thread))}
   invalidate(thread,ids){this.each(p=>p.invalidate?.(thread,ids))}
   legacy(method,params){
     for(const {def,instance} of this.live.values())if(def.legacy===method)return instance.legacy(params);

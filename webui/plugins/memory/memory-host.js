@@ -63,6 +63,7 @@ export class MemoryHost{
   }
   close(){
     clearInterval(this.timer);
+    for(const job of this.pendingDeletes)this.cleanupHistory(job,0);
     this.generation=randomUUID();
     this.inflight.clear();
     this.module?.close();
@@ -100,11 +101,18 @@ export class MemoryHost{
   context(params){return this.module.invoke('context','context.provide',{params})}
   // Capture the policy BEFORE native delivery. An in-flight turn may outlive a
   // disable/enable cycle. Only a matching acknowledgement may consume it.
-  begin(params){
+  begin(params,method='turn/start'){
     try{
       const {config,epoch}=this.memory().pluginSettings();
-      if(config.mode==='off'||!config.settings.capture||config.mode==='builtin'&&!config.settings.recall)return;
-      const attempt={params,epoch};
+      if(config.mode==='off'||config.mode==='builtin'&&!config.settings.recall)return;
+      // Steers share the initial turn ID and have no independent context.
+      const start=method==='turn/start'&&!params.expectedTurnId;
+      if(!start&&!config.settings.capture)return;
+      const attempt={params,epoch,capture:config.settings.capture};
+      if(start){
+        try{attempt.injection=this.memory().prepareInjection(params)}
+        catch{/* History storage is optional even when capture is enabled. */}
+      }
       this.inflight.add(attempt);
       return attempt;
     }catch{return}
@@ -120,6 +128,11 @@ export class MemoryHost{
       if(this.owners.size>512)this.owners.delete(this.owners.keys().next().value);
       const prior=this.finished.get(JSON.stringify([params.threadId,id]));
       if(prior&&prior.threadId!==params.threadId)return;
+      if(attempt.injection){
+        try{this.memory().recordInjection(params.threadId,id,attempt.injection)}
+        catch{/* A missing receipt must never change delivery or learning. */}
+      }
+      if(!attempt.capture)return;
       this.module.invoke('event','submission.resolved',{id,params,epoch});
       if(prior)this.complete(prior);
     }catch{/* Optional capture cannot invalidate an accepted message. */}
@@ -134,11 +147,34 @@ export class MemoryHost{
     }
     return this.module.invoke('event','turn.finished',this.finished.get(key)).catch(()=>{});
   }
+  pendingDeletes=new Set();
+  deleted(threadId){
+    for(const attempt of this.inflight)if(attempt.params.threadId===threadId)this.inflight.delete(attempt);
+    this.cleanupHistory({threadId});
+  }
+  // Retry only the local cleanup, never the native deletion. A busy writer
+  // can outlive one retry. Each job has its own backoff and a final close pass.
+  cleanupHistory(job,delay=250){
+    clearTimeout(job.timer);
+    try{this.memory().forgetInjections(job.threadId,job.ids)}
+    catch{
+      if(delay>0&&delay<=4000){
+        this.pendingDeletes.add(job);
+        job.timer=setTimeout(()=>this.cleanupHistory(job,delay*2),delay).unref();
+        return;
+      }
+      console.warn('Memory history cleanup failed');
+    }
+    this.pendingDeletes.delete(job);
+  }
   invalidate(threadId,ids){
     for(const attempt of this.inflight)if(attempt.params.threadId===threadId)
       attempt.removed=new Set([...(attempt.removed||[]),...ids]);
     try{this.module.invoke('event','history.invalidated',{threadId,ids})}
     catch{console.warn('Plugin history invalidation failed')}
+    // The existing learning retraction and optional receipt cleanup must
+    // never prevent each other from running.
+    this.cleanupHistory({threadId,ids});
   }
   legacy(params){return this.operations.legacy(params)}
   // Codex can retain the tools discovered at thread creation, even after
@@ -203,7 +239,8 @@ export class MemoryHost{
       }else entry.phase='active';
 
       if(builtin||ready){
-        entry.operations=available(contributes.operations,mode,ready).map(op=>op.id);
+        entry.operations=available(contributes.operations,mode,ready)
+          .filter(op=>op.id!=='injections'||!builtin||settings.recall).map(op=>op.id);
         entry.views=available(contributes.views,mode,ready).map(view=>view.id);
         entry.commands=available(contributes.commands,mode,ready).map(command=>command.name);
       }

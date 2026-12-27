@@ -2,6 +2,7 @@ import styles from './memory.css' with {type:'text'};
 import {messages} from './memory-messages.js';
 import {createControl} from '../../../public/standard-controls.js';
 import manifest from './cage-memory.manifest.json' with {type:'json'};
+import {injectionHistory} from './memory-injections.js';
 import {memoryAccess} from './memory-plugin-client.js';
 import {installMemoryPlugin,memoryRequest,rememberCommand} from './memory-plugin.js';
 import {group} from '../../../public/panel-kit.js';
@@ -47,6 +48,7 @@ export const memoryView={
       }
     });
     return {
+      userMessage:injectionHistory({state,rpc,plugins}),
       views:[{id:'center',title:'Memory center',button:'memoryCenterButton',dialog:'memoryCenter'}],
       settings(){
         const section=settings=group('Local shared memory');

@@ -29,6 +29,9 @@ export class MemoryService {
   }
   initialize(){
     this.store.db.exec(`CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,provider TEXT,capture INTEGER);
+      CREATE TABLE IF NOT EXISTS memory_injections(
+        root TEXT NOT NULL, thread TEXT NOT NULL, turn TEXT NOT NULL, provider TEXT NOT NULL,
+        payload TEXT, PRIMARY KEY(root,turn));
       CREATE TABLE IF NOT EXISTS memory_clock(id INTEGER PRIMARY KEY, epoch INTEGER, stamp INTEGER);
       CREATE TABLE IF NOT EXISTS recall_clock(id INTEGER PRIMARY KEY, generation INTEGER);
       CREATE TRIGGER IF NOT EXISTS invalidate_recall_switch AFTER UPDATE ON settings WHEN OLD.enabled<>NEW.enabled
@@ -191,6 +194,9 @@ export class MemoryService {
     }
     return rows;
   }
+  // Keep routing data local to this process. The block itself passes through
+  // the workstation's final context budget and goes to the native bridge.
+  injectionSources=new WeakMap();
   async attach({cageThreadRoot,cageReplacedTurns,...p},background){
     const store=this.store;
     const threadId=store.quick(()=>store.root(p.threadId,cageThreadRoot));
@@ -205,9 +211,60 @@ export class MemoryService {
       return provider==='builtin'&&cageReplacedTurns?.length
         ?this.learn.withoutReplaced(notes,threadId,cageReplacedTurns):notes;
     }).deferred());
-    if(rows.length)p.additionalContext={...p.additionalContext,localMemory:{
-      kind:'untrusted',name:'local_memory',value:JSON.stringify(rows)}};
+    if(rows.length){
+      const localMemory={kind:'untrusted',name:'local_memory',value:JSON.stringify(rows)};
+      this.injectionSources.set(localMemory,{root:threadId,generation});
+      p.additionalContext={...p.additionalContext,localMemory};
+    }
     return p;
+  }
+  prepareInjection({threadId,additionalContext}){
+    const block=additionalContext?.localMemory;
+    if(block){
+      const origin=this.injectionSources.get(block);
+      if(origin)return {...origin,value:block.value};
+      return;
+    }
+    return {root:this.store.quick(()=>this.store.root(threadId)),generation:this.recallState().generation,value:'[]'};
+  }
+  // Record only the final context accepted by the native bridge. This table
+  // is never a source of recall, learning, exports or shared conversation text.
+  recordInjection(thread,turn,{root,generation,value}){
+    const db=this.store.db;
+    this.store.quick(()=>db.transaction(()=>{
+      const current=this.recallState();
+      if(generation!==current.generation||root!==this.store.root(thread)||this.learn.retracted(root,turn))return;
+      const {changes}=db.query(`INSERT OR IGNORE INTO memory_injections
+        (root,thread,turn,provider,payload) VALUES(?,?,?,?,?)`).run(root,thread,turn,current.provider,value);
+      // Bound the shared ledger without scanning it on every acknowledgement.
+      if(changes)db.exec(`DELETE FROM memory_injections WHERE rowid<=
+        (SELECT rowid FROM memory_injections ORDER BY rowid DESC LIMIT 1 OFFSET 4096)`);
+    }).immediate());
+  }
+  forgetInjections(thread,ids){
+    this.store.quick(()=>{
+      const root=this.store.root(thread),db=this.store.db;
+      if(!ids)return db.query('DELETE FROM memory_injections WHERE root=?').run(root);
+      // Clear the text but retain the key until eviction. A duplicate receipt
+      // cannot put it back. NULL is distinct from a confirmed empty array.
+      db.query(`UPDATE memory_injections SET payload=NULL WHERE root=? AND thread=?
+        AND turn IN (SELECT value FROM json_each(?))`).run(root,thread,JSON.stringify(ids));
+    });
+  }
+  injections(provider,{root,turns,detail}){
+    const db=this.store.db;
+    return this.store.quick(()=>db.transaction(()=>{
+      const {config}=this.pluginSettings();
+      if(config.mode!==provider||provider==='off'||provider==='builtin'&&!config.settings.recall)return [];
+      const select=db.query(`SELECT turn,json_array_length(payload) AS count${detail?',payload':''}
+        FROM memory_injections WHERE root=? AND turn=? AND provider=? AND payload IS NOT NULL`);
+      return turns.flatMap(turn=>{
+        const row=select.get(root,turn,provider);
+        // An edit may already be committed while erasing its text is retrying.
+        if(!row||this.learn.retracted(root,turn))return [];
+        return [{turn,count:row.count,...(detail?{items:JSON.parse(row.payload)}:{})}];
+      });
+    }).deferred());
   }
   submitted(id,p){
     if(!id)return;

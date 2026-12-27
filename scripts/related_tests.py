@@ -122,6 +122,7 @@ EXTRA = {
     "memory-host": "memory bridge history accounts",
     "memory-view": "memory session extensions",
     "memory-messages": "memory session",
+    "memory-injections": "memory session history",
     "memory-mcp": "session memory",
     "memory-stdio": "session memory",
     "memory-discovery": "memory",
@@ -438,6 +439,10 @@ def plan(paths, scopes, level="related", *, ci=False):
                 scopes.update(("bridge", "queue", "session", "files", "accounts", "models",
                                "extensions", "history", "memory"))
                 print("Separate local Codex fixtures: bun run test:native and bun run test:profiles")
+                continue
+            if file == "shared-conversations.e2e.mjs":
+                scopes.update(("memory", "history", "accounts"))
+                print("Separate local Codex fixture: bun run test:profiles")
                 continue
             if file == "composer-native.e2e.mjs":
                 # The native script needs a running workbench. CI uses its isolated model picker counterpart.

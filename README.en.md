@@ -28,6 +28,8 @@ Use [Agent rooms](docs/agent-rooms.en.md) (`cage.rooms`) to define members, acco
 
 With [built-in local memory](docs/local-memory.en.md) enabled, try “Remember to use metric units in examples.” You can also ask to list, change or forget that preference. Accounts sharing a home directory use one local database. Built-in retrieval combines keywords and a local multilingual model, with background retrieval and a keyword and pinned-note fallback during model startup or delays. The model can manage only enabled global notes. Updates and deletions may require approval.
 
+With recall enabled, expand **Injected memories** below your message to see the text and scope of each note included when you sent it. **No memories injected** means the turn included none. Editing or deleting a note in the library leaves [past records](docs/local-memory.en.md#viewing-injected-memories) unchanged.
+
 Choose `/remember` from the slash menu, add your text and submit to save a global note directly without sending it to Codex. For a narrower scope, use `/remember project text` or `/remember session text`. Ordinary requests go to Codex as usual.
 
 The built-in provider saves recognized independent preferences separately. If “Reply in Chinese” already exists, `/remember Answer in Chinese and keep replies short` adds only “keep replies short”. Manual saves flag conflicts in the same scope and ask you to review close matches.

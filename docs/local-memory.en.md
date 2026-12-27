@@ -22,6 +22,16 @@ Only a complete `/remember` command at the start of the message triggers a direc
 
 The WebUI binds project and session scope. Manage scoped notes in settings. Up to eight matching or pinned notes are recalled per turn. Automatic capture recognizes a limited set of short preferences and project conventions after a successful turn. Switching off automatic capture does not prevent explicit saves.
 
+## Viewing injected memories
+
+With recall enabled, expand **Injected memories** below the first message of a turn. The count appears before you expand it. Each note shows its original text and scope (global, project or session) in the order sent. If a turn included “Use metric units in examples”, the record still shows that text after you switch to imperial units.
+
+- **No memories injected** confirms that the turn included no notes. Older messages, unconfirmed sends and missing records have no label. The app never reconstructs them from the current library.
+- Follow-ups within a running turn do not trigger fresh recall. The record excludes later model tool searches, temporary conversations and direct `/remember` saves.
+- Turning off automatic capture leaves records visible. Disabling the plugin or built-in recall hides them. After a provider switch, only records from the selected provider appear.
+
+The shared home database keeps the text of the most recent 4,096 turn records across the library. Accounts using that database can view them when continuing the same conversation. Editing or deleting a library note leaves past records intact. Editing and resending a message clears records for the replaced turns. Deleting a conversation clears its records. These records stay out of future recall, learning, browser conversation previews and conversation exports.
+
 ## Memory center
 
 - **Memories** lets you search by text or target and filter by scope. Add, edit, disable, delete or prioritize notes, undo automatic saves and import or export JSON. Export includes all saved notes regardless of filters.

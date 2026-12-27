@@ -170,6 +170,10 @@ export type SimilarityApproval = {
 } | {keepBothId?:never; keepBothVersion?:never; alsoKeep?:never}
 export type NewNote = Destination & {text:string; pinned?:boolean; enabled?:boolean}
 export type MemoryInputs = {
+  injections: {root:string} & (
+    | {turns:readonly string[]; detail?:never}
+    | {turns:readonly [string]; detail:true}
+  )
   list: {cursor?:string; limit?:number}
   add: NewNote & SimilarityApproval
   edit: NoteRef & {text:string; enabled:boolean; pinned?:boolean} & SimilarityApproval

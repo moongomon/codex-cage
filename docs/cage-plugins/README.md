@@ -14,6 +14,8 @@
 
 [记忆插件目录](../../webui/plugins/memory/)包含记忆库、学习和召回进程、模型安装脚本、MCP 入口、操作指引、翻译及界面。[服务端注册表](../../webui/bundled-plugins.js)和[浏览器注册表](../../webui/public/bundled-views.js)在构建时选择受信任的插件。[授权清单](../../webui/bundled-grants.js)与插件申请的权限分开维护。工作站负责分派调用和合并上下文。浏览器只挂载本地渲染器，目录缺失、插件 ID 重复或版本不兼容时收回入口。
 
+[注入记忆](../local-memory.md#查看注入记忆)使用只读操作 `injections`。工作站在收到原生回合确认后，按逻辑会话根和回合 ID 记录最终上下文中的记忆。浏览器按 `root` 和最多 64 个不同的 `turns` 查询条数，展开时只为一个回合传入 `detail: true` 读取原文。缺失的回合不返回，已确认的空记录返回 `count: 0`。
+
 构建不含记忆的版本时，移除插件目录、对应注册项及授权，保留空的插件父目录供镜像构建使用。核心保留[受保护的标识符](../../webui/public/plugin-reservations.js)，用来拦截旧草稿、禁止覆盖受管服务和过滤历史中的私密工具结果。云端记忆和遥测始终禁用。移除插件不会删除用户数据。
 
 在 `webui` 下执行 `bun tests/without-plugins.mjs`，可在完全没有插件源码的临时副本中构建、检查浏览器，并让真实 CLI 通过本地模拟模型完成一次对话。`bun test tests/cage-plugins.test.js tests/memory-plugin.test.js` 覆盖独立时钟插件、注册、调用、故障恢复和跨账号操作。[运行时](../../webui/plugin-runtime.js)支持无存储的只读插件。需要写入的插件自行实现事务、回执和恢复机制。记忆沿用原有的单一共享库。

@@ -10,6 +10,7 @@ export class BrowserPlugins{
     this.keywords='';
     this.catalogs=[];
     this.panels=[];
+    this.messageViews=[];
     this.commands=[];
     this.views=[];
     // Catalog responses already include every bundle. Share a single
@@ -29,6 +30,7 @@ export class BrowserPlugins{
       if(def.messages)context.i18n.register(def.messages);
       const binding=def.mount(context,catalog);
       this.catalogs.push(catalog);
+      if(binding.userMessage)this.messageViews.push(binding.userMessage);
       if(binding.settings)this.panels.push(binding.settings);
       this.settingsTitle=def.settingsTitle??this.settingsTitle;
       this.keywords+=' '+(def.keywords??'');
@@ -49,6 +51,7 @@ export class BrowserPlugins{
       }
     }
   }
+  userMessage(el){for(const render of this.messageViews)render(el)}
   connect(){return Promise.all(this.catalogs.map(c=>c.connect()))}
   disconnect(){for(const c of this.catalogs)c.disconnect()}
   refresh(force){return Promise.all(this.catalogs.map(c=>c.refresh(force)))}
