@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import {join} from 'node:path';
-import {MemoryInputError,validate} from './local-memory.js';
+import {MemoryInputError,priorityConditions,validate} from './local-memory.js';
 import manifest from './ui/cage-memory.manifest.json' with {type:'json'};
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -48,7 +48,8 @@ const operations=manifest.contributes.operations;
 const action=id=>names[id]??id;
 const approval=['keepBothId','keepBothVersion','alsoKeep'];
 function note(input,extra=[]){
-  fields(input,['scope','text'],['pinned','enabled','threadId','target',...extra]);
+  fields(input,['scope','text'],['pinned','priorityWhen','enabled','threadId','target',...extra]);
+  priorityConditions(input);
   validate(input.text);
   for(const key of ['enabled','pinned'])if(key in input)requireRule(typeof input[key]==='boolean');
   if(input.scope==='global')requireRule(!('threadId' in input||'target' in input));
@@ -59,7 +60,8 @@ function inputFor(op,p){
   switch(op){
     case 'add':note(p,approval);break;
     case 'edit':
-      fields(p,['id','version','text','enabled'],['pinned',...approval]);
+      fields(p,['id','version','text','enabled'],['pinned','priorityWhen',...approval]);
+      priorityConditions(p);
       requireRule(typeof p.enabled==='boolean'&&(!('pinned' in p)||typeof p.pinned==='boolean'));
       validate(p.text);break;
     case 'delete':case 'auto-undo':fields(p,['id','version']);break;
@@ -69,7 +71,7 @@ function inputFor(op,p){
         fields(p,['id','text','dataRevision'],approval);
         validate(p.text);
       }
-      requireRule(positive(p.id)&&opaque(p.dataRevision)&&!('pinned' in p||'enabled' in p));break;
+      requireRule(positive(p.id)&&opaque(p.dataRevision)&&!('pinned' in p||'priorityWhen' in p||'enabled' in p));break;
     case 'candidate-reject':fields(p,['id','dataRevision']);break;
     case 'organization-switch':fields(p,['enabled','dataRevision']);requireRule(typeof p.enabled==='boolean');break;
     case 'organization-undo':fields(p,['id','dataRevision']);break;
@@ -300,6 +302,7 @@ export class MemoryOperations{
       return {...result,output:page(data,p.input,p.expectedRevision)};
     }
     if(this.check(p).config.mode==='socket'){
+      requireRule(!('priorityWhen' in input||input.items?.some(item=>'priorityWhen' in item)),'plugin_disabled');
       let sent=false;
       const initial=this.commit(p,digest,result,()=>{sent=true;return {outcome:'pending'}});
       if(!sent)return initial;

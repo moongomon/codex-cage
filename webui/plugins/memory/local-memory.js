@@ -9,6 +9,7 @@ import {join,normalize,isAbsolute} from 'node:path';
 // Only these fixed reasons may be sent to a plugin client. They never
 // include note text, provider messages, database errors or local paths.
 const problems={
+  conditions:'请填写有效的项目绝对路径或关键词。',
   length:'记忆内容需为 1–600 字。',
   sensitive:'内容可能含敏感信息，未保存。',
   duplicate:'存在重复或不可用的记忆。',
@@ -38,6 +39,45 @@ export function validate(text){
   if(sensitive.test(text)||opaqueValue(text))throw new MemoryInputError('sensitive');
   return text.trim();
 }
+// A condition grants priority only. It never selects a storage scope or
+// opens a path. Persist canonical literals so readers need no filesystem I/O.
+export function priorityConditions({priorityWhen:when,pinned}){
+  if(when===undefined)return;
+  const invalid=()=>{throw new MemoryInputError('conditions')};
+  if(pinned||!when||typeof when!=='object'||Array.isArray(when)||
+    Object.keys(when).some(k=>k!=='projects'&&k!=='keywords'))invalid();
+  function values(input=[],project){
+    if(!Array.isArray(input)||input.length>(project?8:16))invalid();
+    const result=new Map();
+    for(const entry of input){
+      if(typeof entry!=='string'||!entry.trim()||entry.length>(project?1024:80)||/[\x00-\x1f\x7f]/.test(entry))invalid();
+      let value=entry.trim();
+      if(sensitive.test(value)||opaqueValue(value))throw new MemoryInputError('sensitive');
+      if(project){
+        if(!isAbsolute(value))invalid();
+        value=normalize(value).replace(/\/$/,'');
+        if(!value||value.trim()!==value)invalid();
+        // Removing "/./" or "/../" may join otherwise short path components.
+        if(sensitive.test(value)||opaqueValue(value))throw new MemoryInputError('sensitive');
+      }
+      const key=project?value:value.toLowerCase();
+      if(!result.has(key))result.set(key,value);
+    }
+    return [...result.values()];
+  }
+  const projects=values(when.projects,true),keywords=values(when.keywords,false);
+  if(!projects.length&&!keywords.length)invalid();
+  return {projects,keywords};
+}
+function decodeConditions(row){
+  const raw=row.conditions;
+  delete row.conditions;
+  if(raw!=null){
+    try{row.priorityWhen=priorityConditions({priorityWhen:JSON.parse(raw)})}
+    catch{/* A malformed condition cannot grant priority or break other notes. */}
+  }
+  return row;
+}
 function destination(scope,target=''){
   if(scope==='global')target='';
   else if(scope==='project'&&typeof target==='string'&&isAbsolute(target))target=normalize(target);
@@ -50,7 +90,8 @@ function vector(bytes){
   if(bytes?.byteLength===dimensions*4)return bytes.byteOffset%4===0?new Float32Array(bytes.buffer,bytes.byteOffset,dimensions):new Float32Array(Uint8Array.from(bytes).buffer);
 }
 
-const fields=`n.id,n.scope,n.text,n.version,
+const conditions='(SELECT conditions FROM note_priority WHERE note=n.id) AS conditions';
+const fields=`n.id,n.scope,n.text,n.version,${conditions},
   (n.id IN (SELECT note FROM pins) OR n.id IN (SELECT note FROM rules WHERE note IS NOT NULL)) AS pinned`;
 const visible=`n.enabled=1 AND (SELECT enabled FROM settings WHERE id=1)=1 AND
   (n.scope='global' OR (n.scope='project' AND n.target=?) OR (n.scope='session' AND n.target=?))`;
@@ -105,6 +146,21 @@ export class LocalMemory {
     }
     if(!db.query('SELECT 1 FROM settings WHERE id=1').get())
       db.exec('INSERT OR IGNORE INTO settings VALUES(1,1)');
+    // Keep conditional notes out of pins. Old clients see them as on-demand.
+    // A separate revision ignores vector fills during a background lookup.
+    if(!db.query("SELECT 1 FROM sqlite_master WHERE name='note_priority'").get()){
+      db.transaction(()=>{
+        db.exec(`CREATE TABLE IF NOT EXISTS note_priority(note INTEGER PRIMARY KEY,conditions TEXT NOT NULL);
+          INSERT OR IGNORE INTO note_clock VALUES(2,0);
+          CREATE TRIGGER IF NOT EXISTS forget_priority AFTER DELETE ON notes BEGIN
+            DELETE FROM note_priority WHERE note=old.id; END;
+          CREATE TRIGGER IF NOT EXISTS unconditional_pin AFTER INSERT ON pins BEGIN
+            DELETE FROM note_priority WHERE note=new.note; END;`);
+        for(const table of ['pins','note_priority','rules'])for(const op of ['INSERT','UPDATE','DELETE'])
+          db.exec(`CREATE TRIGGER IF NOT EXISTS priority_${table}_${op} AFTER ${op} ON ${table}
+            BEGIN UPDATE note_clock SET tick=tick+1 WHERE id=2; END`);
+      }).immediate();
+    }
     if(!db.query('SELECT 1 FROM memory_thresholds WHERE id=1').get())
       db.exec('INSERT OR IGNORE INTO memory_thresholds VALUES(1,1,88.5,93.5,3,90)');
   }
@@ -192,20 +248,23 @@ export class LocalMemory {
         else if(parts.length>1||!fresh.length)status.parts=parts;
         return fresh;
       };
-      const insert=(scope,target,part,enabled,pinned)=>{
+      const setConditions=(id,when)=>db.query('INSERT OR REPLACE INTO note_priority VALUES(?,?)').run(id,JSON.stringify(when));
+      const insert=(scope,target,part,enabled,pinned,when)=>{
         const result=db.query('INSERT OR IGNORE INTO notes(scope,target,text,enabled) VALUES(?,?,?,?)')
           .run(scope,target,validate(part.text),Number(enabled));
         if(!result.changes)return;
         if(pinned===true)db.query('INSERT INTO pins VALUES(?)').run(result.lastInsertRowid);
+        if(when)setConditions(result.lastInsertRowid,when);
         part.id=result.lastInsertRowid;
         part.status='saved';
       };
-      const add=({scope,target='',text,enabled=true,pinned=false})=>{
+      const add=({scope,target='',text,enabled=true,pinned=false,priorityWhen})=>{
         target=destination(scope,target);
-        if(typeof enabled!=='boolean')throw Error('无效的记忆数据。');
+        if(typeof enabled!=='boolean'||typeof pinned!=='boolean')throw Error('无效的记忆数据。');
+        const when=priorityConditions({priorityWhen,pinned});
         text=validate(text);
         const parts=action==='add'&&enabled?manual(scope,target,text):[{text}];
-        for(const part of parts)insert(scope,target,part,enabled,pinned);
+        for(const part of parts)insert(scope,target,part,enabled,pinned,when);
       };
       if(action==='add'&&p.topic){
         const {scope,target,topic,observed}=p;
@@ -231,8 +290,9 @@ export class LocalMemory {
       }else if(action==='switch'&&typeof p.enabled==='boolean'){
         db.query('UPDATE settings SET enabled=?').run(Number(p.enabled));
       }else if(action==='delete'||action==='edit'){
-        let text,extra=[],row;
+        let text,extra=[],row,when;
         if(action==='edit'){
+          when=priorityConditions(p);
           text=validate(p.text);
           row=db.query('SELECT scope,target,text,enabled FROM notes WHERE id=? AND version=?').get(id,version);
           // Disabled edits skip semantic planning but still share the exact
@@ -264,11 +324,15 @@ export class LocalMemory {
           db.query('DELETE FROM memory_candidates WHERE subject IN (SELECT subject FROM memory_candidates WHERE note=?)').run(id);
         }
         const wasAuto=db.query('UPDATE rules SET note=NULL WHERE note=?').run(id).changes;
-        if(action==='delete'||p.pinned===false)db.query('DELETE FROM pins WHERE note=?').run(id);
+        if(action==='delete'||p.pinned===false||when)db.query('DELETE FROM pins WHERE note=?').run(id);
         else if(p.pinned===true||wasAuto)db.query('INSERT OR IGNORE INTO pins VALUES(?)').run(id);
+        if(when)setConditions(id,when);
+        else if(p.pinned===false)db.query('DELETE FROM note_priority WHERE note=?').run(id);
         if(extra.length){
           const pinned=!!db.query('SELECT 1 FROM pins WHERE note=?').get(id);
-          for(const part of extra)insert(row.scope,row.target,part,true,pinned);
+          const saved=db.query('SELECT conditions FROM note_priority WHERE note=?').get(id);
+          const inherited=saved&&decodeConditions(saved).priorityWhen;
+          for(const part of extra)insert(row.scope,row.target,part,true,pinned,inherited);
         }
       }else if(action!=='list')throw Error('无效操作。');
       // A repeated clause may reference a row created earlier in this transaction.
@@ -278,8 +342,8 @@ export class LocalMemory {
           delete part.source;
         }
       }
-      const items=db.query(`SELECT n.*,r.topic AS automatic,(p.note IS NOT NULL OR r.note IS NOT NULL) AS pinned
-        FROM notes n LEFT JOIN rules r ON r.note=n.id LEFT JOIN pins p ON p.note=n.id ORDER BY n.id DESC`).all();
+      const items=db.query(`SELECT n.*,${conditions},r.topic AS automatic,(p.note IS NOT NULL OR r.note IS NOT NULL) AS pinned
+        FROM notes n LEFT JOIN rules r ON r.note=n.id LEFT JOIN pins p ON p.note=n.id ORDER BY n.id DESC`).all().map(decodeConditions);
       if(Buffer.byteLength(JSON.stringify(items))>240000)throw new MemoryInputError('bytes');
       if(items.length>1000)throw new MemoryInputError('count');
       return {...status,enabled:!!db.query('SELECT enabled FROM settings').get().enabled,
@@ -360,10 +424,12 @@ export class LocalMemory {
       const pinned=this.db.query(`SELECT ${fields} FROM notes n WHERE ${visible}
         AND n.id<? AND n.id IN (SELECT note FROM pins UNION SELECT note FROM rules WHERE note IS NOT NULL)
         ORDER BY n.id DESC LIMIT 8`).all(...args,before);
+      const conditional=this.db.query(`SELECT ${fields} FROM notes n WHERE ${visible}
+        AND n.id<? AND n.id IN (SELECT note FROM note_priority) ORDER BY n.id DESC LIMIT 1000`).all(...args,before);
       const matched=new Set(extra.map(r=>r.id));
-      rows.push(...extra,...pinned.filter(r=>!matched.has(r.id)));
+      rows.push(...extra,...[...pinned,...conditional].filter(r=>!matched.has(r.id)));
     }
-    return rank(rows,text,null,true);
+    return rank(rows.map(decodeConditions),text,null,!request.search,undefined,args[0],request.priorityText);
   }
   // A worker reply may have crossed an edit, deletion or switch. Validate
   // against the current scope in a single short SQLite snapshot.
@@ -428,6 +494,7 @@ export class LocalMemory {
       this.snapshot=null;
       const rows=select.all(model,...args);
       for(const r of rows){
+        decodeConditions(r);
         r.vector=vector(r.embedding);
         r.embedding=null;
       }
@@ -437,7 +504,7 @@ export class LocalMemory {
     });
     let rows=read();
     if(!rows.length)return [];
-    const ranked=query=>rank(rows,text,query,!search,this.quick(()=>this.thresholds().recall));
+    const ranked=query=>rank(rows,text,query,!search,this.quick(()=>this.thresholds().recall),args[0],request.priorityText);
     if(search&&!text.trim())return rows.slice(0,8).map(({scope,text})=>({scope,text}));
     let query;
     if(text.trim().length>1&&!/^[\d.:_-]+$/.test(text.trim())){

@@ -31,9 +31,28 @@ function parse(row){
   return entry;
 }
 
-export function rank(rows,query,vector,includePins,recall=88.5){
+// Literal phrases only. Keep ASCII identifiers whole, including when the
+// adjacent prose is Chinese, and never interpret user text as a pattern.
+function containsKeyword(text,keyword){
+  const word=c=>!!c&&/[a-z0-9_]/.test(c);
+  const term=keyword.toLowerCase();
+  for(let i=text.indexOf(term);i!==-1;i=text.indexOf(term,i+1)){
+    if(word(term[0])&&word(text[i-1]))continue;
+    if(word(term.at(-1))&&word(text[i+term.length]))continue;
+    return true;
+  }
+  return false;
+}
+
+function triggered(when,project,phrase){
+  return !!when&&(!!project&&when.projects.some(path=>project===path||project.startsWith(path+'/'))||
+    when.keywords.some(keyword=>containsKeyword(phrase,keyword)));
+}
+
+export function rank(rows,query,vector,includePins,recall=88.5,project=null,priorityText){
   if(!rows.length)return [];
   const phrase=query.trim().toLowerCase();
+  const message=priorityText?.toLowerCase()??phrase;
   const terms=new Set(tokens(phrase));
   const english=!/\p{Script=Han}/u.test(phrase)&&terms.size>=3;
   const literal=includePins&&/^[a-z0-9_]+$/.test(phrase)?new RegExp('\\b'+phrase+'\\b'):null;
@@ -48,7 +67,8 @@ export function rank(rows,query,vector,includePins,recall=88.5){
     total+=words.length;
     const exact=ids.some(id=>names.includes(id))?2:phrase&&(literal?literal.test(text):text.includes(phrase))?1:0;
     const similarity=cosine(vector,row.vector);
-    return {row,tf,length:words.length,exact,similarity,score:0};
+    const priority=includePins&&triggered(row.priorityWhen,project,message);
+    return {row,tf,length:words.length,exact,similarity,priority,score:0};
   });
   // BM25 length normalization keeps a long note from winning by repetition.
   const avg=total/rows.length||1;
@@ -77,11 +97,11 @@ export function rank(rows,query,vector,includePins,recall=88.5){
   fuse('similarity',threshold);
   for(const c of candidates)if(c.similarity<=threshold)c.similarity=0;
   const seen=new Set(),result=[];
-  candidates.sort((a,b)=>b.exact-a.exact||b.score-a.score||
+  candidates.sort((a,b)=>Number(b.priority)-Number(a.priority)||b.exact-a.exact||b.score-a.score||
     Number(b.lexical>0)-Number(a.lexical>0)||b.similarity-a.similarity||
     b.lexical-a.lexical||b.row.pinned-a.row.pinned||b.row.id-a.row.id);
-  for(const {row,score,exact} of candidates){
-    if(!exact&&!score&&!(includePins&&row.pinned))continue;
+  for(const {row,score,exact,priority} of candidates){
+    if(!priority&&!exact&&!score&&!(includePins&&row.pinned))continue;
     if(seen.has(row.text))continue;
     seen.add(row.text);
     result.push({scope:row.scope,text:row.text});

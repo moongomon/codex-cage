@@ -12,13 +12,13 @@ const home=mkdtempSync(join(tmpdir(),'plugin-ui-'));
 const service=new MemoryService(home),other=new MemoryService(home);
 service.store.embed=other.store.embed=async()=>null;
 const tools=Object.fromEntries(manifest.contributes.mcp.tools.map(key=>[key,{inputSchema:{type:'object'}}]));
-const host=new WorkstationPlugins({memory:()=>service,command:'bun',script:'fixture',
-  request:async(method,p)=>{
-    if(method==='config/read')return {config:{mcp_servers:{cage_memory:{command:'bun',args:['fixture']}}}};
-    if(method==='mcpServerStatus/list')return {data:[{name:'cage_memory',runtimeStatus:null,tools}]};
-    if(method==='thread/read')return {thread:{id:p.threadId,ephemeral:false,cwd:'/workspace/demo'}};
-    throw Error(method);
-  }});
+const request=async(method,p)=>{
+  if(method==='config/read')return {config:{mcp_servers:{cage_memory:{command:'bun',args:['fixture']}}}};
+  if(method==='mcpServerStatus/list')return {data:[{name:'cage_memory',runtimeStatus:null,tools}]};
+  if(method==='thread/read')return {thread:{id:p.threadId,ephemeral:false,cwd:'/workspace/demo'}};
+  throw Error(method);
+};
+const host=new WorkstationPlugins({memory:()=>service,command:'bun',script:'fixture',request});
 let lost=true,polls=0,expectedError;
 try{
   await injectionMessages();
@@ -220,4 +220,76 @@ async function injectionMessages(){
     assert.deepEqual(calls.filter(c=>['turn/start','turn/steer','host/edit','thread/start'].includes(c.method)).map(c=>c.method),['turn/start']);
     console.log('PASS per-message memory receipts, delayed acknowledgement, retry, reload, language and revocation');
   });
+}
+
+// The editor keeps the original revision even when only the trigger changes.
+{
+  const dir=mkdtempSync(join(tmpdir(),'priority-ui-'));
+  const first=new MemoryService(dir),second=new MemoryService(dir);
+  first.store.embed=second.store.embed=async()=>null;
+  const plugin=new WorkstationPlugins({memory:()=>first,command:'bun',script:'fixture',request});
+  const notes=async()=>(await second.change({action:'list'})).items;
+  let drop=true;
+  try{
+    await withPanel(async(method,p)=>{
+      if(method!=='host/cagePlugins')return;
+      const result=await plugin.rpc(p).catch(e=>{
+        if(['plugin_invalid','plugin_stale'].includes(e.code))
+          throw Object.assign(new ExpectedRejection(e.message),{code:e.code});
+        throw e;
+      });
+      if(drop&&p.action==='run'){drop=false;throw new ExpectedRejection('Receipt lost')}
+      return result;
+    },async(page,calls)=>{
+      const dialog=page.locator('#memoryCenter'),compose=dialog.locator('.memory-compose'),card=dialog.locator('.memory-entry');
+      const click=(section,name)=>section.getByRole('button',{name,exact:true}).click();
+      const open=async lang=>{
+        await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
+        await page.selectOption('#languageSelect',lang,{force:true});
+        await page.click('#memoryCenterButton');
+        await compose.waitFor();
+      };
+      await open('en');
+      await compose.getByLabel('Memory text').fill('Orchard');
+      await compose.getByLabel('Recall priority').selectOption('conditional');
+      await click(compose,'Add memory');
+      await dialog.getByText('Enter a valid absolute project path or keyword.').waitFor();
+      assert.deepEqual(await notes(),[]);
+      await click(compose,'Use current project');
+      const literal='Save · <demo>';
+      await compose.getByLabel('Keywords').fill(literal+'\nRelease');
+      await click(compose,'Add memory');
+      await card.getByText('Conditional priority').waitFor();
+      assert.equal(calls.filter(c=>c.params.action==='receipt').length,1);
+      const [current]=await notes();
+      assert.deepEqual(current.priorityWhen,{projects:['/workspace/demo'],keywords:[literal,'Release']});
+      assert.deepEqual(await second.recall({query:'x',cwd:'/workspace/demo/sub'}),[{scope:'global',text:'Orchard'}]);
+      assert.deepEqual(await second.recall({query:'x',cwd:'/workspace/demo-extra'}),[]);
+      await page.reload();
+      await open('zh-CN');
+      await card.getByText('条件优先召回').waitFor();
+      await page.setViewportSize({width:320,height:700});
+      assert.equal(await card.locator('bdi').filter({hasText:literal}).count(),1);
+      await click(card,'编辑');
+      assert.equal(await card.getByLabel('项目路径').inputValue(),'/workspace/demo');
+      await card.getByLabel('关键词').fill('发布');
+      assert(await dialog.evaluate(d=>[d,d.querySelector('.memory-page'),d.querySelector('.memory-entry')].every(x=>x.scrollWidth<=x.clientWidth+1)));
+      page.once('dialog',d=>d.dismiss());
+      await page.keyboard.press('Escape');
+      assert.equal(await card.getByLabel('关键词').inputValue(),'发布');
+      await second.change({action:'edit',id:current.id,version:current.version,text:current.text,enabled:true,pinned:true});
+      await click(card,'保存');
+      await dialog.getByText('记忆已变化，请刷新后重试。').waitFor();
+      assert.equal(await card.getByLabel('关键词').inputValue(),'发布');
+      assert.deepEqual((await notes()).map(n=>[n.version,n.pinned,n.priorityWhen]),[[2,true,undefined]]);
+      await click(card,'取消');
+      await click(dialog,'刷新');
+      await card.locator('.memory-priority').getByText('优先召回').waitFor();
+      assert.equal(calls.filter(c=>c.method==='turn/start').length,0);
+      console.log('PASS conditional priority, lost receipt, project switching, mobile language and peer conflict');
+    });
+  }finally{
+    plugin.close();first.store.db.close();second.store.db.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
 }

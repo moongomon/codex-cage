@@ -68,6 +68,13 @@ class Selection(unittest.TestCase):
         self.assertIn("cage-plugins.test.js", " ".join(self.commands("webui/cage-plugins.js", level="resilience")))
         self.assertIn("mcp-workbench.e2e.mjs", " ".join(self.commands("webui/cage-plugins.js", level="browser")))
 
+    def test_priority_controls_cross_client_coverage(self):
+        for name in ("local-memory.test.js", "memory-plugin.test.js", "memory-plugin.e2e.mjs"):
+            plan = selector.plan(["webui/tests/" + name], [], ci=True)
+            files = [arg for _, cmd in plan for arg in cmd]
+            for suite in ("./tests/local-memory.test.js", "./tests/memory-plugin.test.js", "tests/memory-plugin.e2e.mjs"):
+                self.assertEqual(files.count(suite), 1)
+
     def test_memory_center(self):
         path = "webui/plugins/memory/ui/memory-center.js"
         browser = " ".join(self.commands(path, level="browser"))

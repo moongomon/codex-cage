@@ -240,7 +240,8 @@ export class Learning {
           ||(n.text.startsWith('默认')&&discover(n.text.slice(2),c.target)?.topic===c.topic));
         if(occupied)state='conflict';
         else {
-          const size=db.query('SELECT count(*) n,coalesce(sum(length(cast(text as blob))+length(cast(target as blob))+150),0) bytes FROM notes').get();
+          const size=db.query(`SELECT count(*) n,coalesce(sum(length(cast(text as blob))+length(cast(target as blob))+150),0)
+            +(SELECT coalesce(sum(length(cast(conditions as blob))+16),0) FROM note_priority) bytes FROM notes`).get();
           if(size.n<1000&&size.bytes<239000){
             const result=db.query('INSERT OR IGNORE INTO notes(scope,target,text) VALUES(?,?,?)').run(c.scope,c.target,c.text);
             if(result.changes){

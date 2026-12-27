@@ -617,3 +617,60 @@ fault('deleting a chat retries local cleanup after two failures without touching
   check.deepEqual(await read(fresh,'gone'),[]);
   check.deepEqual(await read(fresh,'kept'),[{turn:'kept-turn',count:0}]);
 }));
+
+// Orthogonal scope and keyword cases live in local-memory.test.js. Here the
+// same note survives every mode change and a rejected request is a self-loop.
+test('rules: priority graph: all mode changes, invalid writes and adjacent retries',()=>fixture(async(a,b)=>{
+  const modes=['ordinary','pinned','conditional'],actions=[...modes,'reject'];
+  const scope='global',priorityWhen={projects:['/orchard'],keywords:['Harvest']};
+  const config={ordinary:{pinned:false},pinned:{pinned:true},conditional:{priorityWhen},reject:{priorityWhen:{}}};
+  let runs=0;
+  await traverse('ordinary',modes,actions,async(trace,edge)=>{
+    runs++;
+    let state='ordinary';
+    const {items:[note]}=await a.service.change({action:'add',scope,text});
+    let version=note.version;
+    for(const action of trace){
+      const from=state;
+      const mutation=a.service.change({action:'edit',text,id:note.id,version,enabled:true,...config[action]});
+      if(action==='reject')await check.rejects(mutation);
+      else{await mutation;version++;state=action}
+      const expected={...note,version,pinned:state==='pinned',...(state==='conditional'?{priorityWhen}:{})};
+      check.deepEqual(await b.notes(),[expected]);
+      for(const [cwd,query,hit] of [['/other','',false],['/orchard/sub','',true],['/other','harvest',true]]){
+        const included=state==='pinned'||state==='conditional'&&hit;
+        check.deepEqual(await b.service.recall({cwd,query}),included?[{scope,text}]:[]);
+      }
+      edge({action,from,to:state});
+    }
+    await a.service.change({action:'delete',id:note.id,version});
+  },{pairs:true});
+  check.equal(runs,12+48);
+  check.equal(a.service.store.db.query('SELECT count(*) n FROM note_priority').get().n,0);
+}),30000);
+
+fault('conditional priority and receipt commit together across a second failure, replay and restart',()=>fixture(async(a,b,open)=>{
+  const {entry}=await a.api.get(id),db=a.host.operations.db;
+  const row=(await a.service.change({action:'add',scope:'global',text,pinned:true})).items[0];
+  const input={id:row.id,version:row.version,text,enabled:true,priorityWhen:{keywords:['Harvest']}};
+  const w=write();
+  for(const table of ['note_priority','plugin_memory_receipts']){
+    db.exec("CREATE TEMP TRIGGER fail BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT,'fail'); END");
+    try{await check.rejects(a.api.run(entry,'edit',input,w))}
+    finally{db.exec('DROP TRIGGER fail')}
+    await check.rejects(a.api.receipt(id,w.requestId),{code:'plugin_unknown'});
+    check.deepEqual(await b.notes(),[row]);
+  }
+  const {receipt}=await a.api.run(entry,'edit',input,w);
+  a.host.close();
+  const c=open('a');
+  check.deepEqual((await c.api.run(entry,'edit',input,w)).receipt,receipt);
+  check.deepEqual(await b.notes(),[{...row,version:2,pinned:false,priorityWhen:{projects:[],keywords:['Harvest']}}]);
+  check.deepEqual(await c.service.recall({query:''}),[]);
+  check.deepEqual(await c.service.recall({query:'Harvest'}),[{text,scope:'global'}]);
+  const before=await b.notes();
+  await check.rejects(b.api.run((await b.api.get(id)).entry,'import',{items:[
+    {scope:'global',text:'safe'},{scope:'global',text:'invalid',priorityWhen:{projects:['relative']}}
+  ]},write()));
+  check.deepEqual(await c.notes(),before);
+}));

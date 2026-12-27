@@ -896,3 +896,106 @@ test('recall reuses scoped queries under cache pressure and restores the lock bu
   }
   expect(seen.size).toBe(2);
 }));
+
+test('conditional priority checks complete user words across the retrieval limit and excludes prior context',()=>fixture(async(a,b)=>{
+  a.store.embed=b.store.embed=async()=>null;
+  const text='apricot';
+  const priorityWhen={keywords:['Release']};
+  await a.change({action:'add',scope:'global',text,priorityWhen});
+  for(const worker of [undefined,{run:async()=>null}]){
+    for(const [suffix,hit] of [['Release9',false],['Release!',true],['........ Release',true],['',false]]){
+      const p={threadId:'new',input:[{type:'text',text:'字'.repeat(5993)+suffix}],
+        additionalContext:{sharedConversation:{value:'Release'}}};
+      const injected=(await b.attach(p,worker)).additionalContext;
+      expect(JSON.parse(injected.localMemory?.value??'[]')).toEqual(hit?[{text,scope:'global'}]:[]);
+      expect(p.additionalContext.localMemory).toBeUndefined();
+    }
+  }
+}));
+
+test('fault: delayed priority cannot survive a same-text demotion including automatic pins',()=>fixture(async(a,b)=>{
+  for(const item of [{pinned:true},{topic:'detail',target:'',observed:1},{priorityWhen:{projects:['/sample']}}]){
+    const text='orchard';
+    const {items:[{id,version}]}=await a.change({action:'add',text,scope:'global',...item});
+    const result=await b.attach({threadId:'t',cwd:'/sample',input:[]},{async run(request){
+      const rows=await b.recall(request);
+      expect(rows).toEqual([{scope:'global',text}]);
+      await a.change({action:'edit',id,version,text,pinned:false,enabled:true});
+      return rows;
+    }});
+    expect(result.additionalContext).toBeUndefined();
+    await a.change({action:'delete',id,version:version+1});
+  }
+}));
+
+test('global MCP priority updates preserve text, scope, revisions and conditions across accounts',()=>fixture(async(a,b)=>{
+  a.store.embed=b.store.embed=async()=>null;
+  await withTools(a,async call=>{
+    const text='Orchard',conditional={projects:['/sample'],keywords:['Cherry']};
+    const list=async()=> (await call('list',{includePriority:true})).items;
+    const original=await call('add',{text});
+    expect(await list()).toEqual([{id:original.id,version:1,text,pinned:true}]);
+    const update={id:original.id,version:1,text,priorityWhen:conditional};
+    const next=await call('update',update);
+    expect(next).toEqual({...update,pinned:false,changed:true,version:2});
+    await expect(call('update',update)).rejects.toThrow();
+    expect(await call('update',{...update,version:2})).toEqual({...next,changed:false});
+    expect(await call('add',{text,pinned:true})).toEqual({...next,changed:false});
+    await call('update',{id:original.id,version:2,text:'Plum'});
+    expect(await list()).toEqual([{...update,version:3,text:'Plum',pinned:false}]);
+    expect(await call('search',{query:'cherry'})).toEqual([]);
+    expect(await b.recall({query:'CHERRY'})).toEqual([{scope:'global',text:'Plum'}]);
+    for(const invalid of [null,{},[],{projects:['/']},{keywords:['']},{keywords:['x'.repeat(81)]},
+      {projects:['relative']},{projects:['/example/abcdefghijklmnop/./qrstuvwxyzabcdefghi']},
+      {keywords:['a\0b']},{keywords:['password=example']},{keywords:Array(17).fill('x')},
+      {keywords:['ok'],target:'/other'},{projects:Array(9).fill('/demo')}]){
+      await expect(call('update',{id:original.id,version:3,text:'Plum',priorityWhen:invalid})).rejects.toThrow();
+    }
+    await expect(call('update',{...update,version:3,pinned:true})).rejects.toThrow();
+    await call('update',{id:original.id,version:3,text:'Plum',pinned:false});
+    expect(await list()).toEqual([{id:original.id,version:4,text:'Plum',pinned:false}]);
+    expect(await b.recall({query:'cherry',cwd:'/sample'})).toEqual([]);
+  });
+}));
+
+test('conditional priority precedes eight ordinary hits, respects scope, and keeps normal matching available',()=>fixture(async(a,b)=>{
+  a.store.embed=b.store.embed=async()=>null;
+  const priorityWhen={projects:['/demo/./','/demo'],keywords:['Mango','mango','发布','C++']};
+  const text='Orchard',scope='global',base={text,scope,priorityWhen};
+  const {items}=await a.change({action:'import',items:[
+    base,{...base,scope:'project',target:'/demo'},
+    {...base,text:'Excluded',scope:'session',target:'unrelated'},{...base,text:'Disabled',enabled:false},
+    ...Array.from({length:9},(_,i)=>({scope,text:'Peach '+i}))
+  ]});
+  expect(items.at(-1).priorityWhen).toEqual({projects:['/demo'],keywords:['Mango','发布','C++']});
+  for(const [cwd,query,hit] of [
+    ['/demo','Peach',true],['/demo/lib','Peach',true],['/demo-copy','Peach',false],['/demo/../other','Peach',false],
+    ['/other','Peach 吃MANGO了',true],['/other','Peach mangoes',false],['/other','Peach _mango',false],
+    ['/other','Peach 要发布了',true],['/other','Peach C++',true],['/other','Peach CPP',false]
+  ]){
+    const request={threadId:'t',cwd,query};
+    for(const notes of [await b.recall(request),b.store.fallback(request)]){
+      expect(notes.length).toBe(8);
+      expect(notes[0].text===text).toBe(hit);
+      expect(notes.filter(n=>!n.text.startsWith('Peach')).map(n=>n.text)).toEqual(hit?[text]:[]);
+      expect(new Set(notes.map(n=>n.text)).size).toBe(8);
+    }
+  }
+  expect(await b.recall({query:text,cwd:'/other'})).toEqual([{text,scope}]);
+}));
+
+test('generated conditional keyword boundaries never change the source or fallback order',()=>fixture(async(a,b)=>{
+  a.store.embed=b.store.embed=async()=>null;
+  const priorityWhen={keywords:['Rain','雨天']};
+  await a.change({action:'add',text:'Orchard',scope:'global',priorityWhen});
+  const before=(await a.change({action:'list'})).items;
+  const edge=fc.constantFrom('',' ','.','-', '甲','9','_','r','🟢');
+  await fc.assert(fc.asyncProperty(edge,edge,fc.constantFrom('RAIN','rain','雨天'),async(left,right,word)=>{
+    const request={query:left+word+right,threadId:'one'};
+    const expected=word==='雨天'||!/[\w]/.test(left+right);
+    const result=await b.recall(request);
+    expect(result).toEqual(expected?[{text:'Orchard',scope:'global'}]:[]);
+    expect(b.store.fallback(request)).toEqual(result);
+  }),{seed:510198,numRuns:80});
+  expect((await a.change({action:'list'})).items).toEqual(before);
+}));

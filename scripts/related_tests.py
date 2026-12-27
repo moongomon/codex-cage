@@ -320,6 +320,11 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path in ("webui/tests/local-memory.test.js", "webui/tests/memory-plugin.test.js",
+                    "webui/tests/memory-plugin.e2e.mjs"):
+            # The priority editor, MCP client and prompt share one persisted rule.
+            units.update(("local-memory", "memory-plugin"))
+            browser.add("memory-plugin")
         if path.startswith(("webui/plugins/rooms/", "webui/tests/rooms")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js", "webui/public/browser-plugins.js",
             "webui/shared-conversations.js", "webui/cage-plugins.js", "webui/server.ts",

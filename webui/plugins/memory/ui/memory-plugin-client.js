@@ -2,9 +2,10 @@ import {pluginClient,pluginTransport} from '../../../public/plugin-client.js';
 const id='cage.memory';
 const operations={organizationSwitch:'organization-switch',organizationUndo:'organization-undo',candidateSave:'candidate-save',candidateReject:'candidate-reject',candidateClear:'candidate-clear',
   autoUndo:'auto-undo',historyReview:'history-review',switch:'provider-switch'};
-function destination({scope,target,text,pinned,enabled},thread){
+function destination({scope,target,text,pinned,enabled,priorityWhen},thread){
   const item={scope,text};
   if(pinned!=null)item.pinned=pinned;
+  if(priorityWhen!==undefined)item.priorityWhen=priorityWhen;
   if(enabled!=null)item.enabled=enabled;
   if(scope!=='global'){
     item.target=target;

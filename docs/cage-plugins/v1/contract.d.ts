@@ -168,7 +168,10 @@ export type SimilarityApproval = {
   keepBothVersion:number
   alsoKeep?: readonly NoteRef[]
 } | {keepBothId?:never; keepBothVersion?:never; alsoKeep?:never}
-export type NewNote = Destination & {text:string; pinned?:boolean; enabled?:boolean}
+export type RecallPriority =
+  | {pinned?:boolean; priorityWhen?:never}
+  | {pinned?:false; priorityWhen:{projects?:readonly string[]; keywords?:readonly string[]}}
+export type NewNote = Destination & RecallPriority & {text:string; enabled?:boolean}
 export type MemoryInputs = {
   injections: {root:string} & (
     | {turns:readonly string[]; detail?:never}
@@ -176,7 +179,7 @@ export type MemoryInputs = {
   )
   list: {cursor?:string; limit?:number}
   add: NewNote & SimilarityApproval
-  edit: NoteRef & {text:string; enabled:boolean; pinned?:boolean} & SimilarityApproval
+  edit: NoteRef & RecallPriority & {text:string; enabled:boolean} & SimilarityApproval
   delete: NoteRef
   import: {items: readonly NewNote[]}
   'provider-switch': {enabled:boolean}

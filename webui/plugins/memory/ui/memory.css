@@ -37,6 +37,13 @@
 .memory-entry:first-child{border-top:1px solid var(--app-border-default)}
 .memory-entry>*+*,#memoryCenter .memory-learning :is(article,section)>*+*,#memoryCenter .memory-learning>*+*{margin-top:8px}
 .memory-entry textarea{margin-bottom:6px}
+.memory-conditions{display:grid;gap:6px;flex-basis:100%;min-width:0;max-width:100%;margin-block:8px;white-space:normal}
+.memory-conditions[hidden]{display:none}
+.memory-conditions .tool-field{display:grid;gap:4px;min-width:0}
+.memory-conditions :is(textarea,small){width:100%;min-width:0;overflow-wrap:anywhere}
+.memory-conditions button{justify-self:start}
+.memory-entry .tool-row small{max-width:100%;overflow-wrap:anywhere;white-space:pre-wrap}
+.memory-entry select{max-width:100%;margin-bottom:6px}
 .memory-entry[data-enabled=false]>div:nth-child(2){color:var(--app-text-secondary)}
 #memoryCenter .memory-entry .tool-row:first-child small:first-child{padding:1px 6px;border-radius:5px;background:var(--app-input);color:var(--app-text)}
 #memoryCenter .memory-priority{color:var(--app-link)}

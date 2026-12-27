@@ -51,7 +51,7 @@ function plan(items){
     const topics=new Map(),blocked=new Set(),eligible=[];
     for(const row of rows){
       const parts=parse(row.text);
-      const safe=row.enabled&&!row.automatic&&!row.learned&&parts.length&&parts.every(p=>p?.phrase);
+      const safe=row.enabled&&!row.automatic&&!row.learned&&!row.priorityWhen&&parts.length&&parts.every(p=>p?.phrase);
       if(safe)eligible.push({row,parts});
       for(const part of parts){
         if(!part)continue;

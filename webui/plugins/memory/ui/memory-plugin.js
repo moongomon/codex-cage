@@ -1,7 +1,7 @@
 import {ui} from '../../../public/ui-values.js';
 import {memoryAccess} from './memory-plugin-client.js';
 import {installMemoryCenter,memoryToggle,renderCenter} from './memory-center.js';
-import {node,button,choice,field,row,group,controlModel} from '../../../public/panel-kit.js';
+import {node,button,choice,field,labeled,row,group,controlModel} from '../../../public/panel-kit.js';
 
 // Only an explicit slash command may consume the composer without a model turn.
 export function rememberCommand(input){
@@ -12,6 +12,8 @@ export function rememberCommand(input){
 // Keep the same explanations in the dialog, settings and slash command.
 // The legacy bridge returns the same safe messages without a plugin code.
 const memoryProblems=new Map([
+  ['请填写有效的项目绝对路径或关键词。','Enter a valid absolute project path or keyword.'],
+  ['条件优先召回需要内置本地记忆。','Conditional priority requires built-in memory.'],
   ['记忆内容需为 1–600 字。','Enter nonblank text, up to 600 characters.'],
   ['内容可能含敏感信息，未保存。','This memory may contain sensitive information. Remove any credentials before saving.'],
   ['修改内容与其他偏好冲突，原记忆未更改。','This edit conflicts with another preference. The original memory is unchanged.'],
@@ -169,6 +171,36 @@ function memoryLearning({enabled,organization,semantic,candidates=[],pending=0,e
   return panel;
 }
 
+function priorityEditor(item,currentProject){
+  const {priorityWhen:when,pinned}=item;
+  const initial=when?'conditional':pinned?'always':'as-needed';
+  const mode=choice('Recall priority',[
+    ['as-needed','On demand'],['always','Priority'],['conditional','Conditional priority']
+  ],initial);
+  const panel=node('div',null,'memory-conditions');
+  const projects=field('Project paths',when?.projects?.join('\n'),'textarea');
+  const keywords=field('Keywords',when?.keywords?.join('\n'),'textarea');
+  const lines=input=>input.value.split('\n').map(v=>v.trim()).filter(Boolean);
+  panel.append(node('small','Any matching project or keyword gives this memory priority. Otherwise it is recalled on demand.'),
+    labeled(projects),node('small','One absolute path per line, including subfolders. Up to 8 paths.'));
+  if(currentProject)panel.append(button('Use current project',()=>{
+    projects.value=[...new Set([...lines(projects),currentProject])].join('\n');
+    projects.focus();
+  }));
+  panel.append(labeled(keywords),node('small','One keyword per line, ignoring case. Up to 16 keywords, 80 characters each.'));
+  mode.onchange=()=>{panel.hidden=mode.value!=='conditional'};
+  mode.onchange();
+  const values=()=>[mode.value,projects.value,keywords.value];
+  const original=values();
+  const dirty=()=>values().some((v,i)=>v!==original[i]);
+  const params=()=>{
+    if(!dirty())return {};
+    return mode.value==='conditional'?{priorityWhen:{projects:lines(projects),keywords:lines(keywords)}}:
+      {pinned:mode.value==='always'};
+  };
+  return {mode,panel,params,dirty,drafts:()=>dirty()?values():[]};
+}
+
 export function installMemoryPlugin({plugins,state,rpc,notify}){
   installMemoryCenter(plugins,(container,center)=>memory(container,state.active,center));
   async function memory(container,thread,center){
@@ -197,12 +229,15 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
     const targets={global:'',project:thread?.projectless?null:thread?.cwd,session:thread?.cageRoot||thread?.id};
     const labels={global:'Global',project:'Project',session:'Session'};
     const t=globalThis.__codexWebuiI18n.t;
-    let query='',scopeFilter='',draft,scopeDraft;
+    let query='',scopeFilter='',draft,scopeDraft,priorityDraft;
     const edits=new Map();
-    if(center)center.hasEdits=()=>[...edits.values()].some(({editor,original})=>editor.value!==original.text);
+    if(center)center.hasEdits=()=>priorityDraft?.dirty()||[...edits.values()].some(({editor,original,priority})=>
+      editor.value!==original.text||priority?.dirty());
     const current=()=>center?center.current():generation===plugins.entry?.generation&&container.isConnected&&container.getClientRects().length>0;
     if(center)center.drafts=()=>[
       draft?.value,
+      ...priorityDraft?.drafts()??[],
+      ...[...edits.values()].flatMap(e=>e.priority?.drafts()??[]),
       ...[...edits.values()].filter(e=>e.editor.value!==e.original.text).map(e=>e.editor.value),
       ...(center.dirty?.()?[...container.querySelectorAll('.memory-thresholds input')].map(i=>i.name+' = '+i.value):[])
     ].filter(Boolean);
@@ -220,7 +255,8 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
         if(center){
           const preserve=!['list','thresholds','provider'].includes(params.action)&&center.dirty?.();
           center.pendingForm=preserve?container.querySelector('.memory-thresholds'):null;
-          if(params.action==='add'||params.action==='provider'){draft=null;scopeDraft=null}
+          if(params.action==='add'||params.action==='provider'){draft=null;scopeDraft=null;priorityDraft=null}
+          if(params.action==='list')priorityDraft=null;
           if(params.action==='provider')center.page='library';
           if(params.action==='thresholds')center.report(t('Thresholds saved.'));
           if(params.action==='add'&&!result.duplicateId&&!result.parts)center.report(t('Saved to local shared memory'));
@@ -262,7 +298,8 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
       }
       const scope=scopeDraft??choice('Memory scope',Object.entries(labels).filter(([k])=>k==='global'||targets[k]),'global');
       const content=draft??field('Memory text','','textarea');
-      if(center){draft=content;scopeDraft=scope}
+      const createPriority=provider==='builtin'?(priorityDraft??priorityEditor({},targets.project)):null;
+      if(center){draft=content;scopeDraft=scope;priorityDraft=createPriority}
       content.maxLength=600;
       const search=field('Search memories',query,'search');
       const filterScope=choice('Filter by scope',[['','All scopes'],...Object.entries(labels)],scopeFilter);
@@ -277,7 +314,8 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
         for(const item of [...items,...removed.map(r=>r.original)]){
           const {id,version,text,target,scope,enabled}=item;
           if(scopeFilter&&scope!==scopeFilter)continue;
-          if(!(text+' '+target).toLowerCase().includes(search.value.toLowerCase()))continue;
+          const {projects=[],keywords=[]}=item.priorityWhen??{};
+          if(![text,target,...projects,...keywords].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
           const body=node('div',ui`${text}`);
           body.style.whiteSpace='pre-wrap';
           const card=node('div');
@@ -287,11 +325,12 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
             if(!edits.has(id)){
               const editor=field('Edit memory',text,'textarea');
               editor.maxLength=600;
-              edits.set(id,{editor,original:item});
+              const priority=provider==='builtin'?priorityEditor(item,targets.project):null;
+              edits.set(id,{editor,original:item,priority});
             }
-            const {editor,original}=edits.get(id);
+            const {editor,original,priority}=edits.get(id);
             const stale=original.version!==version||removed.some(r=>r.original===item);
-            const save=button('Save',()=>update({action:'edit',id,version:original.version,text:editor.value,enabled}));
+            const save=button('Save',()=>update({action:'edit',id,version:original.version,text:editor.value,enabled,...priority?.params()}));
             save.disabled=stale;
             const cancel=button('Cancel',()=>{
               edits.delete(id);
@@ -299,13 +338,15 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
               body.replaceChildren(ui`${text}`);
               actions.hidden=false;
             });
-            body.replaceChildren(editor,row(save,cancel));
+            body.replaceChildren(editor);
+            if(priority)body.append(priority.mode,priority.panel);
+            body.append(row(save,cancel));
             if(stale)body.prepend(node('small','This memory changed elsewhere. Refresh before trying again.','tool-error'));
             actions.hidden=true;
           }
           const actions=row(button('Edit',()=>{edit();edits.get(id).editor.focus()}),button(enabled?'Disable':'Enable',()=>update({action:'edit',id,version,text,enabled:!enabled})),
           button('Delete',()=>{if(confirm(t('Delete this shared memory?')))return update({action:'delete',id,version})}));
-          actions.append(button(item.pinned?'Recall as needed':'Prioritize recall',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
+          if(!item.priorityWhen)actions.append(button(item.pinned?'Recall as needed':'Prioritize recall',()=>update({action:'edit',id,version,text,enabled,pinned:!item.pinned})));
           const learned=learning?.autoIds?.includes(id);
           if(learned)actions.append(button('Undo automatic save',()=>{
             if(confirm(t('Remove this learned memory from all shared workstations and prevent it from being learned again?')))
@@ -313,10 +354,15 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
           }));
           const meta=row(node('small',labels[scope]),node('small',learned?'Learned automatically':item.automatic?'Automatic':'Manual'));
           if(item.pinned)meta.append(node('small','Priority','memory-priority'));
+          if(item.priorityWhen)meta.append(node('small','Conditional priority','memory-priority'));
           if(!enabled)meta.append(node('small','Disabled'));
           if(target)meta.append(node('small',ui`${target}`));
           if(edits.has(id))edit();
-          card.append(meta,body,actions);
+          card.append(meta,body);
+          for(const [label,values] of [['Project paths',projects],['Keywords',keywords]]){
+            if(values.length)card.append(row(node('small',label),...values.map(value=>node('small',ui`${value}`))));
+          }
+          card.append(actions);
           list.append(card);
         }
         if(!list.childElementCount)list.append(node('small','No matching memories'));
@@ -340,11 +386,15 @@ export function installMemoryPlugin({plugins,state,rpc,notify}){
       const files=[button('Import',()=>file.click()),file,button('Export',()=>{
         const a=node('a');
         a.download='local-memory.json';
-        a.href=URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'}));
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:'application/json'}));
         a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
       })];
-      const save=button('Add memory',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value}));
+      const save=button('Add memory',()=>update({action:'add',scope:scope.value,target:targets[scope.value],text:content.value,...createPriority?.params()}));
       const add=row(scope,save);
+      if(createPriority){
+        add.insertBefore(createPriority.mode,save);
+        add.append(createPriority.panel);
+      }
       if(center){
         save.classList.add('primary-action');
         content.placeholder='What should be remembered?';

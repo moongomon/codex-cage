@@ -22,6 +22,15 @@ Only a complete `/remember` command at the start of the message triggers a direc
 
 The WebUI binds project and session scope. Manage scoped notes in settings. Up to eight matching or pinned notes are recalled per turn. Automatic capture recognizes a limited set of short preferences and project conventions after a successful turn. Switching off automatic capture does not prevent explicit saves.
 
+## Conditional priority
+
+In **Memory center → Memories** or **Settings → General → Local shared memory**, add or edit a built-in note, select **Conditional priority**, enter project paths or keywords and save. For example, add the path `/workspace/shop` and keyword `release` to a checklist. Asking “What next?” in that project or mentioning “release” in another project gives the checklist priority.
+
+- Enter one item per line. Up to 8 absolute paths match the exact directory and its descendants, with case preserved. **Use current project** fills in a path. Normalization does not resolve symlinks.
+- Enter up to 16 keywords of at most 80 UTF-16 units each. Literal matching ignores case and checks the full text of the current input. ASCII letters, digits and underscores form identifiers, so `app` does not match `apple`. Earlier messages and tool outputs cannot trigger a rule.
+- Visibility and enabled state apply first. Any match puts a note ahead of ordinary results. Otherwise it remains eligible on relevance alone. Up to 8 distinct texts are included. Ordinary priority notes still fill unused slots. Active searches ignore priority conditions.
+- Save **On demand** or **Priority** to clear conditions. Editing only the text preserves them, including on split notes. Continuous organization skips conditional notes. JSON imports and exports preserve conditions. Older workstations recall these notes on demand. Use project scope to restrict visibility.
+
 ## Viewing injected memories
 
 With recall enabled, expand **Injected memories** below the first message of a turn. The count appears before you expand it. Each note shows its original text and scope (global, project or session) in the order sent. If a turn included “Use metric units in examples”, the record still shows that text after you switch to imperial units.
@@ -77,7 +86,7 @@ Tables are added on first startup. Before upgrading, stop all writers and back u
 
 ## Hybrid retrieval
 
-The built-in provider filters by scope and enabled state before ranking. Automatic recall uses up to 6,000 UTF-16 units from the current turn. BM25 scores Chinese character pairs, English words and selected technical synonyms. Local [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) embeddings capture similar meanings. Short Chinese task labels receive extra context for encoding only.
+The built-in provider filters by scope and enabled state before ranking. Ordinary relevance ranking uses up to 6,000 UTF-16 units from the current turn. BM25 scores Chinese character pairs, English words and selected technical synonyms. Local [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) embeddings capture similar meanings. Short Chinese task labels receive extra context for encoding only.
 
 Each qualifying channel contributes 1 / (4 + rank) through reciprocal rank fusion. Exact identifiers and literal phrases take priority. Identical notes appear once. Pinned notes can fill unused automatic recall slots. Short or ambiguous queries and cross-language matches can still be inaccurate. Use the substring filter in `memory_list` for literal lookup.
 
@@ -104,9 +113,9 @@ The WebUI registers `cage_memory` over stdio when starting Codex. The built-in p
 | Tool | Behavior |
 |---|---|
 | `memory_search` | Find up to eight hybrid matches for `query` (up to 300 UTF-16 units). Unrelated pinned notes are excluded. |
-| `memory_list` | Filter by optional `query`. Pages contain up to 20 items in descending ID order. Pass a non-null `nextBeforeId` as `beforeId` to continue. |
+| `memory_list` | Filter by optional `query`. Pages contain up to 20 items in descending ID order. Pass a non-null `nextBeforeId` as `beforeId` to continue. Set `includePriority: true` to read priority settings. |
 | `memory_add` | Save `text` as a pinned note. An exact duplicate returns the existing note unchanged. |
-| `memory_update` | Edit using `id`, `version` and `text`. If split, the first new preference keeps the ID and additional ones get their own IDs. |
+| `memory_update` | Edit using `id`, `version` and `text`. Both add and update accept `priorityWhen: {projects: ["/workspace/shop"], keywords: ["release"]}`. Sending `pinned` alone clears the conditions. Omit both to preserve them on edit. If split, the first new preference keeps the ID and additional ones get their own IDs. |
 | `memory_delete` | Remove one note using `id` and `version`. |
 
 Use the latest ID and version from the list. If another account changed the note or a response was interrupted, read again before deciding what to do. Notes are limited to 600 UTF-16 units each, 1,000 entries and 240 KB of serialized list data.
