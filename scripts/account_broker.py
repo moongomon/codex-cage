@@ -474,6 +474,7 @@ class ComposeDriver:
         doc=self.config(entry)
         self.a.compose(doc,'up','--no-build','--pull','never','--no-deps','-d','--wait',
                        '--wait-timeout','180',self.a.service(key),'browser-'+key)
+        self.a.check_sharing(doc,self.a.service(key))
         worker=self.container(self.a.service(key))
         for _ in range(45):
             if subprocess.run(['docker','exec',worker,'curl','-ks','--max-time','3','-o','/dev/null',
@@ -491,6 +492,7 @@ class ComposeDriver:
         try:
             worker=self.container(self.a.service(key))
             self.container('browser-'+key)
+            self.a.check_sharing(self.config(entry),self.a.service(key))
             image=self.base['services'][self.a.PRIMARY]['image']
             def inspect(kind,name,field):
                 return subprocess.check_output(['docker',kind,'inspect','-f',field,name],text=True,timeout=10).strip()

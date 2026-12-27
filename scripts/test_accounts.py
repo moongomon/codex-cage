@@ -95,6 +95,56 @@ class Accounts(unittest.TestCase):
         self.assertNotEqual(s['worker-work']['volumes'][0],s['codex-workstation']['volumes'][0])
         self.assertNotEqual(s['browser-work']['volumes'],s['codex-browser']['volumes'])
 
+    def test_skill_sharing_survives_interrupted_registry_change(self):
+        self.rows[0]['sharedHome'] = True
+        self.rows[1]['shared'] = True
+        with tempfile.TemporaryDirectory() as tmp, patch.object(accounts, 'REGISTRY', Path(tmp) / 'accounts.json'):
+            def stored_mounts():
+                rows = json.loads(accounts.REGISTRY.read_text())
+                return build(self.base, rows)['services']['worker-work']['volumes']
+
+            accounts.save(self.rows)
+            initial = stored_mounts()
+            self.rows[1]['shared'] = False
+            with patch.object(os, 'replace', side_effect=OSError('interrupted')):
+                for _ in range(2):
+                    with self.assertRaises(OSError):
+                        accounts.save(self.rows)
+                    self.assertEqual(stored_mounts(), initial)
+            accounts.save(self.rows)
+            self.assertNotIn('shared-skills', [v['source'] for v in stored_mounts()])
+            self.rows[1]['shared'] = True
+            accounts.save(self.rows)
+            self.assertEqual(stored_mounts(), initial)
+
+    def test_skill_mount_policy_across_rebuilds(self):
+        from itertools import product
+        for enabled, work, other in product((False, True), repeat=3):
+            rows = [dict(self.rows[0], sharedHome=enabled), dict(self.rows[1], shared=work),
+                    dict(id='other', name='Other', secret='c'*64, port=4003, shared=other)]
+            with self.subTest(enabled=enabled, work=work, other=other):
+                # Rebuilding or reordering must not reassign private stores.
+                for order in (rows, [rows[0], rows[2], rows[1]], rows[:2], rows):
+                    doc = build(self.base, order)
+                    private = set()
+                    for row in order:
+                        key = row['id']
+                        worker = PRIMARY if key == 'default' else 'worker-' + key
+                        mounts = doc['services'][worker]['volumes']
+                        paths = [v['target'] for v in mounts]
+                        self.assertEqual(len(paths), len(set(paths)))
+                        stores = {v['target']: v['source'] for v in mounts}
+                        shared = enabled and (key == 'default' or row.get('shared'))
+                        self.assertEqual(stores.get('/home/dev/.codex/skills'),
+                                         'shared-skills' if shared else None)
+                        if shared:
+                            self.assertIn('shared-skills', doc['volumes'])
+                            self.assertEqual(stores['/home/dev/.codex'], 'codex-' + key)
+                            self.assertNotIn(stores['/home/dev/.codex'], private)
+                            private.add(stores['/home/dev/.codex'])
+                        else:
+                            self.assertNotIn('shared-skills', stores.values())
+
     def test_opt_in_home_keeps_private_mounts_and_isolated_accounts(self):
         self.rows[0]['sharedHome']=True
         self.rows[1]['shared']=True
@@ -114,6 +164,16 @@ class Accounts(unittest.TestCase):
         for row in [default,work]:
             self.assertEqual(row['/home/dev/projects'],row['/workspace'])
         self.assertNotIn('/home/dev/projects',solo)
+        self.assertNotIn('/run/cage-original',solo)
+        for key in ('codex-workstation','worker-work'):
+            worker_mounts = {v['target']:v for v in services[key]['volumes']}
+            alias = worker_mounts['/run/cage-original']
+            self.assertTrue(alias['read_only'])
+            self.assertEqual(alias['source'],worker_mounts['/home/dev/.codex']['source'])
+            with patch('accounts.compose',side_effect=subprocess.CalledProcessError(1,'check')):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    accounts.check_sharing(doc,key)
+                accounts.check_sharing(doc,'worker-solo')
         self.assertNotIn('CAGE_SHARED_HOME',services['worker-solo']['environment'])
         self.assertEqual(len({mounts(k)['/config'] for k in ['codex-browser','browser-work','browser-solo']}),3)
         self.assertEqual(build(self.base,self.rows[:1])['services']['codex-workstation']['volumes'],

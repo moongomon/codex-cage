@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from shared_home import SKILLS, LEGACY
+
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / '.cage-accounts.json'
 PRIMARY = 'codex-workstation'
@@ -132,9 +134,12 @@ def build(base, entries):
             mounts.append(dict(workspace,target='/home/dev/projects'))
             for source,target in [('shared-home','/home/dev'),
                                   ('codex-'+key,'/home/dev/.codex'),
+                                  ('shared-skills',SKILLS),
                                   ('mihomo-'+key,'/home/dev/.config/mihomo')]:
                 volumes[source]={}
                 mounts.append({'type': 'volume','source': source,'target': target})
+            # A read-only second view exposes the old skills hidden by the child mount.
+            mounts.append(dict(type='volume', source='codex-'+key, target=LEGACY, read_only=True))
         if 'recovery' in row:
             worker['volumes'].append(recovery_mount(row['recovery'], base))
         client['network_mode'] = 'service:' + name
@@ -183,6 +188,11 @@ def save(entries):
 def override_files():
     """Return the hand-written Compose overrides that own this project directory."""
     return list(ROOT.glob('docker-compose.override.*'))
+
+
+def check_sharing(config, worker):
+    if config['services'][worker]['environment'].get('CAGE_SHARED_HOME') == 'true':
+        compose(config, 'exec', '-T', worker, 'python3', '/usr/local/lib/shared_home.py', 'check')
 
 
 def main():
@@ -288,6 +298,8 @@ def main():
         workers=[service(resource(r)) for r in enabled()]
         def start():
             compose(config,'up','--no-build','-d','--wait','--wait-timeout','210')
+            for worker in workers:
+                check_sharing(config, worker)
         if opt.cmd in ('up','deploy'):
             subprocess.run(['./scripts/fetch-vendor.sh'],check=True)
             compose(config,'build',PRIMARY)
@@ -309,6 +321,7 @@ def main():
     elif opt.cmd == 'doctor':
         compose(config,'exec','-T',HUB,'curl','-fsS','-o','/dev/null','http://127.0.0.1:8899/api/auth/status')
         for account in enabled():
+            check_sharing(config, service(resource(account)))
             compose(config,'exec','-T',service(resource(account)),'sh','-ec','''
               test -w /workspace
               curl -fsS http://127.0.0.1:8899/api/health | grep -q '"codex":true'

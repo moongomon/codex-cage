@@ -23,6 +23,7 @@ webui/**/*.log
 !scripts/start.sh
 !scripts/recovery.py
 !scripts/recovery.supervisord.conf
+!scripts/shared_home.py
 !scripts/storage_guidance.py
 !scripts/storage-guidance.md
 !scripts/network-retry.sh

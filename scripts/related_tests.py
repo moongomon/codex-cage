@@ -203,6 +203,7 @@ PYTHON = {
     "receipts": ("scripts", "test_receipts.py"),
     "ci_groups": ("scripts", "test_ci_groups.py"),
     "plugin_image": ("scripts", "test_plugin_image.py"),
+    "shared_home": ("scripts", "test_shared_home.py"),
     "storage_guidance": ("scripts", "test_storage_guidance.py"),
     "accounts": ("scripts", "test_accounts.py"),
     "card_login": ("scripts", "test_accounts.py"),
@@ -339,6 +340,9 @@ def plan(paths, scopes, level="related", *, ci=False):
             continue
         if path in ("cage","Dockerfile","scripts/network-retry.sh","scripts/remote-install.sh","scripts/fetch-vendor.sh"):
             python.add(PYTHON["network_retry"])
+        if path in ("scripts/shared_home.py", "scripts/accounts.py", "scripts/storage_guidance.py",
+                    "scripts/start.sh", "Dockerfile", ".dockerignore"):
+            python.update((PYTHON["shared_home"], PYTHON["accounts"], PYTHON["storage_guidance"]))
         if path == "scripts/accounts.py":
             python.add(PYTHON["account_update"])
         if path in ("cage", "scripts/accounts.py", "scripts/account_update.py", DEPLOY+"/deploy.py"):
