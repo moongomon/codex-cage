@@ -48,7 +48,7 @@ The built-in provider saves recognized independent preferences separately. If �
 
 The bundled `cage.memory` plugin handles memory settings, commands, recall and learning. Existing notes stay in the same local database. See [plugin boundaries and verification](docs/cage-plugins/README.en.md).
 
-[Privacy masking](docs/cage-plugins/redaction.en.md) starts in local preview mode. Configure a protected route at deployment to check content before Codex receives it and again before forwarding model requests. Failed checks stop delivery. Expand **Masking checks** below each turn’s first user message. Check statistics are kept locally without expiry, except in temporary chats.
+Open **Settings → [Privacy masking](docs/cage-plugins/redaction.en.md)** to preview rules, save changes and enable protection across all accounts and workstations. Preview is the default. Cage checks input before Codex and requests before the model. Failed checks stop delivery. Expand **Masking checks** under each turn’s first message. Check statistics stay local to the account without expiry, except in temporary chats.
 
 Search and filter notes by scope, edit, disable, delete, import or export them. Use **Memories** to undo a learned preference. Under **Automation**, inspect suggestions and manage automatic recall, capture and learning. History review runs only on request. **Thresholds** controls semantic retrieval, similarity warnings and learning criteria for all accounts using the same built-in local database.
 

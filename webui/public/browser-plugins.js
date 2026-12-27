@@ -10,6 +10,7 @@ export class BrowserPlugins{
     this.keywords='';
     this.catalogs=[];
     this.panels=[];
+    this.settingsPages=new Map();
     this.messageViews=[];
     this.commands=[];
     this.views=[];
@@ -31,9 +32,10 @@ export class BrowserPlugins{
       const binding=def.mount(context,catalog);
       this.catalogs.push(catalog);
       if(binding.userMessage)this.messageViews.push(binding.userMessage);
-      if(binding.settings)this.panels.push(binding.settings);
+      if(binding.settingsPage)this.settingsPages.set(binding.settingsPage,binding);
+      else if(binding.settings)this.panels.push(binding.settings);
       this.settingsTitle=def.settingsTitle??this.settingsTitle;
-      this.keywords+=' '+(def.keywords??'');
+      if(!binding.settingsPage)this.keywords+=' '+(def.keywords??'');
       for(const command of binding.commands??[]){
         if(!manifest.contributes.commands?.some(c=>c.name===command.id))continue;
         this.commands.push(Object.assign(Object.create(command),{local:true,visible:()=>!!catalog.guard(command.id)}));

@@ -2,7 +2,7 @@ import {manifest} from './manifest.js';
 import {redactGrant} from '../../bundled-grants.js';
 import {requireSafe,stopped} from '../../redaction-fields.js';
 
-export const redactBundle={manifest,create({redaction:host,changed}){
+export const redactBundle={manifest,create({redaction:host,changed,switchProtection}){
   if(!host)return {};
   requireSafe(redactGrant.id===manifest.id&&redactGrant.scope===manifest.scope&&redactGrant.version===manifest.version&&
     manifest.permissions.every(p=>redactGrant.permissions.has(p)));
@@ -14,7 +14,7 @@ export const redactBundle={manifest,create({redaction:host,changed}){
   return {snapshot,async rpc(p){
     const response={apiVersion:1,action:p.action};
     if(p.action==='get')return {...response,snapshot:snapshot()};
-    const current=()=>requireSafe(p.expectedGeneration===host.generation&&p.expectedRevision===host.revision);
+    const current=()=>requireSafe(host.valid()&&p.expectedGeneration===host.generation&&p.expectedRevision===host.revision);
     current();
     try{
       if(p.action==='read'){
@@ -31,7 +31,9 @@ export const redactBundle={manifest,create({redaction:host,changed}){
         current();return {...response,output};
       }
       requireSafe(p.action==='configure'&&typeof p.requestId==='string'&&/^[a-zA-Z0-9_-]{8,80}$/.test(p.requestId));
-      await host.save(p.config,p.expectedRevision);
+      if(Object.hasOwn(p.config,'protection')){
+        await host.setProtection(p.config,current,switchProtection);
+      }else await host.save(p.config,p.expectedRevision);
       changed?.({apiVersion:1,id});
       return {...response,snapshot:snapshot(),receipt:{requestId:p.requestId,outcome:'committed'}};
     }catch{throw stopped()}

@@ -333,6 +333,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         name = Path(path).stem
         if path.startswith(("webui/redaction", "webui/plugins/redact/", "webui/tests/redaction", "webui/tests/resilience/redaction")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
+            "webui/public/index.html", "webui/public/browser-plugins.js", "scripts/accounts.py",
             "webui/server.ts", "webui/shared-conversations.js", "Dockerfile", "webui/Dockerfile",
         }:
             scopes.add("redaction")

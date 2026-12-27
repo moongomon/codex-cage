@@ -1,6 +1,6 @@
 import {test} from 'bun:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readFileSync,statSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {traverse} from './state-graph.js';
@@ -309,3 +309,87 @@ test('native queue edits, late receipts and retry keep only the accepted inspect
   }
   assert.equal(host.history.length,12);
 }),15000);
+
+test('a WebUI switch requires current login, confirmation and a free bridge, and cannot undo a deployment pin',()=>fixture(async({home,host,start})=>{
+  const toggle=(guard,on,options={})=>guard.setProtection({login:guard.publicConfig().login,protection:on,...options},()=>{});
+  const stale=host.publicConfig().login;
+  writeFileSync(join(home,'auth.json'),'{}');
+  await assert.rejects(toggle(host,true));
+  writeFileSync(join(home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'replacement'}));
+  await assert.rejects(toggle(host,true,{login:stale}));
+  const revision=host.revision;
+  await assert.rejects(host.setProtection({login:host.publicConfig().login,protection:true},()=>{},()=>{throw Error('Busy')}));
+  assert.equal(host.revision,revision);
+  assert.equal(host.route,'');
+  await toggle(host,true);
+  const checked=await host.prepare(input('clean'));
+  await assert.rejects(toggle(host,false));
+  await toggle(host,false,{confirmOff:true});
+  assert.throws(()=>host.dispatched(checked));
+  assert.equal(host.publicConfig().state,'preview');
+  const reopened=start('');
+  try{
+    assert.equal(reopened.route,'');
+    await toggle(reopened,true);
+  }finally{reopened.close()}
+  assert(!host.valid());
+  const pinned=start('api');
+  try{
+    assert(pinned.valid());
+    assert(!pinned.publicConfig().canSwitch);
+    await assert.rejects(toggle(pinned,false,{confirmOff:true}));
+  }finally{pinned.close()}
+},''));
+
+test('one shared switch and policy follow different logins, with separate histories and mappings',()=>fixture(async({home})=>{
+  const settingsHome=join(home,'global');
+  const station=(name,login)=>{
+    const codexHome=join(home,name);
+    mkdirSync(codexHome);
+    writeFileSync(join(codexHome,'auth.json'),JSON.stringify(login));
+    return new Redaction({codexHome,settingsHome});
+  };
+  const a=station('first',{OPENAI_API_KEY:'example'}),b=station('second',{tokens:{access_token:'fixture',account_id:'example'}});
+  try{
+    await a.save({addWords:[term],addRules:[{kind:'CODE',prefix:'dmo-'}],kinds:{...a.policy.kinds,ip:true},
+      block:[...a.policy.block,'EMAIL']},a.revision);
+    assert(!b.valid());
+    b.refresh();
+    assert.deepEqual(a.policy,b.policy);
+    await b.setProtection({protection:true,login:b.login().id},()=>{});
+    assert(!a.valid());
+    assert.throws(()=>a.hold());
+    a.refresh();
+    assert.equal(a.route,'api');
+    assert.equal(b.route,'chatgpt');
+    const inspect=async guard=>{
+      guard.opened({id:threadId,ephemeral:false});
+      const result=await guard.prepare(input(term));
+      const value=guard.dispatched(result);
+      assert(!value.includes(term));
+      assert(value.includes('{{TERM_'));
+      return value;
+    };
+    const first=await inspect(a);
+    assert.equal(b.history.length,0);
+    assert.notEqual(first,await inspect(b));
+    assert.equal(a.history.length,1);
+    const late=station('late',{});
+    try{
+      assert.equal(late.route,'pending');
+      assert.deepEqual(late.policy,a.policy);
+      await assert.rejects(late.prepare(input(term)));
+      writeFileSync(join(late.home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'new'}));
+      late.refresh();
+      assert.equal(late.route,'api');
+      await inspect(late);
+      await late.setProtection({protection:false,login:late.login().id,confirmOff:true},()=>{});
+      for(const guard of [a,b]){
+        assert(!guard.valid());
+        guard.refresh();
+        assert.equal(guard.route,'');
+        assert.deepEqual(guard.policy,late.policy);
+      }
+    }finally{late.close()}
+  }finally{a.close();b.close()}
+},''));

@@ -91,6 +91,14 @@ def build(base, entries):
     networks, services, routes = {}, {}, []
     shared_home = entries[0].get('sharedHome',False)
     sharing = any(row.get('shared') for row in entries[1:])
+    # A single policy volume, including for independent homes and future accounts.
+    # Login files and inspection records stay in each private Codex home.
+    volumes['masking-settings'] = {}
+    policy = '/var/lib/cage-masking'
+    def mount_policy(service):
+        service['environment']['CAGE_REDACTION_HOME'] = policy
+        service['volumes'].append(dict(type='volume', source='masking-settings', target=policy))
+
     for row in entries:
         key = resource(row)
         first = key == 'default'
@@ -140,6 +148,7 @@ def build(base, entries):
                 mounts.append({'type': 'volume','source': source,'target': target})
             # A read-only second view exposes the old skills hidden by the child mount.
             mounts.append(dict(type='volume', source='codex-'+key, target=LEGACY, read_only=True))
+        mount_policy(worker)
         if 'recovery' in row:
             worker['volumes'].append(recovery_mount(row['recovery'], base))
         client['network_mode'] = 'service:' + name
@@ -160,6 +169,7 @@ def build(base, entries):
                        'CODEX_WEBUI_PASSWORD':app['environment']['CODEX_WEBUI_PASSWORD']},
         'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
     }
+    mount_policy(services[HUB])
     if app['environment'].get('CAGE_REDACTION'):
         services[HUB]['environment']['CAGE_REDACTION'] = app['environment']['CAGE_REDACTION']
     if (ROOT/'.cage-controller/socket').is_dir():

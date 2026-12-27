@@ -25,6 +25,20 @@ class Accounts(unittest.TestCase):
             for name in ('account-hub',PRIMARY,'worker-work'):
                 self.assertEqual(services[name]['environment']['CAGE_REDACTION'],route)
 
+    def test_masking_settings_are_global_and_never_include_browser_storage(self):
+        for shared in (False,True):
+            self.rows[0]['sharedHome'] = shared
+            self.rows[1]['shared'] = shared
+            services=build(self.base,self.rows)['services']
+            for name,service in services.items():
+                mounts=[m for m in service['volumes'] if m.get('source')=='masking-settings']
+                if name in ('account-hub',PRIMARY,'worker-work'):
+                    self.assertEqual(len(mounts),1)
+                    self.assertEqual(mounts[0]['target'],service['environment']['CAGE_REDACTION_HOME'])
+                    self.assertEqual(mounts[0]['target'],'/var/lib/cage-masking')
+                else:
+                    self.assertEqual(mounts,[])
+
     def test_email_is_a_route_only(self):
         email='8.Work+tag@example.test'
         self.rows[1].update(id=email)
@@ -41,7 +55,7 @@ class Accounts(unittest.TestCase):
         s=doc['services']
         self.assertEqual(len(s),5)
         self.assertEqual(s['account-hub']['ports'][0]['target'],8899)
-        self.assertEqual([v['source'] for v in s['account-hub']['volumes']],['conversation-index'])
+        self.assertEqual([v['source'] for v in s['account-hub']['volumes']],['conversation-index', 'masking-settings'])
         a,b=s['codex-workstation'],s['worker-work']
         self.assertEqual(a['volumes'][0]['source'],'/fixture/user')
         self.assertNotIn('/fixture/',json.dumps(b))

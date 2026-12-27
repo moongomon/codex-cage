@@ -253,6 +253,7 @@ function showConversationPane(pane){
   renderThreads();
 }
 const plugins=new BrowserPlugins({state,rpc,notify:toast,t,i18n,showConversationPane});
+if(!plugins.settingsPages.has('redaction'))$('[data-settings-page="redaction"]').remove();
 hydrateCodexIcons();
 const checkPlugins=()=>{if(!document.hidden)void plugins.refresh()};
 setInterval(checkPlugins,5000);
@@ -491,7 +492,7 @@ function renderAccount(account){
 function toggleAccountMenu(force){const menu=$('#accountMenu'),open=force??menu.hidden;menu.hidden=!open;$('#accountButton').setAttribute('aria-expanded',String(open))}
 const settingsPageAliases={general:'general-settings',account:'profile',keyboard:'keyboard-shortcuts'};
 const settingsPages={
-  schedules:{title:'定时任务'},'general-settings':{title:'General'},appearance:{title:'Appearance'},
+  schedules:{title:'定时任务'},'general-settings':{title:'General'},redaction:{title:'Privacy masking'},appearance:{title:'Appearance'},
   agent:{title:'Configuration'},'config-sources':{title:'配置来源与限制'},profile:{title:'Profile'},'keyboard-shortcuts':{title:'Keyboard shortcuts'},
   'apps-settings':{title:'应用中心'},'plugins-settings':{title:'Plugins'},'skills-settings':{title:'Skills'},'browser-use':{title:'Browser'},
   'computer-use':{title:'Computer use'},connections:{title:'Connections'},'cloud-settings':{title:'Cloud preferences'},
@@ -502,6 +503,12 @@ function normalizeSettingsPage(page='general-settings'){const candidate=settings
 function settingsRoutePage(pathname=location.pathname){const match=pathname.match(/^\/settings(?:\/([^/]+))?\/?$/);return match?normalizeSettingsPage(match[1]||'general-settings'):null}
 function settingsPlaceholderRows(page){if(page==='agent')return[['Model',modelDisplay(selectedModel())],['Reasoning effort',reasoningLabel($('#effortSelect').value)],['Approval',selectedPermission().label]];return settingsPages[page]?.rows||[]}
 function renderSettingsPlaceholder(page){const definition=settingsPages[page],title=$('#settingsPlaceholderTitle'),description=$('#settingsPlaceholderDescription'),rows=$('#settingsPlaceholderRows');title.textContent=t(definition.title);description.hidden=true;description.textContent='';rows.replaceChildren();for(const [label,value] of settingsPlaceholderRows(page)){const row=document.createElement('div');row.className='settings-row settings-readonly-row';const copy=document.createElement('span'),strong=document.createElement('strong'),status=document.createElement('span');strong.textContent=t(label);copy.append(strong);status.textContent=t(value);row.append(copy,status);rows.append(row)}const cwd=state.active?.cwd||state.workspaceContext?.cwd||state.config.defaultCwd;
+  const pluginPage=plugins.settingsPages.get(page);
+  if(pluginPage){
+    rows.classList.add('tool-stack');
+    rows.append(pluginPage.settings());
+    return;
+  }
   if(page==='appearance'){
     rows.classList.add('tool-stack');sessionView.settingsControls(rows,page);return;
   }
@@ -554,6 +561,7 @@ const settingsKeywords={
   diagnostics:'警告 提示 诊断 连接 warnings diagnostics',
   'cloud-environments':'远程 本机 工作站 环境 remote environments',
   agent:'模型参数 服务等级 子 Agent 压缩 阈值 提供商 配置 model provider',
+  redaction:'脱敏 隐私 privacy masking redact',
   'general-settings':plugins.keywords+' 语音 识别 语言 通知 偏好设置 voice speech language notification preferences',
   appearance:'主题 字号 深色 浅色 theme font size',
   'keyboard-shortcuts':'快捷键 shortcuts'
@@ -2763,7 +2771,7 @@ async function sendQuestionReply(text){
   if(state.active?.id!==thread.id)throw Error('会话已切换。');
   if(!prepared)throw Error(modelNotReady());
   const id='local-'+(++previewSequence);
-  if(!state.config.redaction)upsertItem({id,type:'userMessage',content:input},'optimistic');
+  if(!state.config.redaction&&!state.config.maskingControl)upsertItem({id,type:'userMessage',content:input},'optimistic');
   try{
     await startTurnWithIndicator({threadId:thread.id,input,cwd:thread.cwd,...permissionTurnPolicy(thread.cwd,prepared.permission)},prepared.dispatch);
   }catch(error){
@@ -2812,7 +2820,7 @@ function renderAsyncQuestions(el,item){
 
 async function steerWithPreview(threadId,turnId,input){
   const id='local-'+(++previewSequence);
-  if(!state.config.redaction)upsertItem({id,type:'userMessage',content:input,steering:true},turnId);
+  if(!state.config.redaction&&!state.config.maskingControl)upsertItem({id,type:'userMessage',content:input,steering:true},turnId);
   try{
     await rpc('turn/steer',{threadId,expectedTurnId:turnId,input});
     forgetSentImages(input);
@@ -3024,7 +3032,7 @@ async function deliverPrompt(submission){
       optimisticId=optimistic.id;
       // A protected submission can return different text. Wait for the
       // native item so an unmasked duplicate never remains in the transcript.
-      if(!state.config.redaction)upsertItem(optimistic,'optimistic');
+      if(!state.config.redaction&&!state.config.maskingControl)upsertItem(optimistic,'optimistic');
       const reconcile=!originThreadId&&autoContinue?.firstTurn();
       try{
         await startTurnWithIndicator({threadId,input:parts,cwd,...policy,...(reconcile?{cageAutoContinue:true}:{})},prepared.dispatch);

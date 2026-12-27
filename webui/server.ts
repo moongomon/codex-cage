@@ -1,4 +1,4 @@
-import {Redaction} from './redaction.js';
+import {Redaction,ProviderTurns} from './redaction.js';
 import {stopped} from './redaction-fields.js';
 import {parseBridgeMessage} from './plugin-wire.js';
 import {localOnlyFlags,checkThreadConfig,ThreadPluginPolicy} from './runtime-policy.js';
@@ -107,11 +107,12 @@ const managedRemote=process.env.CAGE_REMOTE_CHILD==='1';
 const codexHome = resolve(process.env.CODEX_HOME || join(homeDir, ".codex"));
 const redaction=new Redaction({codexHome,route:process.env.CAGE_REDACTION||''});
 if(conversations)conversations.protectedRoute=!!redaction.route;
-const remoteHosts=(()=>{
+function configuredRemotes(){
   if(worker||managedRemote||redaction.route)return null;
   try{return new RemoteHosts(process.env.CAGE_REMOTE_HOSTS_FILE || join(homeDir,'.config','codex-cage','remotes.json'))}
   catch{console.warn('[codex-webui] Invalid remote project configuration. Remote access disabled.');return null}
-})();
+}
+let remoteHosts=configuredRemotes();
 const projectless = process.env.CODEX_WEBUI_PROJECTLESS === "true";
 // 账号身份默认只给 localhost；容器部署场景下前端拿不到身份就不会去读额度，
 // 所以提供一个显式开关：打开后对已登录的远程请求也返回身份（仍然要求通过认证）
@@ -160,6 +161,10 @@ let stdoutBuffer = "";
 const startupWarnings=new StartupWarnings();
 let connected = false;
 let shuttingDown = false;
+let switchingProvider = false;
+let nativeCalls = 0;
+let roomJobs = 0;
+const providerTurns=new ProviderTurns();
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
 let httpClosed = false;
 const profileAuthReady = createProfileAuthCheck(async refreshToken => {
@@ -174,6 +179,7 @@ const accountLoader = createAccountIdentityLoader(async (refresh) => {
 function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
+  syncProtection();
   serverStartedAt = Date.now();
   const stationConfig="mcp_servers.cage_station={command="+JSON.stringify(process.execPath)+",args="+JSON.stringify([join(appRoot,"station-stdio.js"),station?.socket])+"}";
   const child = spawn("codex", [...localOnlyFlags,...plugins.nativeFlags(),...redaction.gate?.flags??[],"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
@@ -187,6 +193,7 @@ function startCodex() {
   stdoutBuffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
+    if(switchingProvider||child!==codex)return;
     stdoutBuffer += chunk;
     for (;;) {
       const pos = stdoutBuffer.indexOf("\n");
@@ -225,6 +232,8 @@ function startCodex() {
     attention.notices.live.clear();
     taskCenter.reset();
     if (codex === child) codex = null;
+    providerTurns.reset();
+    switchingProvider=false;
     if (shuttingDown) maybeFinishShutdown();
     else restartTimer = setTimeout(startCodex, 1000);
   });
@@ -250,17 +259,70 @@ function maybeFinishShutdown() {
 
 function sendRaw(message: any,checked?:any) {
   if (shuttingDown) throw new Error("Codex WebUI is shutting down");
+  if(switchingProvider||(!redaction.route&&!redaction.valid()))throw stopped();
   startCodex();
+  // Take the read lock before a command can start model work. Keep it
+  // until the native reply and any turn/queue/voice activity have settled.
+  if(redaction.shared&&/^(turn|review|thread|realtime)\//.test(message.method))redaction.hold();
   const bytes=redaction.route?redaction.dispatched(checked):JSON.stringify(message);
   codex!.stdin.write(bytes + "\n");
 }
 
 const pluginThreads=new ThreadPluginPolicy();
 const readThread=async(threadId:string)=>(await request('thread/read',{threadId,includeTurns:false})).thread;
-const plugins=new WorkstationPlugins({redaction,home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true",
+// The provider is fixed for the lifetime of an app-server. Serialize the
+// durable mode change and the dispatch fence in the same JS turn. Only
+// child exit may release it, even if the browser loses the acknowledgement.
+function providerBusy(){
+  return conversations?.transfers||pending.size||nativeCalls||providerTurns.busy||turnQueue.hasWork()||attention.pending.size||editStorage.busy.size||
+    voiceSessions.sessions.size||temporary.opening||temporary.sessions.size||roomJobs||
+    plugins.live.get('cage.rooms')?.instance.inflight?.size;
+}
+function releaseProtection(){
+  if(redaction.shared?.reader&&!providerBusy())redaction.release();
+}
+function switchProtection(commit:()=>void){
+  if(shuttingDown||switchingProvider||providerBusy())throw stopped();
+  const child=codex;
+  redaction.release();
+  commit();
+  if(child){
+    switchingProvider=true;
+    connected=false;
+  }
+  try{
+    if(conversations)conversations.protectedRoute=!!redaction.route;
+    remoteHosts?.close();
+    remoteHosts=configuredRemotes();
+    const rooms=plugins.live.get('cage.rooms');
+    if(rooms){
+      rooms.instance.close();
+      rooms.instance=rooms.def.create({...pluginOptions,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true"});
+    }
+  }finally{
+    if(child){
+      terminateCodex();
+      setTimeout(()=>{if(switchingProvider&&child===codex)terminateCodex('SIGKILL')},4000).unref();
+    }
+  }
+}
+function syncProtection(){
+  if(!redaction.shared||shuttingDown||switchingProvider)return;
+  try{
+    releaseProtection();
+    if(redaction.refresh(switchProtection))pluginOptions.changed({apiVersion:1,id:'cage.redact'});
+  }catch{
+    // A busy bridge retries on the next tick. A stale revision cannot dispatch.
+  }
+}
+const pluginOptions={redaction,switchProtection,home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true",
   exclude:(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)),
-  changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})});
-if(conversations)conversations.gatewayPlugins=plugins;
+  changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})};
+const plugins=new WorkstationPlugins(pluginOptions);
+if(conversations){
+  conversations.gatewayPlugins=plugins;
+  if(redaction.shared)conversations.privacy=redaction;
+}
 const invalidatePluginHistory=(threadId:string,ids:string[])=>plugins.invalidate(threadId,ids);
 async function workbenchRequest(method:string,params:any){
   const result=await request(method,params);
@@ -275,7 +337,10 @@ async function revertUserTurns(params:any){
 }
 const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
 async function request(method: string, params: any = {}): Promise<any> {
-  return threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params);
+  if(switchingProvider)throw stopped();
+  nativeCalls++;
+  try{return await (threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params))}
+  finally{nativeCalls--;releaseProtection()}
 }
 const searches=new Map<number,{key:string,method:string}>();
 async function requireWorkerLogin() {
@@ -338,6 +403,7 @@ async function nativeRequest(method: string, params: any = {}) {
     if(capture)attempt=plugins.begin(params,method);
     sendRaw(message,checked);
   }catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
+  const receipt=providerTurns.begin(method);
   return new Promise<any>((resolvePromise, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -346,6 +412,7 @@ async function nativeRequest(method: string, params: any = {}) {
     pending.set(id, {
       resolve: (value) => {
         clearTimeout(timer);
+        receipt?.(value?.turn);
         if(method==='config/mcpServer/reload'){
           plugins.reset();
           plugins.changed();
@@ -375,7 +442,7 @@ async function nativeRequest(method: string, params: any = {}) {
       },
       reject: (error) => { clearTimeout(timer); reject(error); },
     });
-  }).finally(()=>{if(attempt)plugins.resolve(attempt);searches.delete(id)});
+  }).finally(()=>{receipt?.();if(attempt)plugins.resolve(attempt);searches.delete(id)});
 }
 
 async function initialize() {
@@ -420,6 +487,7 @@ async function respond(message:any,thread?:string,valid=()=>true){
   sendRaw(message,checked);
 }
 function handleCodex(message: any) {
+  if(message.method==='turn/completed')providerTurns.completed(message.params?.turn?.id);
   if(redaction.route){
     const id=message.params?.threadId;
     if(message.method==='thread/started')redaction.opened(message.params?.thread);
@@ -580,6 +648,8 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.method==='thread/metadata/update'?metadataPatch(message.params||{}):message.params || {};
+      syncProtection();
+      if(switchingProvider)throw stopped();
       if(message.method==='host/cagePlugins'){
         if(!connected||hub)throw Object.assign(Error('工作站未连接。'),{code:'plugin_unavailable'});
         return {type:'rpc/result',id,result:await plugins.rpc(params)};
@@ -934,15 +1004,17 @@ const server = createServer(async (req, res) => {
       // patch inputs in a single assignment. Keep browser RPC limits separate.
       const {id,job}=await readJsonBody(req,2*1024*1024) as any;
       const plugin=plugins.live.get(id)?.instance;
-      if(!plugin?.execute||!plugin.db||!connected)throw Error('Unavailable');
+      if(redaction.route||!redaction.valid()||!plugin?.execute||!plugin.db||!connected)throw Error('Unavailable');
       res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
       // Keep long, quiet turns alive without accepting them as completed.
       // Whitespace before the final JSON value has no delivery semantics.
       const pulse=setInterval(()=>{if(!res.destroyed)res.write(' ')},5000);
       try{
+        roomJobs++;
+        redaction.hold();
         const result=await plugin.execute(job,controller.signal);
         if(!res.destroyed)res.end(JSON.stringify(result));
-      }finally{clearInterval(pulse)}
+      }finally{roomJobs--;releaseProtection();clearInterval(pulse)}
     }catch{if(!res.headersSent)res.writeHead(503);res.end()}
     return;
   }
@@ -1106,7 +1178,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/config") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ home: homeDir, defaultCwd, redaction:!!redaction.route, reviewRoot: reviewRoots[0], desktopUrl: process.env.CODEX_WEBUI_DESKTOP_URL || null, browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
+    res.end(JSON.stringify({ home: homeDir, defaultCwd, maskingControl:plugins.live.has('cage.redact'), redaction:!!redaction.route||!redaction.valid(), reviewRoot: reviewRoots[0], desktopUrl: process.env.CODEX_WEBUI_DESKTOP_URL || null, browserUrl: process.env.CODEX_WEBUI_BROWSER_URL || null, projectless }));
     return;
   }
   if (url.pathname === "/api/workspace/context") {
@@ -1501,6 +1573,7 @@ if(conversations){
   const timer=setInterval(()=>{if(!shuttingDown)void conversations.auto.tick().catch(()=>{})},3000);
   timer.unref();
 }
+if(redaction.shared)setInterval(syncProtection,500).unref();
 if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);

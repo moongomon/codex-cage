@@ -9,7 +9,7 @@ const origins={input:'User input',instructions:'Instructions',context:'Additiona
 const messages={
   'User input':'用户输入','Instructions':'指令','Additional context':'附加上下文','Earlier replies':'历史回复','Tool calls and results':'工具调用和结果','Tool definitions':'工具定义','Image text':'图片文字','Other fields':'其他字段',
   'Show saved term':'查看已保存的词','Hide term':'隐藏原词','Term unavailable':'原词不可用','Masking record unavailable':'脱敏记录不可用',
-  'Model route':'模型路由','Checks':'检查次数','Blocked requests':'已阻止的请求','Masked values':'已遮蔽次数','Mask applied':'已遮蔽','No matches':'未命中',
+  'Sign in to send protected messages.':'登录后才能发送受保护的消息。','Model route':'当前登录的模型路由','Checks':'检查次数','Blocked requests':'已阻止的请求','Masked values':'已遮蔽次数','Mask applied':'已遮蔽','No matches':'未命中',
   'Other categories to block (comma separated)':'其他阻止类别（用逗号分隔）',
   'Checks are kept locally without expiry. Temporary chats are excluded.':'检查记录永久保存在本地，不含临时会话。',
   'Newer checks':'较新的记录','Older checks':'更早的记录','Checks on this page':'本页检查次数',
@@ -18,10 +18,23 @@ const messages={
   'Model traffic only. Tool network access is separate.':'仅保护模型请求，工具自身的网络访问不在保护范围内。',
 
   'Privacy masking':'隐私脱敏','Optional local detectors':'可选本地检测器','Require AstrLink Guard':'强制使用 AstrLink Guard','Minimum confidence':'最低置信度','Check PNG and JPEG with PP-OCR':'使用 PP-OCR 检查 PNG 和 JPEG','Install the local weights first. If any selected detector fails, sending stops.':'请先安装本地模型。任何已选检测器故障都会暂停发送。','Images checked':'已检查图片','Preview only. Messages are not protected.':'仅预览，实际消息未受保护。',
-  'Select a protected route in the workstation deployment.':'请在工作站部署配置中指定受保护的模型路由。',
+  'Enable masking':'开启脱敏保护','Disable masking':'关闭脱敏保护',
+  'All accounts and workstations share this switch and these rules. Check history stays separate.':'所有账号和工作站共用开关和规则。检查记录按账号隔离。',
+  'Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.':'切换前请先完成任务并处理待发消息。所有工作站将重新连接。开启后会暂停跨账号接续、Agent 房间和实时语音。',
+  'Sign in with ChatGPT or an API key to enable masking.':'请先使用 ChatGPT 或 API 密钥登录，再开启脱敏保护。',
+  'Save your rule changes before switching.':'请先保存规则修改，再切换保护状态。',
+  'Reconnecting to Codex…':'正在重新连接 Codex…',
+  'Settings changed or disconnected. Copy any unsaved edits before reloading.':'设置已变更或连接已断开。重新加载前，请复制需要保留的修改。',
+  'Discard edits and reload':'放弃修改并重新加载',
+  'Checking settings…':'正在核对设置…',
+  'Masking settings unavailable. Reconnect and try again.':'暂时无法读取脱敏设置，请重新连接后重试。',
+  'Could not confirm the change. Check the current status and finish any running tasks before retrying.':'未确认切换成功。请核对当前状态，并在任务结束后重试。',
+  'Deployment requires masking.':'部署配置要求开启保护。',
+  'Disable masking for all accounts and workstations? Future messages will be sent without masking.':'关闭所有账号和工作站的保护？之后发送的消息将不再脱敏。',
+  'Confirm disable':'确认关闭','Cancel':'取消',
+  'Checking credentials is mandatory. Unsupported attachments and incomplete checks stop delivery.':'系统会检查凭据。遇到不支持的附件或检查未完成时将阻止发送。',
   'Protected text requests':'文本请求保护中','Sending paused or awaiting the first verified request':'发送已暂停或正在等待首次检查通过',
   'Privacy check failed. Sending paused.':'隐私检查未通过，发送已暂停。',
-  'Secrets are always checked. Unsupported attachments and incomplete checks stop delivery.':'始终检查凭据。附件不受支持或检查未完成时会阻止发送。',
   'Personal data':'个人信息','Email, phone, identity and payment card numbers':'邮箱、电话、身份证号和银行卡号',
   'Social Security numbers':'社会保障号','Passport numbers':'护照号','IBAN':'国际银行账户号码','Birth dates':'出生日期','MAC addresses':'MAC 地址','Serial numbers':'序列号',
   'Unified social credit codes':'统一社会信用代码','Home directory names':'主目录用户名','User and host names':'用户名与主机名','Public IP addresses':'公网 IP 地址','Storage bucket names':'存储桶名称',
@@ -74,19 +87,73 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
   mount({rpc,state,t,notify},catalog){
     const api=pluginClient(pluginTransport(rpc));
     document.head.append(node('style',styles));
-    let panel,ticket=0;
+    let panel,ticket=0,switching=false,dirty;
     const error=()=>notify(t('Check the rules and local detector, then try again.'));
     async function load(){
+      dirty=null;
       const seq=++ticket;
-      const {entry,config:c}=await api.get(manifest.id);
-      if(seq!==ticket||!panel?.open||entry.generation!==catalog.entry?.generation)return;
+      if(!panel)return;
+      if(switching){panel.replaceChildren(node('small','Reconnecting to Codex…'));return}
+      const unavailable=()=>panel.replaceChildren(node('small','Masking settings unavailable. Reconnect and try again.'),
+        button('Retry loading',async()=>{await catalog.refresh(true);await load()},error));
+      if(!catalog.entry){unavailable();return}
+      panel.replaceChildren(node('small','Checking settings…'));
+      let snapshot;
+      try{snapshot=await api.get(manifest.id)}
+      catch{if(ticket===seq)unavailable();return}
+      if(seq!==ticket||!panel.isConnected)return;
+      const {entry,config:c}=snapshot;
+      if(entry.generation!==catalog.entry?.generation){unavailable();return}
+      if(c.valid===false){unavailable();return}
       const p=c.policy,locked=!!c.route;
       const status=node('strong',({preview:'Preview only. Messages are not protected.',active:'Protected text requests',
         paused:'Sending paused or awaiting the first verified request'})[c.state]);
       const body=node('div',null,'redact-body');
-      const notes=node('small',locked?'Protection is locked. You can add rules and strengthen checks.':'Select a protected route in the workstation deployment.');
-      body.append(status,notes,node('small','Secrets are always checked. Unsupported attachments and incomplete checks stop delivery.'));
-      if(c.route)body.append(row(node('span','Model route'),uiValue(c.route)),node('small','Model traffic only. Tool network access is separate.'));
+      const head=node('section',null,'redact-status');
+      head.dataset.mode=c.state;
+      status.setAttribute('role','status');
+      const warning=node('small');
+      warning.setAttribute('role','alert');
+      const confirmBox=node('div',null,'redact-confirm');
+      const switcher=button(locked?'Disable masking':'Enable masking',async()=>{
+        if(locked){confirmBox.hidden=false;cancel.focus();return}
+        await switchMode(true);
+      },error);
+      switcher.disabled=!c.canSwitch||(!locked&&!c.availableRoute);
+      const cancel=button('Cancel',()=>{confirmBox.hidden=true;switcher.focus()});
+      confirmBox.append(node('span','Disable masking for all accounts and workstations? Future messages will be sent without masking.'),
+        row(cancel,button('Confirm disable',()=>switchMode(false),error)));
+      confirmBox.hidden=true;
+      head.append(row(status,switcher));
+      if(c.route==='pending')head.append(node('small','Sign in to send protected messages.'));
+      else if(c.route||c.availableRoute)head.append(row(node('span','Model route'),uiValue(c.route||c.availableRoute)));
+      if(locked)head.append(node('small','Checking credentials is mandatory. Unsupported attachments and incomplete checks stop delivery.'),
+        node('small','Model traffic only. Tool network access is separate.'));
+      if(!locked&&!c.availableRoute)head.append(node('small','Sign in with ChatGPT or an API key to enable masking.'));
+      head.append(node('small','All accounts and workstations share this switch and these rules. Check history stays separate.'));
+      if(c.canSwitch)head.append(node('small','Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.'));
+      else if(c.valid&&locked)head.append(node('small','Deployment requires masking.'));
+      head.append(confirmBox,warning);
+      body.append(head);
+      async function switchMode(on){
+        if(switching||seq!==ticket||!panel.isConnected||(!on&&switcher.disabled))return;
+        switching=true;
+        confirmBox.hidden=true;
+        body.inert=true;
+        warning.textContent=t('Reconnecting to Codex…');
+        try{
+          const config={protection:on,login:c.login,...on?{}:{confirmOff:true}};
+          const response=await api.configure({entry},config,{requestId:crypto.randomUUID()});
+          if(response.receipt.outcome!=='committed'||!!response.snapshot.config.route!==on)throw Error();
+          if(ticket===seq)state.config.redaction=on;
+        }catch{
+          notify(t('Could not confirm the change. Check the current status and finish any running tasks before retrying.'));
+        }finally{
+          await catalog.refresh(true);
+          switching=false;
+          if(panel?.isConnected)await load();
+        }
+      }
       const toggle=(box,title,on,disabled=false)=>{
         const input=field(title,on,'checkbox');
         input.disabled=disabled;
@@ -137,8 +204,34 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       const result=node('div');
       result.setAttribute('role','status');
       let trial=0;
-      body.oninput=()=>{trial++;result.replaceChildren()};
+      body.oninput=e=>{
+        trial++;result.replaceChildren();
+        if(e.target!==sample){
+          dirty=()=>{
+            // Keep unsaved fields available for copying, but never apply
+            // index-based removals to a different version of the rule list.
+            head.dataset.mode='conflict';
+            const conflict=node('strong','Settings changed or disconnected. Copy any unsaved edits before reloading.');
+            conflict.setAttribute('role','alert');
+            if(catalog.entry)switcher.textContent=t(catalog.entry.operations.includes('checks')?'Disable masking':'Enable masking');
+            head.replaceChildren(conflict,switcher,button('Discard edits and reload',async()=>{
+              dirty=null;
+              await catalog.refresh(true);
+              await load();
+            },error));
+            for(const el of body.querySelectorAll('textarea,input'))el.readOnly=true;
+            for(const el of body.querySelectorAll('select,input[type=checkbox]'))el.disabled=true;
+            switcher.disabled=preview.disabled=save.disabled=true;
+            result.replaceChildren();
+            history.remove();
+          };
+          switcher.disabled=true;
+          confirmBox.hidden=true;
+          warning.textContent=t('Save your rule changes before switching.');
+        }
+      };
       const preview=button('Try masking',async()=>{
+        if(ticket!==seq)return;
         const id=++trial;
         result.replaceChildren();
         const r=await api.read(entry,'preview',{change:change(),text:sample.value});
@@ -149,15 +242,21 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         result.append(stats(r));
       },error);
       const save=button('Save masking rules',async()=>{
-        await api.configure({entry},change(),{requestId:crypto.randomUUID()});
-        notify(t('Masking rules saved'));
-        await catalog.refresh(true);
-        if(panel?.open)await load();
+        if(ticket!==seq)return;
+        body.inert=true;
+        try{
+          await api.configure({entry},change(),{requestId:crypto.randomUUID()});
+          notify(t('Masking rules saved'));
+          if(!body.isConnected)return;
+          dirty=null;
+          await catalog.refresh(true);
+          if(body.isConnected)await load();
+        }finally{body.inert=false}
       },error);
       const history=group('Check history');
       bindHistory(history,entry);
       body.append(personal,local,custom,block,node('strong','Test locally'),labeled(sample),row(preview,save),result,history);
-      panel.replaceChildren(panel.firstElementChild,body);
+      panel.replaceChildren(body);
     }
     // A disclosure belongs to exactly one render and loads only when
     // opened. Paging uses the last visible ID, never an offset that can
@@ -218,21 +317,17 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
     }
     catalog.subscribe(()=>{
       ticket++;
-      if(panel){
-        panel.hidden=!catalog.entry;
-        panel.open=false;
-        panel.replaceChildren(panel.firstElementChild);
-      }
+      // The switch can change from another tab before its notification arrives.
+      if(catalog.entry&&state.config)state.config.maskingControl=true;
+      if(catalog.entry&&state.config)state.config.redaction=catalog.entry.operations.includes('checks');
+      if(panel?.isConnected){if(dirty)dirty();else void load()}
       for(const el of document.querySelectorAll('#conversation .redact-checks'))el.remove();
       for(const el of document.querySelectorAll('#conversation [data-plugin-turn]'))schedule(el);
     });
-    return {userMessage:schedule,settings(){
-      panel=group('Privacy masking');
-      panel.id='redactSettings';panel.hidden=!catalog.entry;
-      panel.ontoggle=()=>{
-        if(panel.open)load().catch(error);
-        else {ticket++;panel.replaceChildren(panel.firstElementChild)}
-      };
+    return {userMessage:schedule,settingsPage:'redaction',settings(){
+      panel=node('div');
+      panel.id='redactSettings';
+      void load();
       return panel;
     }};
   }

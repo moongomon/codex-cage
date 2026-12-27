@@ -12,3 +12,11 @@
 .redact-checks{margin-top:8px;font-size:12px;text-align:start;max-width:100%}
 .redact-list{max-height:min(50vh,32rem);overflow:auto;overscroll-behavior:contain;min-width:0}
 .redact-checks>.tool-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+#redactSettings .redact-status{display:grid;gap:8px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:14px;padding:16px;min-width:0}
+#redactSettings .redact-status>.tool-row{justify-content:space-between;align-items:center}
+#redactSettings .redact-status small{line-height:1.55}
+#redactSettings .redact-status small:empty{display:none}
+#redactSettings .redact-status[data-mode=active] strong{color:light-dark(#167043,#6adfac)}
+#redactSettings .redact-status[data-mode=preview] button{background:var(--text);color:var(--bg)}
+#redactSettings .redact-confirm:not([hidden]){display:grid;gap:10px;padding-block:8px}
+#redactSettings .redact-confirm .tool-row{justify-content:flex-end}

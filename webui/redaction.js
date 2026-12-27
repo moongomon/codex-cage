@@ -1,3 +1,4 @@
+import {Database} from 'bun:sqlite';
 import {RedactionHistory,identifier} from './redaction-history.js';
 import {resolveLocalImage} from './image-service.js';
 import {closeSync,readFileSync,mkdirSync,lstatSync,renameSync,writeFileSync,openSync,fsyncSync,unlinkSync} from 'node:fs';
@@ -43,6 +44,75 @@ function atomic(path,text){
 const stamp=(route,raw)=>route+' '+createHash('sha256').update(raw).digest('hex');
 const present=path=>!!lstatSync(path,{throwIfNoEntry:false});
 
+// One versioned settings row for the whole deployment. SQLite serializes
+// first use and compares the complete previous value on each write. Keeping
+// an open file alone is insufficient if the volume is removed or replaced.
+class GlobalPolicy{
+  constructor(home){
+    mkdirSync(home,{recursive:true,mode:0o700});
+    this.marker=join(home,'initialized');
+    this.path=join(home,'settings.sqlite');
+    requireSafe(!present(this.marker)||present(this.path));
+    this.db=new Database(this.path,{create:true,strict:true});
+    this.file=lstatSync(this.path);
+    requireSafe(this.file.isFile());
+    this.db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
+    // Readers hold a rollback-journal lock through active model work.
+    // A process exit releases it, without a lease timeout or stale PID.
+    requireSafe(this.db.query('PRAGMA journal_mode').get().journal_mode==='delete');
+  }
+  value(){
+    const file=lstatSync(this.path);
+    requireSafe(file.dev===this.file.dev&&file.ino===this.file.ino);
+    return this.db.query('SELECT raw FROM settings WHERE id=1').get()?.raw;
+  }
+  hold(raw){
+    if(!this.reader){
+      const reader=new Database(this.path,{readonly:true});
+      try{
+        reader.exec('BEGIN');
+        requireSafe(reader.query('SELECT raw FROM settings WHERE id=1').get()?.raw===raw&&this.matches(raw));
+        this.reader=reader;
+      }catch(error){reader.close();throw error}
+    }
+  }
+  release(){
+    if(this.reader){this.reader.exec('ROLLBACK');this.reader.close()}
+    this.reader=null;
+  }
+  matches(raw){return !!raw&&this.value()===raw}
+  read(){
+    const raw=this.value();
+    const {mode,revision,policy}=JSON.parse(raw);
+    requireSafe(['preview','auto','api','chatgpt'].includes(mode)&&typeof revision==='string'&&revision.length===36);
+    return {raw,mode,revision,policy:validate(policy)};
+  }
+  initialize(policy,route){
+    const result=this.db.transaction(()=>{
+      if(!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()){
+        requireSafe(!present(this.marker));
+        this.db.exec('CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), raw TEXT NOT NULL)');
+        const raw=JSON.stringify({policy,mode:'preview',revision:randomUUID()});
+        this.db.query('INSERT INTO settings VALUES(1,?)').run(raw);
+      }
+      const row=this.read();
+      if(!present(this.marker))atomic(this.marker,'1');
+      if(!route||route===row.mode)return row;
+      requireSafe(['api','chatgpt'].includes(route)&&['preview','auto'].includes(row.mode));
+      return this.update(row.raw,row.policy,route);
+    }).immediate();
+    this.db.exec('PRAGMA busy_timeout=50');
+    return result;
+  }
+  update(previous,policy,mode=JSON.parse(previous).mode){
+    const revision=randomUUID();
+    const raw=JSON.stringify({policy,revision,mode});
+    requireSafe(this.matches(previous)&&this.db.query('UPDATE settings SET raw=? WHERE id=1 AND raw=?').run(raw,previous).changes===1);
+    return {policy,revision,mode,raw};
+  }
+  close(){this.release();this.db.close()}
+}
+
 // This guard lives in the host, not in the optional plugin lifecycle.
 // The deployment route is sticky. Neither a missing UI nor an empty
 // environment after a restart can disable an existing requirement.
@@ -54,11 +124,13 @@ export class Redaction{
   active=new Map();
 
   temporary=new Set();
-  constructor({codexHome,route='',binary,forward,models,uploadRoot}){
+  constructor({codexHome,route='',binary,forward,models,uploadRoot,settingsHome=process.env.CAGE_REDACTION_HOME}){
+    this.forward=forward;
     this.detectors=new Detectors(binary,models);
     this.uploadRoot=uploadRoot;
     this.home=codexHome;
-    this.dir=join(codexHome,'codex-cage','redaction');
+    this.historyDir=join(codexHome,'codex-cage','redaction');
+    this.dir=this.historyDir;
     this.file=join(this.dir,'policy.json');
     this.anchor=join(codexHome,'codex-cage','redaction.lock');
     this.marker=join(this.dir,'required');
@@ -66,27 +138,49 @@ export class Redaction{
     this.revision=randomUUID();
     this.route=route;
     try{
-      const exists=present(this.dir);
-      requireSafe(exists||!present(this.anchor));
-      if(exists){
-        const marker=readFileSync(this.marker,'utf8');
-        requireSafe(['preview','api','chatgpt'].includes(marker));
-        const pinned=marker==='preview'?'':marker;
-        if(pinned){requireSafe(!route||pinned===route);this.route=pinned}
-        this.raw=readFileSync(this.file,'utf8');
-        const data=JSON.parse(this.raw);
-        this.policy=validate(data.policy);
-        requireSafe(typeof data.revision==='string'&&data.revision.length===36);
-        this.revision=data.revision;
-        if(pinned)requireSafe(this.valid());
-        else{
-          requireSafe(!present(this.anchor));
-          if(route){
-            atomic(this.anchor,stamp(route,this.raw));
-            atomic(this.marker,route);
+      if(settingsHome){
+        // Only settings live on the shared volume. Authentication, receipts
+        // and replacement maps always belong to the current login.
+        this.shared=new GlobalPolicy(settingsHome);
+        const row=this.shared.initialize(this.policy,route);
+        this.retryLegacy=true;
+        this.loadGlobal(row);
+      }else{
+        const exists=present(this.dir);
+        requireSafe(exists||!present(this.anchor));
+        if(exists){
+          const marker=readFileSync(this.marker,'utf8');
+          // A WebUI choice can be changed explicitly. A deployment pin (including
+          // an older installation without a UI switch) can never be removed here.
+          this.manual=marker==='web';
+          const mode=this.manual?readFileSync(this.anchor,'utf8').split(' ')[0].slice(4):marker;
+          requireSafe(['preview','api','chatgpt'].includes(mode));
+          const pinned=mode==='preview'?'':mode;
+          if(pinned){requireSafe(!route||pinned===route);this.route=pinned}
+          this.raw=readFileSync(this.file,'utf8');
+          const data=JSON.parse(this.raw);
+          this.policy=validate(data.policy);
+          requireSafe(typeof data.revision==='string'&&data.revision.length===36);
+          this.revision=data.revision;
+          if(this.manual){
+            this.route=pinned;
+            requireSafe(this.valid());
+            if(route){
+              this.manual=false;
+              this.route=route;
+              atomic(this.anchor,stamp(route,this.raw));
+              atomic(this.marker,route);
+            }
+          }else if(pinned)requireSafe(this.valid());
+          else{
+            requireSafe(!present(this.anchor));
+            if(route){
+              atomic(this.anchor,stamp(route,this.raw));
+              atomic(this.marker,route);
+            }
           }
-        }
-      }else if(route)this.persist(this.policy,this.revision);
+        }else if(route)this.persist(this.policy,this.revision);
+      }
     }catch{this.invalid=true;this.route||='invalid'}
     if(this.route){
       this.gate=gateway(this,forward);
@@ -94,8 +188,59 @@ export class Redaction{
       this.paused=true;
     }
   }
+  loadGlobal(row){
+    this.checkLegacy(row);
+    this.raw=row.raw;
+    this.policy=row.policy;
+    this.revision=row.revision;
+    this.manual=row.mode==='auto'||row.mode==='preview';
+    this.route=row.mode==='preview'?'':row.mode==='auto'?this.login().route||'pending':row.mode;
+    this.retryLegacy=false;
+    this.invalid=false;
+  }
+  checkLegacy(row){
+    // Moving to the shared store must never discard a deployment pin.
+    const anchor=join(this.home,'codex-cage','redaction.lock');
+    const marker=join(this.historyDir,'required');
+    if(!present(anchor)&&!present(marker))return;
+    const pinned=readFileSync(marker,'utf8');
+    if(pinned==='preview'&&!present(anchor))return;
+    const raw=readFileSync(join(this.historyDir,'policy.json'),'utf8');
+    requireSafe(['api','chatgpt'].includes(pinned)&&pinned===row.mode&&
+      readFileSync(anchor,'utf8')===stamp(pinned,raw));
+    stronger(validate(JSON.parse(raw).policy),row.policy);
+  }
+  hold(){
+    requireSafe(this.valid());
+    this.shared?.hold(this.raw);
+  }
+  release(){this.shared?.release()}
+  refresh(transition=commit=>commit()){
+    if(!this.shared||this.closed||this.invalid&&!this.retryLegacy)return false;
+    if(this.shared.matches(this.raw)&&(!this.manual||!this.route||this.route===(this.login().route||'pending')))return false;
+    const row=this.shared.read();
+    const mode=row.mode==='auto'?this.login().route||'pending':row.mode==='preview'?'':row.mode;
+    if(this.raw===row.raw&&mode===this.route)return false;
+    this.checkLegacy(row);
+    if(!this.invalid&&mode===this.route){
+      this.loadGlobal(row);
+      this.epoch++;
+      this.paused=true;
+      this.detectors.close();
+      this.liveTerms.clear();
+    }else transition(()=>{
+      requireSafe(this.shared.matches(row.raw));
+      const next=mode?gateway(this,this.forward):null;
+      try{this.loadGlobal(row)}catch(e){next?.close();throw e}
+      this.reset();
+      this.gate?.close();
+      this.gate=next;
+      this.identity=this.principal();
+    });
+    return true;
+  }
   principal(){
-    if(!this.route)return null;
+    if(!this.route||this.route==='pending')return null;
     if(this.route==='chatgpt')return this.accountId;
     try{
       const key=JSON.parse(readFileSync(join(this.home,'auth.json'),'utf8')).OPENAI_API_KEY;
@@ -121,6 +266,14 @@ export class Redaction{
     catch{return null}
   }
   persist(policy,revision){
+    if(this.shared){
+      requireSafe(this.valid());
+      const saved=this.shared.update(this.raw,policy);
+      this.raw=saved.raw;
+      this.revision=saved.revision;
+      this.policy=policy;
+      return;
+    }
     if(!this.raw){
       mkdirSync(join(this.home,'codex-cage'),{recursive:true,mode:0o700});
       requireSafe(!present(this.anchor));
@@ -130,20 +283,79 @@ export class Redaction{
     const raw=JSON.stringify({policy,revision});
     // A torn pair must stop the next startup, never silently reinstall defaults.
     atomic(this.file,raw);
-    if(this.route)atomic(this.anchor,stamp(this.route,raw));
+    if(this.route||this.manual)atomic(this.anchor,this.seal(raw));
     this.raw=raw;this.policy=policy;this.revision=revision;
+  }
+  seal(raw){
+    return stamp(this.manual?'web:'+(this.route||'preview'):this.route,raw);
   }
   valid(){
     try{
+      if(this.shared)return !this.invalid&&this.shared.matches(this.raw);
       return !this.invalid&&(!this.route||['api','chatgpt'].includes(this.route))&&
-        (this.route?readFileSync(this.anchor,'utf8')===stamp(this.route,this.raw):!present(this.anchor))&&
-        (!this.raw?!present(this.dir):readFileSync(this.marker,'utf8')===(this.route||'preview')&&readFileSync(this.file,'utf8')===this.raw);
+        (this.route||this.manual?readFileSync(this.anchor,'utf8')===this.seal(this.raw):!present(this.anchor))&&
+        (!this.raw?!present(this.dir):readFileSync(this.marker,'utf8')===(this.manual?'web':this.route||'preview')&&readFileSync(this.file,'utf8')===this.raw);
     }catch{return false}
+  }
+  login(){
+    // Bind the control to the displayed account, without publishing identifiers.
+    let route='',identity;
+    try{
+      const auth=JSON.parse(readFileSync(join(this.home,'auth.json'),'utf8'));
+      const key=auth.OPENAI_API_KEY,t=auth.tokens;
+      const usable=v=>typeof v==='string'&&v.length>0&&!/\s/.test(v);
+      const api=usable(key),chat=usable(t?.access_token)&&usable(t?.account_id);
+      if(chat&&!api){route='chatgpt';identity=t.account_id}
+      if(api&&!chat){route='api';identity=createHash('sha256').update(key).digest('hex')}
+    }catch{}
+    if(!this.loginState||this.loginState.route!==route||this.loginState.identity!==identity)
+      this.loginState={route,identity,id:randomUUID()};
+    return this.loginState;
+  }
+  async setProtection(config,current,transition=commit=>commit()){
+    const {protection:on,login,confirmOff}=config;
+    const account=this.login();
+    const allowed=()=>{
+      current();
+      requireSafe(!this.closed&&this.valid()&&this.login()===account&&login===account.id&&
+        (on===true?!this.route&&!!account.route&&confirmOff===undefined:
+          on===false&&confirmOff===true&&this.manual&&!!this.route));
+    };
+    requireSafe(keys(config,['protection','login','confirmOff']));
+    allowed();
+    if(on)await this.detectors.inspect(null,'',this.policy);
+    allowed();
+    return transition(()=>{
+      allowed();
+      // Publishing the choice is synchronous. The native bridge must remain
+      // fenced until the previous provider has exited, including on disable.
+      const route=on?account.route:'';
+      const next=on?gateway(this,this.forward):null;
+      try{
+        // Rotate the bound revision on *every* transition. An older
+        // disabled seal must not match after re-enabling the same rules.
+        if(this.shared)this.loadGlobal(this.shared.update(this.raw,this.policy,on?'auto':'preview'));
+        else{
+          this.persist(this.policy,randomUUID());
+          atomic(this.anchor,stamp('web:'+(route||'preview'),this.raw));
+          if(!this.manual)atomic(this.marker,'web');
+        }
+      }catch(e){next?.close();throw e}
+      this.reset();
+      this.gate?.close();
+      this.gate=next;
+      this.manual=true;
+      this.route=route;
+      this.identity=this.principal();
+    });
   }
   publicConfig(){
     const {words,rules,...policy}=this.policy;
-    return {policy,wordCount:words.length,rules:rules.map(({kind,prefix})=>({kind,type:prefix?'prefix':'regex'})),
-      route:this.route||null,state:!this.valid()?'paused':!this.route?'preview':this.paused?'paused':'active'};
+    const login=this.login();
+    const valid=this.valid();
+    return {valid,login:login.id,availableRoute:login.route||null,canSwitch:valid&&(!this.route||!!this.manual),
+      policy,wordCount:words.length,rules:rules.map(({kind,prefix})=>({kind,type:prefix?'prefix':'regex'})),
+      route:this.route||null,state:!valid?'paused':!this.route?'preview':this.paused?'paused':'active'};
   }
   draft(change){
     const {addWords=[],addRules=[],removeWords=[],removeRules=[],...patch}=change;
@@ -161,6 +373,9 @@ export class Redaction{
     requireSafe(generation===this.generation&&(!this.route||this.principal()===this.identity)&&this.revision===revision&&this.valid()&&!this.closed);
     this.persist(policy,randomUUID());
     this.epoch++;
+    this.paused=true;
+    this.detectors.close();
+    this.liveTerms.clear();
   }
   async preview(change,text){
     requireSafe(typeof text==='string'&&text.length<=32000);
@@ -168,11 +383,12 @@ export class Redaction{
     return {...result.stats,text:result.bytes===null?null:JSON.parse(result.bytes)};
   }
   current(r){
-    return this.valid()&&this.identity===this.principal()&&r.epoch===this.epoch&&performance.now()<r.deadline&&r.bytes!=null;
+    return !this.closed&&this.valid()&&this.identity===this.principal()&&r.epoch===this.epoch&&performance.now()<r.deadline&&r.bytes!=null;
   }
   archive(){
     requireSafe(!this.closed&&this.identity&&this.identity===this.principal());
-    return this.log??=new RedactionHistory(join(this.dir,'checks.sqlite'),this.route,this.identity);
+    if(this.shared&&!this.log)mkdirSync(this.historyDir,{recursive:true,mode:0o700});
+    return this.log??=new RedactionHistory(join(this.historyDir,'checks.sqlite'),this.route,this.identity);
   }
   records(input={}){
     if(!this.route||!this.identity)return {rows:[],next:null};
@@ -212,7 +428,7 @@ export class Redaction{
     const turn=options.turn??(stage==='outbound'?this.active.get(thread):null);
     const start=performance.now(),epoch=this.epoch,deadline=start+budget(this.policy,stage)+1000;
     try{
-      requireSafe(this.valid()&&this.gate&&!this.closed);
+      requireSafe(this.valid()&&this.gate&&this.route!=='pending'&&!this.closed);
       let result;
       try{result=await this.detectors.inspect(thread,value,this.policy,stage)}
       catch{result={bytes:null,stats:{blocked:true,failed:true}}}
@@ -288,5 +504,29 @@ export class Redaction{
     this.epoch++;this.active.clear();this.temporary.clear();this.detectors.close();
     this.log?.close();this.log=null;this.liveTerms.clear();this.generation=randomUUID();this.paused=true;
   }
-  close(){this.closed=true;this.reset();this.gate?.close()}
+  close(){this.closed=true;this.reset();this.gate?.close();this.shared?.close()}
+}
+
+// The start reply can precede turn/started or even arrive after completion.
+// Keep the provider pinned from dispatch through the terminal event in both
+// orders. Retain early completions only for starts still awaiting a reply.
+export class ProviderTurns{
+  pending=new Set();
+  running=new Set();
+  get busy(){return this.running.size>0||this.pending.size>0}
+  begin(method){
+    if(!['turn/start','thread/queue/start','review/start'].includes(method))return;
+    const early=new Set();
+    this.pending.add(early);
+    return turn=>{
+      if(!this.pending.delete(early)||!turn?.id||early.has(turn.id))return;
+      if(!['completed','interrupted','failed'].includes(turn.status))this.running.add(turn.id);
+    };
+  }
+  completed(id){
+    if(!id)return;
+    this.running.delete(id);
+    for(const early of this.pending)early.add(id);
+  }
+  reset(){this.running.clear();this.pending.clear()}
 }

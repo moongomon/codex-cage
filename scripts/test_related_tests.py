@@ -25,6 +25,7 @@ class Selection(unittest.TestCase):
     def test_redaction_engine_runs_in_all_three_matrix_groups(self):
         import ci_groups
         for path in ("webui/plugins/redact/engine/models.go", "webui/redaction-gateway.js",
+                     "webui/public/browser-plugins.js", "webui/public/index.html", "scripts/accounts.py",
                      "webui/redaction-history.js", "webui/tests/resilience/redaction.test.js"):
             for level in ("related", "browser", "resilience"):
                 self.assertEqual(self.commands(path, level=level)[0], "bun run build:redact")

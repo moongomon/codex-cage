@@ -2,21 +2,32 @@
 
 [简体中文](redaction.md) | [Plugin API](README.en.md)
 
-**The first launch defaults to preview only. Live messages still follow the original path.** Open Privacy masking in Settings and try fictional data. Preview runs on the workstation without calling the upstream model or adding samples to drafts or check history. Saving rules changes configuration only. Select a route at deployment to enable protection.
+**The first launch defaults to preview only. Live messages still follow the original path.** Open Privacy masking in Settings and try fictional data. Preview runs on the workstation without calling the upstream model or adding samples to drafts or check history. Saving rules changes configuration only.
 
 ## Enable and verify
 
 1. For a source checkout, run `bun run build:redact` in `webui` with Bun and Go 1.26.8 or a compatible later version. Both Dockerfiles include this step. The detector uses [Magpie v0.1.7099](https://github.com/yetone/magpie/tree/v0.1.7099/internal/redact) under the [MIT license](../../webui/plugins/redact/MAGPIE-LICENSE).
 2. Choose categories, block actions and optional detectors in preview. Add up to 256 terms, one per line, each 3 to 512 bytes long. Add up to 32 prefix or RE2 rules. A prefix must be followed by at least eight letters, digits, underscores or hyphens. A regex with captures uses its first group. Try a fictional term such as “Fog Harbor” and check for a `{{TERM_…}}` replacement. Keep credentials out of the term list.
-3. Set one of the values below in the workstation environment or Compose `.env` and recreate the relevant services. In account mode, update the hub and workers together. Each account needs its own Codex home with current credentials in `auth.json`. The deployment uses one route type with separate workstation policies.
+3. Sign in with ChatGPT or an API key. Save rule changes and finish tasks, temporary chats and queues across all accounts. In **Settings → Privacy masking**, next to **General**, choose **Enable masking**. Workstations reconnect to Codex using each login’s own route. A workstation without a usable login must sign in before sending.
 4. Send the fictional term in a fresh chat. Expand **Masking checks** below your message and inspect **Before Codex** and **Before the model**. The second check may see only a placeholder and report zero matches. Settings shows a pending or paused state until the first successful outbound check. Testing used isolated mock upstreams. Verify login, model selection, tools and quota behavior on a test workstation before production use.
+
+## Shared settings and deployment locks
+
+One deployment shares the switch, categories, terms, rules, detectors and block actions across existing and new accounts. The login, checks and placeholder mapping stay separate. To turn off WebUI protection, select **Disable masking** and confirm for all workstations. If a save or switch is unconfirmed, reread the settings before retrying. Concurrent writes based on an older revision are rejected.
+
+Account mode mounts the same persistent `masking-settings` volume on the hub and every worker. Upgrade them together. For a manual multi-process deployment set `CAGE_REDACTION_HOME` to the same writable local directory with SQLite file locking on every instance. Preserve `settings.sqlite` and `initialized`. Single-workstation installations use `$CODEX_HOME/codex-cage/redaction/` and the adjacent `redaction.lock`.
+
+Older private term lists are never published automatically. Review the old `policy.json` locally and enter only rules intended for all accounts. An existing deployment lock blocks that worker until the shared route and checks satisfy its requirements.
+
+For an administrator-enforced route, set one of these values in the environment or Compose `.env` and recreate the services. The WebUI cannot disable this protection.
+
 
 | Environment setting | Fixed upstream |
 | --- | --- |
 | `CAGE_REDACTION=chatgpt` | Codex Responses using ChatGPT login |
 | `CAGE_REDACTION=api` | Responses using an OpenAI API key |
 
-**The protection requirement survives restarts.** Configuration lives under `$CODEX_HOME/codex-cage/redaction/` with a sibling `redaction.lock` binding the route and policy digest. The default Codex home is `~/.codex`. Removing the environment variable or the UI, or rolling back one file, cannot disable protection. Once enabled, changes must preserve or strengthen the policy. Mismatched files stop delivery. Restore the complete matching set and restart. The plugin cannot detect removal or rollback of all protection files together. Do not rely on a whole-home rollback, an empty volume or an earlier workstation release for safe recovery.
+**Deployment locks survive restarts.** Removing the environment variable or UI does not release the lock. While protected, rule changes may only maintain or strengthen checks. Restore a consistent backup if files are damaged. An empty replacement volume or rollback of the entire store cannot be detected reliably.
 
 ## Optional local models and images
 

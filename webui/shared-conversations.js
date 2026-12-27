@@ -772,7 +772,41 @@ export class Conversations {
     return snapshot;
   }
 
-  async startSharedTurn(target,p) {
+  // A handoff can outlive its caller. Pin the global policy until both
+  // workers finish and also check older workers with local deployment locks.
+  privacyChanges=new Set();
+  handoffs=new Map();
+  async startSharedTurn(target,p){
+    if(this.privacy){
+      this.privacy.hold();
+      try{
+        this.transfers=(this.transfers||0)+1;
+        return await this.checkedTransfer(target,p);
+      }finally{if(!--this.transfers)this.privacy.release()}
+    }
+    return this.checkedTransfer(target,p);
+  }
+  async checkedTransfer(target,p){
+    if(!this.gatewayPlugins?.live.has('cage.redact'))return this.transferTurn(target,p);
+    const source=this.source(target,p.owner);
+    const pair=[source,target];
+    if(pair.some(w=>this.privacyChanges.has(w.id)))throw Error(busy);
+    for(const w of pair)this.handoffs.set(w.id,(this.handoffs.get(w.id)||0)+1);
+    try{
+      const states=await Promise.all(pair.map(w=>this.call(w,'host/cagePlugins',
+        {apiVersion:1,id:'cage.redact',action:'get'})));
+      if(states.some(x=>x?.snapshot?.config?.state!=='preview'||x.snapshot.config.route))
+        throw Error('Privacy check failed. Sending paused.');
+      return await this.transferTurn(target,p);
+    }finally{
+      for(const w of pair){
+        const count=this.handoffs.get(w.id)-1;
+        if(count)this.handoffs.set(w.id,count);
+        else this.handoffs.delete(w.id);
+      }
+    }
+  }
+  async transferTurn(target,p) {
     // No history or attachments may cross stations without an equivalent
     // policy binding. Hold the handoff before the first transfer.
     if(this.protectedRoute)throw Error('Privacy check failed. Sending paused.');
@@ -945,7 +979,14 @@ export class Conversations {
       let result;
       if(typeof method!=='string')throw Error('Invalid RPC');
       if(method.startsWith('cage/') && !profile.shared)throw method==='cage/list'?profilesChanged():Error('该账号使用独立工作区。');
-      if(method==='cage/autoContinue')result=await this.auto.configure(profile,params);
+      if(pluginRequest&&params.id==='cage.redact'&&params.action==='configure'&&
+          params.config&&Object.hasOwn(params.config,'protection')){
+        if(this.handoffs.has(profile.id)||this.privacyChanges.has(profile.id))throw Error(busy);
+        this.privacyChanges.add(profile.id);
+        try{result=await this.call(profile,method,params)}
+        finally{this.privacyChanges.delete(profile.id)}
+      }
+      else if(method==='cage/autoContinue')result=await this.auto.configure(profile,params);
       else if(method==='cage/list')result=params.searchKey?await this.sharedSearch(profile,params,partial):await this.list(profile,params,null,partial);
       else if(method==='cage/search/cancel')result=await this.cancelSearch(this.searches.get(JSON.stringify([profile.id,params.requestId])));
       else if(method==='cage/compose')result=await this.compose(profile,params);

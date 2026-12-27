@@ -41,7 +41,7 @@ RUN set -eux; \
 COPY --chmod=755 scripts/network-retry.sh /usr/local/bin/cage-retry
 RUN --mount=type=cache,id=cage-npm,target=/root/.npm,sharing=locked \
     cage-retry npm install -g node-gyp@13.2.0 --cache /root/.npm --prefix /usr/local --prefer-offline --no-audit --no-fund
-RUN mkdir -p /app && chown 1001:1001 /app
+RUN mkdir -p /app /var/lib/cage-masking && chown 1001:1001 /app /var/lib/cage-masking
 WORKDIR /app
 
 FROM base AS dependencies

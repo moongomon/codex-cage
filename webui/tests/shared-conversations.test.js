@@ -908,3 +908,50 @@ test('compose checks a foreign text revision without exposing the transcript or 
     await expect(service.compose(b,{threadId:'one',owner:'a'})).rejects.toThrow();
   }finally{service.db.close()}
 });
+
+test('handoffs hold global masking settings across both worker checks and transfer, including lost replies',async()=>{
+  const {service,worker,calls,threads}=fixture();
+  const plugin='cage.redact',gate=Promise.withResolvers(),checking=Promise.withResolvers();
+  service.gatewayPlugins={live:new Map([[plugin,{}]])};
+  let held=false,mode='active',writes=0;
+  service.privacy={hold(){expect(held).toBe(false);held=true},release(){held=false}};
+  const toggle=profile=>service.dispatch(profile,{id:3,method:'host/cagePlugins',params:{
+    id:plugin,apiVersion:1,action:'configure',config:{protection:true}}});
+  service.call=async(profile,method,params)=>{
+    if(method==='host/cagePlugins'){
+      if(params.action==='configure'){writes++;return {}}
+      expect(held).toBe(true);
+      if(profile===a){
+        checking.resolve();
+        await gate.promise;
+        if(mode==='lost')throw Error('offline');
+        if(mode==='active')return {snapshot:{config:{state:'active',route:'api'}}};
+      }
+      return {snapshot:{config:{state:'preview',route:null}}};
+    }
+    if(method==='turn/start'||method==='thread/start')expect(held).toBe(true);
+    return worker(profile,method,params);
+  };
+  try{
+    const original=await read(service);
+    const handoff=send(service,b,original);
+    await checking.promise;
+    expect(held).toBe(true);
+    for(const profile of [a,b])expect((await toggle(profile)).type).toBe('rpc/error');
+    expect(writes).toBe(0);
+    gate.resolve();
+    expect((await handoff).type).toBe('rpc/error');
+    expect(held).toBe(false);
+    mode='lost';
+    expect((await send(service,b,original)).type).toBe('rpc/error');
+    expect(held).toBe(false);
+    expect(threads.size).toBe(1);
+    expect(calls.some(c=>c.method==='turn/start')).toBe(false);
+    mode='preview';
+    expect((await send(service,b,original)).type).toBe('rpc/result');
+    expect(held).toBe(false);
+    expect(calls.filter(c=>c.method==='turn/start')).toHaveLength(1);
+    expect((await toggle(a)).type).toBe('rpc/result');
+    expect(writes).toBe(1);
+  }finally{gate.resolve();service.db.close()}
+});

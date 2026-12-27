@@ -9,14 +9,23 @@ import {ExpectedRejection} from './fixture-outcomes.mjs';
 import {withPanel} from './panel-fixture.mjs';
 
 const home=mkdtempSync(join(tmpdir(),'privacy-panel-'));
-const redaction=new Redaction({codexHome:home});
+writeFileSync(join(home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'synthetic'}));
+const redaction=new Redaction({codexHome:home,settingsHome:join(home,'global')});
 const host=new WorkstationPlugins({redaction},[redactBundle]);
 try{
-  await withPanel((m,p)=>m==='host/cagePlugins'?host.rpc(p):undefined,async(page,calls)=>{
+  await withPanel((m,p)=>m==='host/cagePlugins'?host.rpc(p):undefined,async(page,calls,push)=>{
     await page.selectOption('#languageSelect','en',{force:true});
     await page.keyboard.press('Control+Shift+u');
     const panel=page.locator('#redactSettings');
-    await panel.getByText('Privacy masking',{exact:true}).click();
+    assert.equal(await page.locator('#generalPreferences #redactSettings').count(),0);
+    const nav=page.locator('[data-settings-page="redaction"]');
+    await page.locator('#settingsSearch').fill('masking');
+    await nav.click();
+    assert.equal(new URL(page.url()).pathname,'/settings/redaction');
+    await panel.getByText('Preview only. Messages are not protected.',{exact:true}).waitFor();
+    assert(!(await panel.innerText()).includes('Unsupported attachments'));
+    assert.match(await panel.innerText(),/All accounts and workstations share/);
+    assert(await panel.getByRole('button',{name:'Enable masking'}).isEnabled());
     const sample=panel.getByLabel('Sample text',{exact:true});
     await sample.fill('clean');
     const run=panel.getByRole('button',{name:'Try masking'});
@@ -31,10 +40,23 @@ try{
     assert(!(await panel.locator('pre').innerText()).includes('SyntheticHarbor888'));
     assert.equal(await panel.locator('pre bdi[data-i18n-ignore]').count(),1);
     await panel.getByRole('button',{name:'Save masking rules'}).click();
-    await page.waitForFunction(()=>!document.querySelector('#redactSettings').open);
+    await page.waitForFunction(()=>document.querySelector('#redactSettings data')?.textContent==='1');
+    assert.equal(redaction.route,'');
+    await panel.getByRole('button',{name:'Enable masking'}).click();
+    await panel.getByRole('button',{name:'Disable masking'}).waitFor();
+    assert.equal(redaction.route,'api');
+    redaction.opened({id:'sample',ephemeral:false});
+    assert(!JSON.stringify(await redaction.prepare({method:'turn/start',params:{threadId:'sample',input:[{type:'text',text:'SyntheticHarbor888'}]}})).includes('SyntheticHarbor888'));
     await page.selectOption('#languageSelect','zh-CN',{force:true});
     await page.setViewportSize({width:375,height:812});
-    await panel.getByText('隐私脱敏',{exact:true}).click();
+    await panel.getByRole('button',{name:'关闭脱敏保护'}).click();
+    assert.match(await panel.innerText(),/关闭所有账号和工作站的保护/);
+    await panel.getByRole('button',{name:'取消',exact:true}).click();
+    assert.equal(redaction.route,'api');
+    await panel.getByRole('button',{name:'关闭脱敏保护'}).click();
+    await panel.getByRole('button',{name:'确认关闭'}).click();
+    await panel.getByRole('button',{name:'开启脱敏保护'}).waitFor();
+    assert.equal(redaction.route,'');
     await panel.getByText('自定义识别',{exact:true}).click();
     assert.equal(await panel.locator('data').first().innerText(),'1');
     assert.equal(await panel.locator('textarea').first().inputValue(),'');
@@ -44,6 +66,22 @@ try{
     await panel.getByText('请求已阻止',{exact:true}).waitFor();
     assert.equal(await panel.locator('pre').count(),0);
     assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    const draft=panel.locator('textarea').first();
+    await draft.fill('UnsavedExample');
+    const peer=new Redaction({codexHome:join(home,'peer'),settingsHome:join(home,'global')});
+    try{
+      await peer.save({addWords:['SecondExample']},peer.revision);
+      assert(redaction.refresh());
+      push('host/cagePlugins/changed',{apiVersion:1,id:'cage.redact'});
+      const reload=panel.getByRole('button',{name:'放弃修改并重新加载'});
+      await reload.waitFor();
+      assert.equal(await draft.inputValue(),'UnsavedExample');
+      assert(await panel.getByRole('button',{name:'保存脱敏规则'}).isDisabled());
+      await reload.click();
+      await page.waitForFunction(()=>document.querySelector('#redactSettings data')?.textContent==='2');
+      assert.equal(peer.revision,redaction.revision);
+      assert(!redaction.policy.words.includes('UnsavedExample'));
+    }finally{peer.close()}
     assert(!calls.some(c=>c.method==='turn/start'||c.method==='turn/steer'));
   });
   console.log('Privacy settings preview, save, local-only rules and block passed');
@@ -143,7 +181,10 @@ try{
     await live.locator('summary').click();
     await page.keyboard.press('Control+Shift+u');
     const panel=page.locator('#redactSettings');
-    await panel.getByText('隐私脱敏',{exact:true}).click();
+    await page.locator('.settings-page:not([hidden]) .settings-mobile-back').click();
+    await page.locator('[data-settings-page="redaction"]').click();
+    await panel.getByText('部署配置要求开启保护。').waitFor();
+    assert(await panel.getByRole('button',{name:'关闭脱敏保护'}).isDisabled());
     await panel.getByText('检查记录',{exact:true}).click();
     await panel.getByText('更早的记录').click();
     await panel.getByText('较新的记录').waitFor();
