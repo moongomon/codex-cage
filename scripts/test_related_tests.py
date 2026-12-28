@@ -26,7 +26,8 @@ class Selection(unittest.TestCase):
         import ci_groups
         for path in ("webui/plugins/redact/engine/models.go", "webui/redaction-gateway.js",
                      "webui/public/browser-plugins.js", "webui/public/index.html", "scripts/accounts.py",
-                     "webui/redaction-history.js", "webui/tests/resilience/redaction.test.js"):
+                     "webui/redaction-history.js", "webui/redaction-fields.js",
+                     "webui/tests/redaction.test.js", "webui/tests/resilience/redaction.test.js"):
             for level in ("related", "browser", "resilience"):
                 self.assertEqual(self.commands(path, level=level)[0], "bun run build:redact")
             jobs = ci_groups.partition(selector.plan([path], [], ci=True))

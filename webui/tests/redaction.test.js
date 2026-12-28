@@ -507,3 +507,47 @@ test('segmented tool results inspect quoted code without treating source as an a
     assert.equal((await send(safe)).status,200);
   }
 }),15000);
+
+test('escaped terminal output inside a JSON result survives tool history and follow-up turns',()=>fixture(async({host,send,calls})=>{
+  await host.save({addWords:[term,'demo-unit','demo unit']},host.revision);
+  const envelope=output=>JSON.stringify({chunk_id:'example',exit_code:0,output});
+  const result=envelope(String.raw`mount\x2ddata\x40demo.service \u001b[0m`);
+  const parts=(...texts)=>texts.map(text=>({type:'input_text',text}));
+  for(const type of ['custom_tool_call_output','function_call_output']){
+    const replay=output=>{
+      const body=message('Continue');
+      body.input.unshift({type,call_id:'sample',output});
+      return body;
+    };
+    const safe=replay(parts('Result:\n',result));
+    for(const body of [safe,replay(result),replay(parts(result)),safe]){
+      const before=calls.length;
+      assert.equal((await send(body)).status,200);
+      assert.equal(calls.length,before+1);
+      assert.deepEqual(JSON.parse(calls.at(-1).body),body);
+    }
+    const before=calls.length;
+    for(const output of [
+      parts('Result:\n',envelope(String.raw`\x53yntheticHarbor888`)),
+      parts('Synthetic',envelope('\x00Harbor888')),
+      parts(envelope('Synthetic\x1f'),envelope('Harbor888')),
+      parts('Synthetic',envelope(String.raw`\x48arbor888`)),
+      parts(envelope('Synthetic\x1b[31m'),envelope('Harbor888')),
+      parts(String.raw`\x5`,envelope('3yntheticHarbor888')),
+      parts(envelope(String.raw`\x5cx53yntheticHarbor888`)),
+      parts(envelope(String.raw`\uD800`)),
+      parts(JSON.stringify({other:String.raw`\x2d`,output:'ok'})),
+      parts(String.raw`{"output":"one","output":"two\\x2d"}`)
+    ])assert.equal((await send(replay(output))).status,403);
+    assert.equal(calls.length,before);
+    for(const text of [String.raw`demo\x2dunit`,String.raw`demo\x20unit`])
+      assert.equal((await send(replay(text))).status,403);
+    assert.equal(calls.length,before);
+    const masked=replay(parts('Result:\n',JSON.stringify({output:String.raw`unit\x2dname`,password:'fictionalValue'})));
+    assert.equal((await send(masked)).status,200);
+    const sent=JSON.parse(JSON.parse(calls.at(-1).body).input[0].output[1].text);
+    assert.equal(sent.output,String.raw`unit\x2dname`);
+    assert.match(sent.password,/^\{\{[A-Z_]+_[a-z2-7]{8}\}\}$/);
+    assert(!JSON.stringify(host.history).includes('fictionalValue'));
+  }
+}),15000);

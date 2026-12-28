@@ -162,25 +162,33 @@ export function fields(value,ocr=false){
     return index;
   }
   // Codex returns terminal output as a list of input_text parts too.
-  // Only that exact output shape gets the additional interpretations.
+  // Only actual tool results may introduce a serialized terminal transcript.
+  const toolResults=new WeakSet(),transcripts=new WeakSet();
   const outputParts=new WeakSet();
   const outputLists=new WeakSet();
   for(const call of Array.isArray(root.value?.input)?root.value.input:[]){
-    if(!['function_call_output','custom_tool_call_output'].includes(call?.type)||
-        !Array.isArray(call.output)||!call.output.every(p=>p?.type==='input_text'&&typeof p.text==='string'))continue;
+    if(!['function_call_output','custom_tool_call_output'].includes(call?.type))continue;
+    toolResults.add(call);
+    if(!Array.isArray(call.output)||!call.output.every(p=>p?.type==='input_text'&&typeof p.text==='string'))continue;
     outputLists.add(call.output);
     for(const part of call.output)outputParts.add(part);
   }
-  const terminalControl=/[\x1b\x9b]/;
-  function probeEscapes(text,parts){
+  // JSON.parse can also materialize embedded controls (including NUL).
+  // Ordinary tabs and line endings alone do not indicate terminal escapes.
+  const terminalControl=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+  function probeEscapes(text,parts,scalarOutput=false){
     const pattern=/\\+(?:u([\da-f]{4})|x([\da-f]{2}))?/gi;
     const decoded=text.replace(pattern,(raw,u,x)=>{
       if(!u&&!x)return raw;
       const code=Number.parseInt(u||x,16);
       // Tool output can quote code examples. Never expand a second layer,
       // arbitrary byte strings or malformed Unicode.
-      requireSafe(code<32||parts&&code<=159&&code!==92);
-      return String.fromCharCode(code);
+      const char=String.fromCharCode(code);
+      // Scalar results also carry escaped spaces and punctuation in systemd unit
+      // names. Keep encoded letters and bytes restricted to text parts.
+      const separator=scalarOutput&&code>=32&&code<=126&&!/[a-z0-9]/i.test(char);
+      requireSafe(code!==92&&(code<32||parts&&code<=159||separator));
+      return char;
     });
     const plain=s=>s.replace(/[\x00-\x1f\x7f-\x9f]/g,'');
     const probes=new Set([decoded,plain(decoded),plain(stripVTControlCharacters(decoded))]);
@@ -208,6 +216,8 @@ export function fields(value,ocr=false){
           parent[key]=s.slice(prefix.length);
         });
       }
+      const part=key==='text'&&outputParts.has(parent);
+      const result=key==='output'&&toolResults.has(parent);
       if(/^[\[{"]/.test(item.trimStart())&&item.trim().length>1){
         let parsed;
         try{parsed=JSON.parse(item)}catch{}
@@ -216,26 +226,30 @@ export function fields(value,ocr=false){
           if(typeof parsed!=='string')uniqueKeys(item);
           const first=texts.length;
           const nested={value:parsed};
-          walk(nested,'value',depth+1,true,keep);
+          // exec_command returns JSON alongside the tool's text header.
+          // Keep inspecting every field, but join only the output string
+          // with its neighbouring parts, never metadata or arbitrary JSON.
+          if((part||result)&&object(parsed)&&typeof parsed.output==='string')
+            transcripts.add(parsed);
+          const segment=walk(nested,'value',depth+1,true,keep);
           const last=texts.length;
           finish.push(values=>{
             if(values.slice(first,last).some((s,i)=>s!==texts[first+i]))parent[key]=JSON.stringify(nested.value);
           });
+          if(transcripts.has(parsed))return segment;
           return;
         }
       }
       // Tool transcripts can contain literal terminal escapes. Check both
       // interpretations and the text joined across controls. Fixed probes
       // reject any match that would need rewriting in the decoded form.
-      const part=key==='text'&&outputParts.has(parent);
-      if(escapedCode.test(item)||part&&terminalControl.test(item)){
-        const scalar=business?key==='cmd':
-          parent.type==='custom_tool_call'&&key==='input'||
-          ['function_call_output','custom_tool_call_output'].includes(parent.type)&&key==='output';
-        requireSafe(sourceKind==='tool'&&!schema&&(scalar||part));
-        probeEscapes(item,part);
+      const terminal=part||key==='output'&&transcripts.has(parent);
+      if(escapedCode.test(item)||(terminal||result)&&terminalControl.test(item)){
+        const command=business?key==='cmd':parent.type==='custom_tool_call'&&key==='input';
+        requireSafe(sourceKind==='tool'&&!schema&&(command||result||terminal));
+        probeEscapes(item,terminal,result);
       }
-      return add(item,keep,s=>{parent[key]=s},part);
+      return add(item,keep,s=>{parent[key]=s},terminal);
     }
     requireSafe(!sensitive||item==null||typeof item==='object');
     if(typeof item==='number'){
@@ -272,7 +286,7 @@ export function fields(value,ocr=false){
       }
       const index=walk(item,k,depth+1,business,keep,secret,definition);
       sourceKind=previous;
-      if(index!=null&&(array||k==='text'))segments.push(index);
+      if(index!=null&&(array||(transcripts.has(item)?k==='output':k==='text')))segments.push(index);
     }
     if(outputLists.has(item)&&item.length>1){
       const raw=item.map(part=>part.text).join('');

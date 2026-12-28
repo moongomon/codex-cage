@@ -462,3 +462,51 @@ generated('tool text cannot hide a term at a generated output or terminal bounda
       check(split>cut&&split<cut+escape.length);
     }finally{detector.close()}
   });
+
+const terminalResult=(type,output)=>({model:'sample',input:[{type,call_id:'example',output}]});
+const terminalParts=(...texts)=>texts.map(text=>({type:'input_text',text}));
+
+rules('escaped unit names stay intact only in inspected terminal output',async()=>{
+  const d=new Detectors();
+  try{
+    for(const [type,shape,escape] of matrix(['function_call_output','custom_tool_call_output'],
+      ['scalar','json','parts','metadata'],[String.raw`\x2d`,String.raw`\x40`,String.raw`\u002D`,String.raw`\x20`])){
+      const output='demo'+escape+'volume.mount';
+      const json=JSON.stringify({output});
+      const body=terminalResult(type,{scalar:output,json,parts:terminalParts('status\n',json),
+        metadata:terminalParts(JSON.stringify({output:'ok',note:output}))}[shape]);
+      const inspect=()=>d.inspect('one',body,{},'outbound');
+      if(shape==='metadata')await check.rejects(inspect,{code:'redaction_stopped'});
+      else check.deepEqual(JSON.parse((await inspect()).bytes),body);
+    }
+  }finally{d.close()}
+});
+
+generated('JSON terminal escapes cannot conceal a term at any output boundary',
+  fc.tuple(fc.integer({min:1,max:15}),fc.boolean(),fc.boolean(),
+    fc.constantFrom(String.raw`\x1b`,String.raw`\u001b[31m`,'\x1b[31m')),
+  async([cut,left,right,escape])=>{
+    const d=new Detectors(),word='MarshmallowFjord';
+    const part=(output,wrap)=>wrap?JSON.stringify({output}):output;
+    const output=terminalParts(part(word.slice(0,cut)+escape,left),part(word.slice(cut),right||!left));
+    try{
+      const result=await d.inspect('one',terminalResult('custom_tool_call_output',output),{words:[word]},'outbound');
+      check.equal(result.stats.blocked,true);
+      check.equal(result.bytes,null);
+    }finally{d.close()}
+  });
+
+fault('two detector losses during JSON tool history checks never release unchecked output',async()=>{
+  const d=new Detectors();
+  const output=terminalParts('Result\n',JSON.stringify({output:String.raw`demo\x2dunit.mount`}));
+  const body=terminalResult('custom_tool_call_output',output);
+  const inspect=()=>d.inspect('one',body,{},'outbound');
+  try{
+    for(let i=0;i<2;i++){
+      const pending=inspect();
+      d.forget('one');
+      await check.rejects(pending,{code:'redaction_stopped'});
+    }
+    check.deepEqual(JSON.parse((await inspect()).bytes),body);
+  }finally{d.close()}
+});
