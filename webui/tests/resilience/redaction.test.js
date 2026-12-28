@@ -510,3 +510,63 @@ fault('two detector losses during JSON tool history checks never release uncheck
     check.deepEqual(JSON.parse((await inspect()).bytes),body);
   }finally{d.close()}
 });
+
+rules('only an answered turn followed by a new user message may withhold opaque tool text',async()=>{
+  const d=new Detectors();
+  try{
+    for(const [type,answered,next] of matrix(['function_call_output','custom_tool_call_output'],[false,true],[false,true])){
+      const item=terminalResult(type,terminalParts('old',String.raw`\uD800`)).input[0];
+      const user={type:'message',role:'user',content:terminalParts('continue')};
+      const answer={type:'message',role:'assistant',phase:answered?'final_answer':'commentary',content:[{type:'output_text',text:'answer'}]};
+      const input=[user,item,answer,...next?[user]:[]];
+      const inspect=()=>d.inspect('session',{model:'sample',input},{},'outbound');
+      if(!answered||!next)await check.rejects(inspect,{code:'redaction_stopped'});
+      else{
+        const {bytes}=await inspect();
+        check(!bytes.includes('D800'));
+        const sent=JSON.parse(bytes).input;
+        check.deepEqual([sent[0],sent[2],sent[3]],[user,answer,user]);
+        check.equal(sent[1].call_id,item.call_id);
+      }
+    }
+  }finally{d.close()}
+});
+
+generated('a visible credential beside escaped tool text is masked in each nested representation',
+  fc.tuple(fc.nat(99999),fc.boolean(),fc.constantFrom('output','result','message'),fc.boolean()),
+  async([number,segmented,key,nested])=>{
+    const d=new Detectors(),value='FictionalOrchid'+number;
+    const unit=String.raw`example\x2dvolume.mount`;
+    const text=unit+' password='+value;
+    const json=JSON.stringify({[key]:nested?JSON.stringify({output:text}):text});
+    const body=terminalResult('function_call_output',segmented?terminalParts('result\n',json):json);
+    try{
+      const {bytes}=await d.inspect('one',body,{},'outbound');
+      check(bytes&&!bytes.includes(value));
+      const output=JSON.parse(bytes).input[0].output;
+      const field=JSON.parse(segmented?output[1].text:output)[key];
+      const masked=nested?JSON.parse(field).output:field;
+      check.equal(masked.split(' ')[0],unit);
+      check.match(masked,/password=\{\{SECRET_[a-z2-7]{8}\}\}$/);
+    }finally{d.close()}
+  });
+
+fault('withheld prior output cannot hide a current block or survive a failed inspection as a permit',async()=>{
+  const d=new Detectors();
+  const user=text=>({type:'message',role:'user',content:terminalParts(text)});
+  const body={model:'sample',input:[user('prior'),...terminalResult('function_call_output',String.raw`\uD800`).input,
+    {type:'message',role:'assistant',phase:'final_answer',content:[{type:'output_text',text:'done'}]},user('next')]};
+  const inspect=()=>d.inspect('one',body,{words:['FictionalCove'],block:['TERM']},'outbound');
+  try{
+    for(let i=0;i<2;i++){
+      const task=inspect();
+      d.forget('one');
+      await check.rejects(task,{code:'redaction_stopped'});
+    }
+    body.input.push(user('FictionalCove'));
+    check.equal((await inspect()).bytes,null);
+    body.input.pop();
+    const sent=await inspect();
+    check(sent.bytes&&!sent.bytes.includes('D800'));
+  }finally{d.close()}
+});

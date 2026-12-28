@@ -140,19 +140,62 @@ const escapedCode=/\\(?:u[\da-f]{4}|x[\da-f]{2})/i;
 const unsupported=/^(?:encrypted_content|file_data|file_id|image_url|input_audio|audio_url|signature|previous_response_id)$/i;
 const credential=/(?:pass(?:word|wd|phrase)|pwd|token|secret|credential|auth[-_]?key|authorization|cookies?|(?:access|api|private|service)[-_]?key|密码|口令)(?:[-_]?hash)?$/i;
 
+// A final answer followed by a new user message closes a replay window.
+// If a tool transcript in that window cannot be represented as inspectable
+// text, omit its raw tool exchange, keeping the dialogue and protocol IDs.
+// No catch around the detector, policy verdict, structural checks or send.
+const opaqueToolText=Symbol();
+function prepareHistory(input,ocr){
+  let tools=[],answered=false;
+  for(const item of input){
+    if(item.type==='message'&&item.role==='user'&&answered){
+      if(tools.length){
+        try{collect({input:tools},ocr,true)}
+        catch(error){
+          if(error!==opaqueToolText)throw error;
+          // Keep pairs together. Other calls from the same turn may
+          // duplicate the omitted text or contain fragments of it.
+          for(const tool of tools)withhold(tool);
+        }
+      }
+      tools=[];
+      answered=false;
+    }
+    if(item.type==='message'&&item.role==='assistant'&&item.phase==='final_answer')answered=true;
+    if(!answered&&['function_call','custom_tool_call','function_call_output','custom_tool_call_output'].includes(item.type))
+      tools.push(item);
+  }
+}
+function withhold(tool){
+  const marker='[Prior tool text withheld]';
+  if(tool.type==='function_call')tool.arguments='{}';
+  else if(tool.type==='custom_tool_call')tool.input=marker;
+  else if(typeof tool.output==='string')tool.output=marker;
+  else for(const part of tool.output)if(part.type==='input_text')part.text=marker;
+}
+
 // Build one batch, including field names, escaped tool JSON, local context
 // arrays and neighbouring text segments. Reassemble only after a full verdict.
-export function fields(value,ocr=false){
+export function fields(value,ocr=false,replay=false){
   const source=JSON.stringify(value);
   requireSafe(source&&Buffer.byteLength(source)<=8*1024*1024);
-  const root={value:JSON.parse(source)},texts=[],images=[],imageSlots=[],fixed=[],groups=[],write=[],finish=[];
+  const copy=JSON.parse(source);
+  if(replay&&Array.isArray(copy?.input))prepareHistory(copy.input,ocr);
+  return collect(copy,ocr,false);
+}
+function collect(value,ocr,preflight){
+  const root={value},texts=[],images=[],imageSlots=[],fixed=[],groups=[],write=[],finish=[];
   const keys=new Set(),sources=[],issued=[];
   let sourceKind='other';
+  function representable(ok){
+    if(!ok&&preflight&&sourceKind==='tool')throw opaqueToolText;
+    requireSafe(ok);
+  }
   function checkText(text,quotedPrefixes){
     // Tool source code can build a data URL prefix from a MIME property.
     // Only ignore that expression for the inline-binary check.
     const inline=quotedPrefixes?text.replace(/(['"])data:\1\+[a-z_$][\w$]*(?:\.[a-z_$][\w$]*)*\+\1;base64,\1(?=\+[a-z_$][\w$]*\()/gi,''):text;
-    requireSafe(text.isWellFormed()&&!/data:[^,\s]{0,128};base64,/i.test(inline));
+    representable(text.isWellFormed()&&!/data:[^,\s]{0,128};base64,/i.test(inline));
   }
   function add(text,keep,set,quotedPrefixes=false){
     checkText(text,quotedPrefixes);
@@ -163,7 +206,7 @@ export function fields(value,ocr=false){
   }
   // Codex returns terminal output as a list of input_text parts too.
   // Only actual tool results may introduce a serialized terminal transcript.
-  const toolResults=new WeakSet(),transcripts=new WeakSet();
+  const toolResults=new WeakSet(),transcripts=new WeakMap();
   const outputParts=new WeakSet();
   const outputLists=new WeakSet();
   for(const call of Array.isArray(root.value?.input)?root.value.input:[]){
@@ -175,8 +218,8 @@ export function fields(value,ocr=false){
   }
   // JSON.parse can also materialize embedded controls (including NUL).
   // Ordinary tabs and line endings alone do not indicate terminal escapes.
-  const terminalControl=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
-  function probeEscapes(text,parts,scalarOutput=false){
+  const terminalControl=/[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+  function interpretations(text,parts,scalarOutput){
     const pattern=/\\+(?:u([\da-f]{4})|x([\da-f]{2}))?/gi;
     const decoded=text.replace(pattern,(raw,u,x)=>{
       if(!u&&!x)return raw;
@@ -184,20 +227,36 @@ export function fields(value,ocr=false){
       // Tool output can quote code examples. Never expand a second layer,
       // arbitrary byte strings or malformed Unicode.
       const char=String.fromCharCode(code);
-      // Scalar results also carry escaped spaces and punctuation in systemd unit
-      // names. Keep encoded letters and bytes restricted to text parts.
+      // Shell arguments and unit names can quote punctuation. Encoded
+      // letters require a terminal part or an additional quoting layer.
       const separator=scalarOutput&&code>=32&&code<=126&&!/[a-z0-9]/i.test(char);
-      requireSafe(code!==92&&(code<32||parts&&code<=159||separator));
+      representable(code!==92&&(code===0xfffd||code<32||(parts||raw.startsWith('\\\\'))&&code<=159||separator));
       return char;
     });
-    const plain=s=>s.replace(/[\x00-\x1f\x7f-\x9f]/g,'');
-    const probes=new Set([decoded,plain(decoded),plain(stripVTControlCharacters(decoded))]);
-    for(const probe of probes){
-      requireSafe(!escapedCode.test(probe));
-      add(probe,true,undefined,parts);
-    }
+    const plain=s=>s.replace(/[\ufffd\x00-\x1f\x7f-\x9f]/g,'');
+    return [decoded,plain(decoded),plain(stripVTControlCharacters(decoded))];
   }
-  let nodes=0;
+  // Decoding the masked source must yield exactly the same bytes as masking
+  // each decoded interpretation. A hidden or cross-boundary match diverges.
+  const probes=[];
+  function probeEscapes(indices,parts,scalar=false){
+    const read=values=>interpretations(indices.map(i=>values[i]).join(''),parts,scalar);
+    const distinct=new Map();
+    const slots=read(texts).map(probe=>{
+      representable(!escapedCode.test(probe));
+      if(!distinct.has(probe))distinct.set(probe,add(probe,false,undefined,parts));
+      return distinct.get(probe);
+    });
+    probes.push(values=>read(values).every((text,i)=>text===values[slots[i]]));
+  }
+  // Quoted placeholders and quoted search patterns in shell snippets
+  // are not credentials. Replace the literal rather than trusting it.
+  const removed=/(?:secret|token|api[-_]?key)\s*[:=]\s*(['"])(?:<masked>|\[\^\1\][+*])\1/gi;
+  function toolText(text){
+    return text.replace(removed,'[redacted]').toWellFormed()
+      .replace(/(?<!\\)\\{2,}(?:x5c|u005c|ud[89a-f][\da-f]{2})/gi,'\uFFFD');
+  }
+  let nodes=0,rewrites=0;
   function walk(parent,key,depth,business=false,freeze=false,sensitive=false,schema=false){
     requireSafe(++nodes<=100000&&depth<40);
     const item=parent[key];
@@ -224,32 +283,39 @@ export function fields(value,ocr=false){
         if(object(parsed)||Array.isArray(parsed)||typeof parsed==='string'){
           // Reject duplicate keys, including equivalent escaped spellings.
           if(typeof parsed!=='string')uniqueKeys(item);
-          const first=texts.length;
+          const first=texts.length,changed=rewrites;
           const nested={value:parsed};
-          // exec_command returns JSON alongside the tool's text header.
-          // Keep inspecting every field, but join only the output string
-          // with its neighbouring parts, never metadata or arbitrary JSON.
-          if((part||result)&&object(parsed)&&typeof parsed.output==='string')
-            transcripts.add(parsed);
+          // Track the primary body through nested tool envelopes.
+          // Metadata is checked separately and cannot replace a segment.
+          if(sourceKind==='tool'&&!schema&&object(parsed)){
+            const body=['output','message','result'].find(k=>typeof parsed[k]==='string');
+            if(body)transcripts.set(parsed,body);
+          }
           const segment=walk(nested,'value',depth+1,true,keep);
           const last=texts.length;
+          const rewritten=changed!==rewrites;
           finish.push(values=>{
-            if(values.slice(first,last).some((s,i)=>s!==texts[first+i]))parent[key]=JSON.stringify(nested.value);
+            if(rewritten||values.slice(first,last).some((s,i)=>s!==texts[first+i]))parent[key]=JSON.stringify(nested.value);
           });
           if(transcripts.has(parsed))return segment;
           return;
         }
       }
-      // Tool transcripts can contain literal terminal escapes. Check both
-      // interpretations and the text joined across controls. Fixed probes
-      // reject any match that would need rewriting in the decoded form.
-      const terminal=part||key==='output'&&transcripts.has(parent);
-      if(escapedCode.test(item)||(terminal||result)&&terminalControl.test(item)){
-        const command=business?key==='cmd':parent.type==='custom_tool_call'&&key==='input';
-        requireSafe(sourceKind==='tool'&&!schema&&(command||result||terminal));
-        probeEscapes(item,terminal,result);
+      const terminal=part||key===transcripts.get(parent);
+      const command=business?key==='cmd':parent.type==='custom_tool_call'&&key==='input';
+      const tool=sourceKind==='tool'&&!schema&&!keep;
+      const clean=tool?toolText(item):item;
+      const omit=tool&&clean!==item&&clean.includes('\uFFFD');
+      if(omit)add('[Tool text withheld]',true);
+      const index=add(clean,keep,s=>{parent[key]=omit?'[Tool text withheld]':s},terminal);
+      if(clean!==item)rewrites++;
+      if(escapedCode.test(clean)||tool&&terminalControl.test(clean)){
+        const quoted=business&&/(?<!\\)\\{2,}(?:u[\da-f]{4}|x[\da-f]{2})/i.test(clean);
+        requireSafe(tool);
+        representable(command||result||terminal||quoted||omit);
+        probeEscapes([index],terminal,result||command||quoted);
       }
-      return add(item,keep,s=>{parent[key]=s},terminal);
+      return index;
     }
     requireSafe(!sensitive||item==null||typeof item==='object');
     if(typeof item==='number'){
@@ -286,7 +352,7 @@ export function fields(value,ocr=false){
       }
       const index=walk(item,k,depth+1,business,keep,secret,definition);
       sourceKind=previous;
-      if(index!=null&&(array||(transcripts.has(item)?k==='output':k==='text')))segments.push(index);
+      if(index!=null&&(array||k===(transcripts.get(item)??'text')))segments.push(index);
     }
     if(outputLists.has(item)&&item.length>1){
       const raw=item.map(part=>part.text).join('');
@@ -304,7 +370,7 @@ export function fields(value,ocr=false){
         // already contain complete escapes.
         const count=text=>text.match(/\\(?:u[\da-f]{4}|x[\da-f]{2})/ig)?.length||0;
         requireSafe(count(joined)===segments.reduce((n,i)=>n+count(texts[i]),0));
-        probeEscapes(joined,true);
+        probeEscapes(segments,true);
       }
       groups.push(segments);
     }
@@ -316,6 +382,7 @@ export function fields(value,ocr=false){
     imageSlots.forEach((set,i)=>set(output[i]));
     requireSafe(Array.isArray(values)&&values.length===texts.length&&values.every(v=>typeof v==='string'));
     for(const i of fixed)requireSafe(values[i]===texts[i]);
+    if(!probes.every(verify=>verify(values)))return null;
     write.forEach((fn,i)=>fn?.(values[i]));
     for(const apply of finish)apply(values);
     return JSON.stringify(root.value);

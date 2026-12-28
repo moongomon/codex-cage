@@ -551,3 +551,64 @@ test('escaped terminal output inside a JSON result survives tool history and fol
     assert(!JSON.stringify(host.history).includes('fictionalValue'));
   }
 }),15000);
+
+test('new and resumed chats inspect tool code, handoff excerpts and mixed credentials',()=>fixture(async({host,send,calls})=>{
+  const parts=text=>[{type:'input_text',text:'Result\n'},{type:'input_text',text}];
+  const secret='FictionalExample893';
+  const escaped=String.raw`data\x2dvolume.service`;
+  const history={type:'function_call_output',name:'handoff',output:String.raw`prior test \\x5cx53 and \\uD800`};
+  const command={type:'custom_tool_call',call_id:'one',name:'example',input:"s/secret='[^']+'/secret='<masked>'/"};
+  const result={type:'custom_tool_call_output',call_id:'one',output:parts(JSON.stringify({
+    output:escaped+" password='"+secret+"'",exit_code:0
+  }))};
+  for(const previous of [false,true]){
+    const body=message('Read output');
+    if(previous)body.input.unshift(history);
+    body.input.push(command,result);
+    if(previous)body.input.push(...message('Continue').input);
+    const original=JSON.stringify(body);
+    for(let n=0;n<2;n++){
+      host.detectors.close();
+      const before=calls.length;
+      assert.equal((await send(body)).status,200);
+      assert.equal(calls.length,before+1);
+      const sent=JSON.parse(calls.at(-1).body).input;
+      assert.equal(sent.length,body.input.length);
+      assert(!calls.at(-1).body.includes(secret));
+      assert.equal(JSON.stringify(body),original);
+      assert.equal(sent.at(-1).content?.[0]?.text,previous?'Continue':undefined);
+      const data=JSON.parse(sent.find(x=>x.call_id==='one'&&x.output).output[1].text);
+      assert(data.output.includes(escaped));
+      assert.match(data.output,/\{\{SECRET_[a-z2-7]{8}\}\}/);
+      assert.equal(data.exit_code,0);
+      if(previous)assert(!sent[0].output.includes('D800'));
+    }
+  }
+  assert(!JSON.stringify(host.history).includes(secret));
+}),15000);
+
+test('completed tool history with opaque text keeps the dialogue and checks the current turn',()=>fixture(async({host,calls,send})=>{
+  const denied='RestrictedExample394';
+  await host.save({addWords:[denied],block:[...host.policy.block,'TERM']},host.revision);
+  const prior=message('Previous question').input[0];
+  const answer={type:'message',role:'assistant',phase:'final_answer',content:[{type:'output_text',text:'Previous answer'}]};
+  const cmd={type:'function_call',call_id:'old',name:'example',arguments:JSON.stringify({cmd:'old command'})};
+  const result={type:'function_call_output',call_id:'old',output:'source: data:image/png;base64,AAAA'};
+  const now=message('Continue').input[0];
+  const history=[prior,cmd,result,answer,now];
+  const body={...message(),input:history};
+  const original=JSON.stringify(body);
+  assert.equal((await send(body)).status,200);
+  assert.equal(JSON.stringify(body),original);
+  const sent=JSON.parse(calls[0].body).input;
+  assert.deepEqual(sent.filter(item=>item.type==='message'),[prior,answer,now]);
+  assert.equal(sent[1].call_id,sent[2].call_id);
+  assert.doesNotThrow(()=>JSON.parse(sent[1].arguments));
+  assert(!calls[0].body.includes('AAAA'));
+  for(const input of [[prior,cmd,result,now],[prior,cmd,result,answer],[...history,cmd,result],
+    [...history,...message(denied).input],[...message(denied).input,cmd,result,answer,now],
+    [prior,cmd,{...result,output:denied},answer,now],
+    [prior,cmd,{...result,output:'{"x":1,"x":2}'},answer,now]])
+    assert.equal((await send({...body,input})).status,403);
+  assert.equal(calls.length,1);
+}));

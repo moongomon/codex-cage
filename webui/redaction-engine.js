@@ -80,7 +80,7 @@ export class Detectors{
     return result.term;
   }
   async inspect(key,value,policy,stage){
-    const batch=fields(value,policy.ocr===true);
+    const batch=fields(value,policy.ocr===true,stage==='outbound');
     const {texts,fixed,groups,images,issued}=batch;
     const frame=JSON.stringify({policy,texts,fixed,groups,images,issued})+'\n';
     requireSafe(Buffer.byteLength(frame)<=22*1024*1024);
@@ -117,7 +117,7 @@ export class Detectors{
       }
       requireSafe(Array.isArray(terms)&&terms.length<=16&&terms.every(t=>/^\{\{TERM_[a-z2-7]{8}\}\}$/.test(t)));
       const bytes=blocked?null:batch.encode(values,output);
-      return {bytes,stats:{images:images.length,count,distinct,hits,blocked,terms,sources}};
+      return {bytes,stats:{images:images.length,count,distinct,hits,blocked:bytes===null,terms:bytes===null?[]:terms,sources}};
     }finally{if(!key)worker.stop()}
   }
 }
