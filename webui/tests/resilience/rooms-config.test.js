@@ -382,7 +382,7 @@ generated('repeated revisions keep independent approvals and never spend beyond 
     }
   });
 
-rules('only an unpinned project failure in a task-free room allows changing the root',()=>{
+rules('only an unpinned project failure in an active room allows changing the root',()=>{
   for(const [tasks,pinned,error,archived] of matrix([[],features],[false,true],['project','execution','unknown'],[false,true])){
     const r=make({tasks,project});
     if(pinned){
@@ -396,7 +396,7 @@ rules('only an unpinned project failure in a task-free room allows changing the 
     const reset=(extra={})=>configure(r,{...ref(r),members:people(2),tasks:[],project:'',...extra},accounts,'owner');
     check.throws(()=>reset({version:-1}),{code:'plugin_stale'});
     check.throws(()=>reset({tasks:[{...task('A'),access:'write'}]}));
-    if(tasks.length||pinned||error!=='project'||archived){
+    if(pinned||error!=='project'||archived){
       check.throws(()=>reset());
       check.deepEqual(r,snapshot);continue;
     }

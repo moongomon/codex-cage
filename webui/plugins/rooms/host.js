@@ -7,9 +7,9 @@ import {request} from 'node:http';
 import {roomsGrant} from '../../bundled-grants.js';
 import {manifest,actions} from './manifest.js';
 import {change,claim,configure,createRoom,fields,finish,requireRoom,runs,upgrade} from './workflow.js';
-import {joining,limits,ordered} from './graph.js';
+import {canRepairProject,preparationFailed,joining,limits,ordered} from './graph.js';
 import {RoomRoutes} from './routing.js';
-import {assignment,execute} from './executor.js';
+import {assignment,execute,inspectProject} from './executor.js';
 
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const valid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{8,80}$/.test(id);
@@ -147,20 +147,36 @@ export class RoomsHost{
     fields(p,[...keys,'requestId','confirmed']);
     requireRoom(action==='run'&&actions.includes(operation)&&p.confirmed===true&&valid(requestId));
     const digest=hash([operation,input]);
-    const reply=this.db.transaction(()=>{
+    // Validate the request before probing a path. Never hold the SQLite
+    // transaction across a worker call. Recheck receipts, version and identity
+    // in the same transaction as the eventual write.
+    const commit=this.db.transaction((check)=>{
+      requireRoom(this.principal(owner)===principal&&hash([operation,input])===digest,'plugin_stale');
       const old=this.db.query('SELECT digest,reply FROM receipts WHERE principal=? AND id=?').get(principal,requestId);
       if(old){requireRoom(old.digest===digest,'plugin_stale');return JSON.parse(old.reply)}
-      let room;
+      const remember=result=>{
+        this.db.query('INSERT INTO receipts VALUES(?,?,?,?)').run(principal,requestId,digest,JSON.stringify(result));
+        return result;
+      };
+      let room,repairable=false;
       if(operation==='create'){
         requireRoom(this.db.query('SELECT count(*) n FROM rooms WHERE principal=?').get(principal).n<200,'plugin_busy');
         room=createRoom(input,this.accounts(owner).map(a=>a.id),owner);
 
       }else{
         room=this.read(input?.id,owner,principal);
+        repairable=canRepairProject(room);
         if(operation==='configure')configure(room,input,this.accounts(owner).map(a=>a.id),owner);
         else change(room,operation,input);
       }
-      if(operation==='create'||operation==='configure'){
+      // Injected runners own their project namespace. The native backend
+      // checks on the creating workstation, never on the gateway filesystem.
+      const settings=operation==='create'||operation==='configure';
+      if(room.project&&!this.options.runner&&(settings&&input.project||repairable&&['configure','retry'].includes(operation))){
+        if(!check)return {probe:room.project};
+        if(check.error)return remember({...response,receipt:{requestId,outcome:'rejected',error:check.error}});
+      }
+      if(settings){
         room.bindings=Object.fromEntries(Object.entries(room.members).map(([id,m])=>[id,m.account===''?'auto':this.principal(m.account)]));
       }
       if(operation==='remove'){
@@ -169,12 +185,27 @@ export class RoomsHost{
         this.db.query('DELETE FROM rooms WHERE id=? AND principal=?').run(room.id,principal);
         room.version++;
       }else this.save(room,owner,principal);
-      const result={...response,receipt:{requestId,outcome:'committed',roomId:room.id},output:{id:room.id,version:room.version}};
-      this.db.query('INSERT INTO receipts VALUES(?,?,?,?)').run(principal,requestId,digest,JSON.stringify(result));
-      return result;
-    }).immediate();
-    if(!this.options.manual)queueMicrotask(()=>this.tick());
-    return reply;
+      return remember({...response,receipt:{requestId,outcome:'committed',roomId:room.id},output:{id:room.id,version:room.version}});
+    });
+    const complete=reply=>{
+      if(!this.options.manual&&reply.receipt.outcome==='committed')queueMicrotask(()=>this.tick());
+      return reply;
+    };
+    const reply=commit.immediate();
+    if(!reply.probe)return complete(reply);
+    return this.checkProject(owner,reply.probe).then(check=>{
+      requireRoom(this.db,'plugin_stale');
+      return complete(commit.immediate(check));
+    });
+  }
+  async checkProject(owner,project){
+    const signal=AbortSignal.timeout(8000),job={inspect:true,project};
+    try{
+      const result=await (this.hub?remote(this.hub.get(owner),job,signal):this.execute(job,signal));
+      if(!signal.aborted&&result?.valid===true)return {valid:true};
+      if(!signal.aborted&&preparationFailed(result?.error))return {error:result.error};
+    }catch{}
+    return {error:'project_unavailable'};
   }
   tick(){
     if(!this.db)return;
@@ -330,7 +361,14 @@ export class RoomsHost{
   }
   async execute(job,signal){
     const timeout=AbortSignal.timeout(deadline);
-    try{return await execute(job,this.options,AbortSignal.any([signal,timeout]))}
+    try{
+      const active=AbortSignal.any([signal,timeout]);
+      if(job.inspect===true){
+        await inspectProject(job.project,this.options,AbortSignal.any([active,AbortSignal.timeout(8000)]));
+        return {valid:true};
+      }
+      return await execute(job,this.options,active);
+    }
     catch(e){return {error:timeout.aborted?'timeout':signal.aborted?'interrupted':e.reason||'execution',conflict:e.conflict}}
   }
   close(){

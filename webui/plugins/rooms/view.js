@@ -20,6 +20,12 @@ const labels={plan:'Planner',develop:'Developer',test:'Tester',verify:'Verifier'
   pass:'Passed',rework:'Rework',revision:'Revision request',all:'All members',note:'Note only'};
 const errors={conflict:'Patches conflict. Review the affected task and request a revision.',baseline:'Different project commits. Check the shared project and retry.',
   blocked:'A member needs your input.',artifact:'The candidate patch or tracked files changed. Review the delivery and request a revision.',
+  project_path:'Choose an existing project directory inside the allowed folders.',
+  project_parent:'Choose a repository whose parent folder is allowed and writable.',
+  project_root:'Select the Git repository root, not a subfolder or a regular directory.',
+  project_head:'The repository needs a readable HEAD commit.',
+  project_checkout:'Could not prepare a checkout. Check the commit, permissions and free space.',
+  project_unavailable:'Could not check the project on this workstation. Reconnect and try again.',
   project:'Check the Git root, committed HEAD, parent directory permissions and available disk space.',
   model:'Could not confirm support for the selected model and reasoning effort.',
   quota:'No shared account with available quota could be verified.',limited:'Account quota exhausted.',
@@ -166,14 +172,21 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
       const token=session,requestId=crypto.randomUUID?.()??Array.from(crypto.getRandomValues(new Uint8Array(18)),
         n=>n.toString(16).padStart(2,'0')).join(''),entry=catalog.entry;
       busy=true;delete alert.dataset.readError;alert.replaceChildren();
+      const rejected=receipt=>{
+        if(receipt?.outcome!=='rejected')return false;
+        if(fresh(token))alert.textContent=problem(receipt.error);
+        return true;
+      };
       let id;
       try{
         const result=await api.run(entry,operation,input,{requestId,confirmed:true});
+        if(rejected(result.receipt))return;
         if(result.receipt.outcome!=='committed')throw Error();
         id=result.output.id;
       }catch(e){
         if(epoch!==entry.generation)return;
         const receipt=await api.receipt(entry.id,requestId).catch(()=>null);
+        if(rejected(receipt))return;
         if(receipt?.outcome==='committed')id=receipt.roomId??input.id;
         else if(fresh(token)){
           warn(e);
@@ -441,7 +454,7 @@ export const roomsView={manifest,messages,keywords:'Agent rooms 房间',
         controls.append(progress);
       }
       if(room.error)controls.append(node('div',problem(room.error),'room-alert'));
-      if(canRepairProject(room))controls.append(node('small','For text only, clear the Git project root in Edit configuration, save and ask again.'));
+      if(canRepairProject(room))controls.append(node('small',tasks.length?'Correct the Git project root in Edit configuration, save and start the workflow again.':'For text only, clear the Git project root in Edit configuration, save and ask again.'));
       if(canRevise&&revision.querySelector('option:disabled'))controls.append(node('small',scopeWarning));
       if(!canRun&&!joining(room)&&room.budget===limits.budget&&['paused','blocked','unknown'].includes(status))controls.append(node('small','No runs left. Reuse the team to continue in a new room.'));
       if(canSend||canRevise){

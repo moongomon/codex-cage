@@ -2,7 +2,7 @@ import {executionAccess} from './execution-access.js';
 import {assignAvatars} from './identity.js';
 import {randomUUID} from 'node:crypto';
 import {requireRoom,fields,clean,configuration} from './validation.js';
-import {canRepairProject,canReviseTask,uncertain,lostTasks,limits,ancestors,ready,runs,joining,needsJoin,deliveries} from './graph.js';
+import {preparationFailed,canRepairProject,canReviseTask,uncertain,lostTasks,limits,ancestors,ready,runs,joining,needsJoin,deliveries} from './graph.js';
 export {requireRoom,fields,clean,team} from './validation.js';
 export {runs} from './graph.js';
 
@@ -152,6 +152,7 @@ function record(r,run,outcome){
     if(spec?.evidence&&!commands?.some(c=>c.exit===0))error='evidence';
   }
   if(error){
+    if(!integrate&&preparationFailed(error))r.attempts--;
     event(r,{...entry,error,conflict:outcome.conflict});
     return {error};
   }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {mkdirSync,renameSync,readFileSync} from 'node:fs';
 import {withPanel} from './panel-fixture.mjs';
 import {temporary} from './resilience/support.js';
 import {WorkstationPlugins} from '../cage-plugins.js';
@@ -279,6 +280,8 @@ await temporary(async home=>{
       const panel=page.locator('#agentRooms'),text=panel.locator('.room-composer textarea');
       await panel.locator('[aria-label="Room name"]').fill('Receipt test');
       await panel.locator('[aria-label="Project goal"]').fill('Keep separate drafts');
+      await panel.locator('[aria-label="Room preset"]').selectOption('discussion');
+      await panel.getByText('Apply preset',{exact:true}).click();
       await panel.getByText('Create room',{exact:true}).click();
       await text.fill('One note');
       await text.press('Enter');
@@ -384,4 +387,50 @@ await temporary(async home=>{
       assert.deepEqual(jobs,['a','b','b']);
     });
   }finally{host.close()}
+});
+
+// A project can disappear after a successful save. Repair the same task room
+// through a real coordinator without invoking a model.
+await temporary(async home=>{
+  const repo=join(home,'sample'),moved=join(home,'relocated');
+  mkdirSync(repo);
+  const git=(...args)=>assert.equal(Bun.spawnSync(['git',...args],{cwd:repo,
+    env:{PATH:process.env.PATH,HOME:home,GIT_CONFIG_NOSYSTEM:'1'}}).exitCode,0);
+  git('init','-q');
+  const service=new WorkstationPlugins({home,codexHome:home,browseRoots:[home]},[roomsBundle]);
+  try{
+    await withPanel((method,p)=>method==='host/cagePlugins'?service.rpc(p):undefined,async page=>{
+      await page.selectOption('#languageSelect','en',{force:true});
+      await page.click('#roomsButton');
+      const panel=page.locator('#agentRooms'),field=n=>panel.locator('[aria-label="'+n+'"]');
+      const click=name=>panel.getByRole('button',{name,exact:true}).click();
+      const root=field('Git project root');
+      await field('Room name').fill('Delivery');
+      await field('Project goal').fill('Plan a feature');
+      await root.fill(home);await click('Create room');
+      await panel.getByText(/whose parent folder/).waitFor();
+      assert.equal(await field('Room name').inputValue(),'Delivery');
+      await root.fill(repo);await click('Create room');
+      await panel.getByText(/readable HEAD/).waitFor();
+      git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','initial');
+      await click('Create room');await panel.locator('[data-operation=start]').waitFor();
+      const id=await page.evaluate(()=>history.state.cageRoom);
+      renameSync(repo,moved);
+      await panel.locator('[data-operation=start]').click();
+      await panel.getByText(/Correct the Git project root/).waitFor();
+      await panel.locator('.room-tools>summary').click();await click('Edit configuration');
+      assert(await root.isEnabled());
+      page.once('dialog',d=>d.accept());await click('Save configuration');
+      await panel.getByText(/existing project directory/).waitFor();
+      await root.fill(moved);
+      page.once('dialog',d=>d.accept());await click('Save configuration');
+      await panel.getByText('Configuration changed').waitFor();
+      await page.reload();
+      await panel.locator('[data-operation=start]').waitFor();
+      assert.equal(await page.evaluate(()=>history.state.cageRoom),id);
+      await panel.locator('.room-tools>summary').click();await click('Edit configuration');
+      assert.equal(await root.inputValue(),moved);
+      assert(await root.isDisabled());
+    });
+  }finally{service.close()}
 });

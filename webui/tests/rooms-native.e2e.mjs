@@ -106,6 +106,11 @@ try{
   assert(models.some(m=>m.model==='gpt-5.5'&&m.efforts.includes('high')));
   assert.equal(calls.length,0);
   const write=(action,input)=>api.run(entry,action,input,{confirmed:true,requestId:randomUUID()});
+  const rejected=await write('create',{title:'Invalid',project:home,goal:'Check project',members:{a:{name:'A'}},tasks:[]});
+  assert.equal(rejected.receipt.outcome,'rejected');
+  assert.equal(rejected.receipt.error,'project_parent');
+  assert.deepEqual((await api.read(entry,'list',{})).rooms,[]);
+  assert.equal(calls.length,0);
   const {output}=await write('create',{title:'Room',project,goal:'Replace sample text',members:
     Object.fromEntries(['plan','develop','test','verify'].map((role,i)=>[role,{account:i%2?'two':'one',model:'gpt-5.5',effort:'high'}]))});
   await write('start',output);
@@ -211,16 +216,16 @@ try{
   try{
     const request=(operation,input)=>coordinator.rpc({id:'cage.rooms',apiVersion:1,operation,input,
       expectedRevision:'1',expectedGeneration:coordinator.snapshot('one').entry.generation,
-      ...(operation==='room'?{action:'read'}:{action:'run',confirmed:true,requestId:randomUUID()})},'one').output;
+      ...(operation==='room'?{action:'read'}:{action:'run',confirmed:true,requestId:randomUUID()})},'one');
     for(const limited of [false,true]){
       rejection=limited?{type:'usage_limit_reached',code:'usage_limit_reached',message:'Usage limit',plan_type:'plus',resets_in_seconds:180}:
         {type:'rate_limit_error',message:'slow down'};
       clock+=60000;
       const before=calls.length;
-      const created=request('create',{title:'Routing',goal:'Apply change',project,budget:1,
-        members:{develop:{name:'Builder',model:'gpt-5.5',effort:'high'}},tasks:[{id:'build',title:'Build',member:'develop',access:'write'}]});
+      const created=(await request('create',{title:'Routing',goal:'Apply change',project,budget:1,
+        members:{develop:{name:'Builder',model:'gpt-5.5',effort:'high'}},tasks:[{id:'build',title:'Build',member:'develop',access:'write'}]})).output;
       request('start',created);coordinator.tick();
-      const read=()=>request('room',{id:created.id});
+      const read=()=>request('room',{id:created.id}).output;
       assert.equal(read().run.account,undefined);
       for(let i=0;i<400&&read().status==='running';i++)await Bun.sleep(100);
       const result=read();

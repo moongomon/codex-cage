@@ -1,4 +1,11 @@
 export const messages={
+  'Choose an existing project directory inside the allowed folders.':'请选择允许浏览范围内已存在的项目目录。',
+  'Choose a repository whose parent folder is allowed and writable.':'仓库的父目录必须在允许浏览的范围内，且可写。',
+  'Select the Git repository root, not a subfolder or a regular directory.':'请选择 Git 仓库根目录，不能使用子目录或普通目录。',
+  'The repository needs a readable HEAD commit.':'仓库需要至少一次提交，且 HEAD 必须可读。',
+  'Could not prepare a checkout. Check the commit, permissions and free space.':'无法创建工作副本，请检查提交、目录权限和剩余空间。',
+  'Could not check the project on this workstation. Reconnect and try again.':'无法在当前工作站检查项目，请重新连接后再试。',
+  'Correct the Git project root in Edit configuration, save and start the workflow again.':'请在「编辑配置」中修正 Git 项目根目录，保存后重新启动任务流程。',
   'Room permissions':'房间权限','Restricted sandbox':'受限沙箱',
   'Full access lets all members use the network and files outside the checkout without approval. Task file rules still apply.':'完全访问权限允许所有成员无需审批使用网络和副本外的文件。任务的文件操作规则仍然有效。',
   'The new account’s model list is unavailable. Refresh or choose default effort.':'尚未获取新账号的模型列表，请刷新或选择默认推理强度。',

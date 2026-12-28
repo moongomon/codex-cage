@@ -285,7 +285,7 @@ export function roomEditor({body,alert,index,t,models,peerModels,cwd,template,ed
     const config={members,tasks,executionAccess:permissionsSelect.value,mode:mode.value,budget:Number(budget.value),parallelism:Number(parallel.value)};
     if(editing){
       if(!confirm(t('Replace the team and tasks? Previous approvals will expire. The history stays visible but is excluded from new assignments.')))return;
-      if(canRepairProject(template)&&project.value.trim()!==template.project)config.project=project.value.trim();
+      if(canRepairProject(template))config.project=project.value.trim();
       return write('configure',{id:template.id,version:template.version,...config});
     }
     return write('create',{title:name.value,goal:goal.value,project:project.value.trim(),...config});

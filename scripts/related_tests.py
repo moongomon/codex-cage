@@ -14,7 +14,7 @@ DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
     "redaction": "redaction",
-    "rooms": "rooms rooms-patches",
+    "rooms": "rooms rooms-project rooms-patches",
     "models": "model-options model-limits ui-core goals server-security",
     "session": "command-tools realtime session-tools local-memory server-security rendering",
     "memory": "cage-plugins memory-plugin local-memory memory-model memory-chaos memory-learning-chaos memory-discovery memory-organization",
@@ -555,7 +555,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return build_detector + browser_commands
     if level == "resilience":
-        units.intersection_update({"redaction", "rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
+        units.intersection_update({"redaction", "rooms-project", "rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

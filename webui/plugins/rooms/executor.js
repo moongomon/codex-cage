@@ -3,7 +3,7 @@ import {usageLimit} from '../../quota-events.js';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {dirname,join} from 'node:path';
-import {mkdtemp,mkdir,readFile,realpath,writeFile,stat,rm} from 'node:fs/promises';
+import {access as checkAccess,constants,mkdtemp,mkdir,readFile,realpath,writeFile,stat,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {ancestors,deliveries,presets} from './graph.js';
 import {restorePatches} from './patches.js';
@@ -172,10 +172,33 @@ export async function codex(job,cwd,signal){
     fail('evidence');
   return {decision:report.decision,text:report.text,commands,usage};
 }
+const gitCommand=signal=>(cwd,...args)=>command('git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',...args],cwd,signal);
+
+// Shared by save-time validation and dispatch. Never create a directory
+// or pin a commit on behalf of a draft.
+export async function inspectProject(project,{browseRoots,home},signal,pinned){
+  const git=gitCommand(signal);
+  let root;
+  try{root=await realpath(projectFolder(project,browseRoots,home).path)}
+  catch{fail('project_path')}
+  const parent=dirname(root);
+  try{
+    if(root===parent)fail('project_parent');
+    projectFolder(parent,browseRoots,home);
+    await checkAccess(parent,constants.W_OK|constants.X_OK);
+  }catch{fail('project_parent')}
+  try{
+    if(root!==(await git(root,'rev-parse','--show-toplevel')).toString().trim())fail('project_root');
+  }catch{fail('project_root')}
+  const base=pinned||(await git(root,'rev-parse','--verify','HEAD^{commit}').catch(()=>fail('project_head'))).toString().trim();
+  if(!/^[0-9a-f]{40,64}$/.test(base))fail('project_head');
+  return {root,base};
+}
+
 export async function execute(job,{browseRoots,home},signal,agent=codex){
   const {run,project}=job;
   if(!uuid.test(run.token))fail('project');
-  const git=(cwd,...args)=>command('git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',...args],cwd,signal);
+  const git=gitCommand(signal);
   const {access='read'}=policy(job);
   if(project===''){
     if(access!=='read'||run.integrate||job.parts?.length)fail('project');
@@ -188,23 +211,17 @@ export async function execute(job,{browseRoots,home},signal,agent=codex){
       return {...report,base:'conversation'};
     }finally{await rm(folder,{recursive:true,force:true})}
   }
-  let root;
-  try{
-    root=await realpath(projectFolder(project,browseRoots,home).path);
-    const parent=dirname(root);
-    projectFolder(parent,browseRoots,home);
-    if(root===parent||root!==(await git(root,'rev-parse','--show-toplevel')).toString().trim())fail('project');
-  }catch{fail('project')}
-  const base=job.base||(await git(root,'rev-parse','--verify','HEAD^{commit}')).toString().trim();
-  if(!/^[0-9a-f]{40,64}$/.test(base))fail('project');
+  const {root,base}=await inspectProject(project,{browseRoots,home},signal,job.base);
   const dir=id=>join(dirname(root),'.cage-room-'+id);
   const folder=dir(run.token),workspace=join(folder,'checkout');
-  await mkdir(folder,{mode:0o700});
+  await mkdir(folder,{mode:0o700}).catch(()=>fail('project_checkout'));
   let retain=false;
   try{
-    await git(folder,'init','-q',workspace);
-    await git(workspace,'fetch','--no-tags','--depth=1','--',root,base);
-    await git(workspace,'checkout','--detach',base);
+    try{
+      await git(folder,'init','-q',workspace);
+      await git(workspace,'fetch','--no-tags','--depth=1','--',root,base);
+      await git(workspace,'checkout','--detach',base);
+    }catch{fail('project_checkout')}
     const parts=job.parts??[job.candidate,job.tests].filter(Boolean);
     if(!job.parts&&job.tests&&job.tests.parent!==job.candidate?.sha)fail('artifact');
     async function load(part){

@@ -1,8 +1,10 @@
 // Shared by the editor and the coordinator. Member identifiers, task
 // identifiers and execution tokens have independent lifetimes.
 export const limits={members:12,tasks:24,parallelism:4,budget:40};
-// Only failed discussions that never acquired a baseline can switch roots.
-export const canRepairProject=r=>r.status==='blocked'&&r.error==='project'&&!r.base&&!r.tasks.length;
+// Only these codes prove the model never started. Older 'project' failures
+// can also come from Git checks after a model response.
+export const preparationFailed=error=>['project_path','project_parent','project_root','project_head','project_checkout'].includes(error);
+export const canRepairProject=r=>r.status==='blocked'&&!r.base&&!r.run&&(r.error==='project'||preparationFailed(r.error));
 export const accessModes=['read','write','append'];
 export const presets={
   delivery:{
