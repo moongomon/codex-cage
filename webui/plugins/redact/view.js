@@ -7,6 +7,7 @@ import styles from './redaction.css' with {type:'text'};
 const kinds={ssn:'Social Security numbers',passport:'Passport numbers',iban:'IBAN',birthday:'Birth dates',mac:'MAC addresses',serial:'Serial numbers',uscc:'Unified social credit codes',home:'Home directory names',userhost:'User and host names',ip:'Public IP addresses',bucket:'Storage bucket names'};
 const origins={input:'User input',instructions:'Instructions',context:'Additional context',reply:'Earlier replies',tool:'Tool calls and results',schema:'Tool definitions',image:'Image text',other:'Other fields'};
 const messages={
+  'Identity numbers':'身份证号','User names':'用户名','Host names':'主机名','Passwords':'密码','Names':'姓名','Addresses':'地址','Accounts':'账号',
   'User input':'用户输入','Instructions':'指令','Additional context':'附加上下文','Earlier replies':'历史回复','Tool calls and results':'工具调用和结果','Tool definitions':'工具定义','Image text':'图片文字','Other fields':'其他字段',
   'Show saved term':'查看已保存的词','Hide term':'隐藏原词','Term unavailable':'原词不可用','Masking record unavailable':'脱敏记录不可用',
   'Sign in to send protected messages.':'登录后才能发送受保护的消息。','Model route':'当前登录的模型路由','Checks':'检查次数','Blocked requests':'已阻止的请求','Masked values':'已遮蔽次数','Mask applied':'已遮蔽','No matches':'未命中',
@@ -17,10 +18,13 @@ const messages={
   'No record for this turn':'本轮没有可用的脱敏记录',
   'Model traffic only. Tool network access is separate.':'仅保护模型请求，工具自身的网络访问不在保护范围内。',
 
-  'Privacy masking':'隐私脱敏','Optional local detectors':'可选本地检测器','Require AstrLink Guard':'强制使用 AstrLink Guard','Minimum confidence':'最低置信度','Check PNG and JPEG with PP-OCR':'使用 PP-OCR 检查 PNG 和 JPEG','Install the local weights first. If any selected detector fails, sending stops.':'请先安装本地模型。任何已选检测器故障都会暂停发送。','Images checked':'已检查图片','Preview only. Messages are not protected.':'仅预览，实际消息未受保护。',
+  'API key sign-in':'API 密钥登录','ChatGPT sign-in':'ChatGPT 登录',
+  'Masking was not switched. A workstation is busy. Finish tasks, close temporary chats and clear queues across all accounts before retrying.':'未切换脱敏保护。工作站正忙，请等所有账号的任务结束，关闭临时会话并处理待发消息后重试。',
+  'Rules were not saved. A workstation is busy. Try again when all tasks finish.':'未保存规则。工作站正忙，请在所有任务结束后重试。',
+  'Optional local detectors':'可选本地检测器','Require AstrLink Guard':'强制使用 AstrLink Guard','Minimum confidence':'最低置信度','Check PNG and JPEG with PP-OCR':'使用 PP-OCR 检查 PNG 和 JPEG','Install the local weights first. If any selected detector fails, sending stops.':'请先安装本地模型。任何已选检测器故障都会暂停发送。','Images checked':'已检查图片','Preview only. Messages are not protected.':'仅预览，实际消息未受保护。',
   'Enable masking':'开启脱敏保护','Disable masking':'关闭脱敏保护',
   'All accounts and workstations share this switch and these rules. Check history stays separate.':'所有账号和工作站共用开关和规则。检查记录按账号隔离。',
-  'Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.':'切换前请先完成任务并处理待发消息。所有工作站将重新连接。开启后会暂停跨账号接续、Agent 房间和实时语音。',
+  'Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.':'切换前请先完成任务并处理待发消息。所有工作站将重新连接。开启后会暂停跨账号接续、智能体房间和实时语音。',
   'Sign in with ChatGPT or an API key to enable masking.':'请先使用 ChatGPT 或 API 密钥登录，再开启脱敏保护。',
   'Save your rule changes before switching.':'请先保存规则修改，再切换保护状态。',
   'Reconnecting to Codex…':'正在重新连接 Codex…',
@@ -28,7 +32,7 @@ const messages={
   'Discard edits and reload':'放弃修改并重新加载',
   'Checking settings…':'正在核对设置…',
   'Masking settings unavailable. Reconnect and try again.':'暂时无法读取脱敏设置，请重新连接后重试。',
-  'Could not confirm the change. Check the current status and finish any running tasks before retrying.':'未确认切换成功。请核对当前状态，并在任务结束后重试。',
+  'No confirmation received. Check the reloaded protection status before retrying.':'未收到切换确认。请先核对重新加载后的保护状态，再决定是否重试。',
   'Deployment requires masking.':'部署配置要求开启保护。',
   'Disable masking for all accounts and workstations? Future messages will be sent without masking.':'关闭所有账号和工作站的保护？之后发送的消息将不再脱敏。',
   'Confirm disable':'确认关闭','Cancel':'取消',
@@ -50,6 +54,10 @@ const messages={
   'Protection is locked. You can add rules and strengthen checks.':'已锁定保护要求。可以新增规则或加强检查。'
 };
 const actions={PRIVATE_KEY:'Private keys',SEED_PHRASE:'Recovery phrases',API_KEY:'API keys',TOKEN:'Access tokens',SECRET:'Passwords and secrets',TERM:'Custom terms',EMAIL:'Email addresses',PHONE:'Phone numbers',BANK_CARD:'Payment cards'};
+const categoriesByCode={...actions,SSN:kinds.ssn,PASSPORT:kinds.passport,IBAN:kinds.iban,BIRTHDAY:kinds.birthday,
+  MAC:kinds.mac,SERIAL:kinds.serial,USCC:kinds.uscc,IP:kinds.ip,BUCKET:kinds.bucket,
+  ID_CARD:'Identity numbers',USERNAME:'User names',HOSTNAME:'Host names',PASSWORD:'Passwords',
+  NAME:'Names',PERSON:'Names',ADDRESS:'Addresses',ACCOUNT:'Accounts'};
 function stats(r,reveal){
   const box=node('div',null,'redact-stats');
   if(r.stage)box.append(node('strong',r.stage==='inbound'?'Before Codex':'Before the model'),uiValue(new Date(r.at)));
@@ -59,7 +67,10 @@ function stats(r,reveal){
   for(const [key,label] of [['count','Occurrences'],['distinct','Distinct values'],['ms','Elapsed (ms)'],['images','Images checked']]){
     if(Number.isInteger(r[key])&&(key!=='images'||r.images>0))box.append(row(node('span',label),uiValue(r[key])));
   }
-  for(const [kind,n] of Object.entries(r.hits))box.append(row(uiValue(kind),uiValue(n)));
+  for(const [kind,n] of Object.entries(r.hits)){
+    const label=Object.hasOwn(categoriesByCode,kind)?categoriesByCode[kind]:null;
+    box.append(row(label?node('span',label):uiValue(kind),uiValue(n)));
+  }
   for(const [kind,n] of Object.entries(r.sources??{})){
     if(origins[kind])box.append(row(node('span',origins[kind]),uiValue(n)));
   }
@@ -126,7 +137,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       confirmBox.hidden=true;
       head.append(row(status,switcher));
       if(c.route==='pending')head.append(node('small','Sign in to send protected messages.'));
-      else if(c.route||c.availableRoute)head.append(row(node('span','Model route'),uiValue(c.route||c.availableRoute)));
+      else if(c.route||c.availableRoute)head.append(row(node('span','Model route'),node('span',(c.route||c.availableRoute)==='api'?'API key sign-in':'ChatGPT sign-in')));
       if(locked)head.append(node('small','Checking credentials is mandatory. Unsupported attachments and incomplete checks stop delivery.'),
         node('small','Model traffic only. Tool network access is separate.'));
       if(!locked&&!c.availableRoute)head.append(node('small','Sign in with ChatGPT or an API key to enable masking.'));
@@ -140,14 +151,18 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         switching=true;
         confirmBox.hidden=true;
         body.inert=true;
-        warning.textContent=t('Reconnecting to Codex…');
+        warning.textContent='Reconnecting to Codex…';
         try{
           const config={protection:on,login:c.login,...on?{}:{confirmOff:true}};
           const response=await api.configure({entry},config,{requestId:crypto.randomUUID()});
+          if(response.receipt.outcome==='rejected'&&response.receipt.reason==='busy'){
+            notify(t('Masking was not switched. A workstation is busy. Finish tasks, close temporary chats and clear queues across all accounts before retrying.'));
+            return;
+          }
           if(response.receipt.outcome!=='committed'||!!response.snapshot.config.route!==on)throw Error();
           if(ticket===seq)state.config.redaction=on;
         }catch{
-          notify(t('Could not confirm the change. Check the current status and finish any running tasks before retrying.'));
+          notify(t('No confirmation received. Check the reloaded protection status before retrying.'));
         }finally{
           await catalog.refresh(true);
           switching=false;
@@ -183,7 +198,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         if(!locked)remove[i]=toggle(line,'Remove rule',false);
         custom.append(line);
       }
-      const name=field('Rule name','CUSTOM'),type=choice('Rule type',[['prefix',t('Prefix')],['regex',t('Pattern (RE2)')]]),pattern=field('Pattern or prefix');
+      const name=field('Rule name','CUSTOM'),type=choice('Rule type',[['prefix','Prefix'],['regex','Pattern (RE2)']]),pattern=field('Pattern or prefix');
       custom.append(labeled(words),labeled(name),type,labeled(pattern));
       const block=group('Block instead of masking');
       const switches={};
@@ -213,7 +228,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
             head.dataset.mode='conflict';
             const conflict=node('strong','Settings changed or disconnected. Copy any unsaved edits before reloading.');
             conflict.setAttribute('role','alert');
-            if(catalog.entry)switcher.textContent=t(catalog.entry.operations.includes('checks')?'Disable masking':'Enable masking');
+            if(catalog.entry)switcher.textContent=catalog.entry.operations.includes('checks')?'Disable masking':'Enable masking';
             head.replaceChildren(conflict,switcher,button('Discard edits and reload',async()=>{
               dirty=null;
               await catalog.refresh(true);
@@ -227,7 +242,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
           };
           switcher.disabled=true;
           confirmBox.hidden=true;
-          warning.textContent=t('Save your rule changes before switching.');
+          warning.textContent='Save your rule changes before switching.';
         }
       };
       const preview=button('Try masking',async()=>{
@@ -245,7 +260,12 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         if(ticket!==seq)return;
         body.inert=true;
         try{
-          await api.configure({entry},change(),{requestId:crypto.randomUUID()});
+          const {receipt}=await api.configure({entry},change(),{requestId:crypto.randomUUID()});
+          if(receipt.outcome==='rejected'&&receipt.reason==='busy'){
+            notify(t('Rules were not saved. A workstation is busy. Try again when all tasks finish.'));
+            return;
+          }
+          if(receipt.outcome!=='committed')throw Error();
           notify(t('Masking rules saved'));
           if(!body.isConnected)return;
           dirty=null;

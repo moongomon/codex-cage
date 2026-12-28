@@ -1,5 +1,5 @@
 import {Redaction,ProviderTurns} from './redaction.js';
-import {stopped} from './redaction-fields.js';
+import {MaskingBusy,stopped} from './redaction-fields.js';
 import {parseBridgeMessage} from './plugin-wire.js';
 import {localOnlyFlags,checkThreadConfig,ThreadPluginPolicy} from './runtime-policy.js';
 import {QueueGuard,metadataPatch,nativeProjects} from './native-records.js';
@@ -282,7 +282,8 @@ function releaseProtection(){
   if(redaction.shared?.reader&&!providerBusy())redaction.release();
 }
 function switchProtection(commit:()=>void){
-  if(shuttingDown||switchingProvider||providerBusy())throw stopped();
+  if(shuttingDown||switchingProvider)throw stopped();
+  if(providerBusy())throw new MaskingBusy();
   const child=codex;
   redaction.release();
   commit();

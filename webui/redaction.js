@@ -6,7 +6,7 @@ import {join,dirname} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {Detectors,budget} from './redaction-engine.js';
 import {gateway} from './redaction-gateway.js';
-import {requireSafe,stopped,nativeShape} from './redaction-fields.js';
+import {MaskingBusy,requireSafe,stopped,nativeShape} from './redaction-fields.js';
 
 const defaults={model:false,ocr:false,score:0.8,personal:true,anyCase:false,whole:false,shape:false,
   kinds:{ssn:true,passport:true,iban:true,birthday:true,mac:true,serial:true,uscc:false,home:false,userhost:false,ip:false,bucket:false},
@@ -88,6 +88,15 @@ class GlobalPolicy{
     return {raw,mode,revision,policy:validate(policy)};
   }
   initialize(policy,route){
+    // An IMMEDIATE transaction can require an exclusive lock at commit
+    // even without changes. Joining a live deployment only needs a read.
+    if(present(this.marker)){
+      const row=this.read();
+      if(!route||route===row.mode){
+        this.db.exec('PRAGMA busy_timeout=50');
+        return row;
+      }
+    }
     const result=this.db.transaction(()=>{
       if(!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()){
         requireSafe(!present(this.marker));
@@ -107,7 +116,13 @@ class GlobalPolicy{
   update(previous,policy,mode=JSON.parse(previous).mode){
     const revision=randomUUID();
     const raw=JSON.stringify({policy,revision,mode});
-    requireSafe(this.matches(previous)&&this.db.query('UPDATE settings SET raw=? WHERE id=1 AND raw=?').run(raw,previous).changes===1);
+    requireSafe(this.matches(previous));
+    try{
+      requireSafe(this.db.query('UPDATE settings SET raw=? WHERE id=1 AND raw=?').run(raw,previous).changes===1);
+    }catch(error){
+      if(error.code==='SQLITE_BUSY')throw new MaskingBusy();
+      throw error;
+    }
     return {policy,revision,mode,raw};
   }
   close(){this.release();this.db.close()}

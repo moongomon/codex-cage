@@ -1,6 +1,6 @@
 import {manifest} from './manifest.js';
 import {redactGrant} from '../../bundled-grants.js';
-import {requireSafe,stopped} from '../../redaction-fields.js';
+import {MaskingBusy,requireSafe,stopped} from '../../redaction-fields.js';
 
 export const redactBundle={manifest,create({redaction:host,changed,switchProtection}){
   if(!host)return {};
@@ -36,6 +36,10 @@ export const redactBundle={manifest,create({redaction:host,changed,switchProtect
       }else await host.save(p.config,p.expectedRevision);
       changed?.({apiVersion:1,id});
       return {...response,snapshot:snapshot(),receipt:{requestId:p.requestId,outcome:'committed'}};
-    }catch{throw stopped()}
+    }catch(error){
+      if(error instanceof MaskingBusy&&p.action==='configure'&&host.revision===p.expectedRevision)
+        return {...response,receipt:{requestId:p.requestId,outcome:'rejected',reason:'busy'}};
+      throw stopped();
+    }
   }};
 }};

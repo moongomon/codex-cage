@@ -1,3 +1,4 @@
+export class MaskingBusy extends Error {}
 // Only transmit the serialized, inspected copy. Keep protocol identifiers and
 // schema keys immutable. A match there stops delivery instead of breaking IDs.
 export function stopped(){

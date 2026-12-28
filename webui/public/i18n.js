@@ -4,6 +4,8 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Privacy masking": "隐私脱敏",
+  "No conversation history loaded. Send a message to continue.": "尚未加载会话记录。发送消息即可继续。",
   "Sync failed. Showing cached messages.": "同步失败，当前显示的是缓存记录。",
   "Conversation cache": "会话缓存",
   "Local previews": "本地预览",
