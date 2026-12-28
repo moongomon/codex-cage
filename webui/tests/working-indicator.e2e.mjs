@@ -48,7 +48,7 @@ try{
   const indicator=page.locator('#conversation .turn-working');
   async function check(seconds){
     await indicator.waitFor();
-    assert.equal(await page.locator('#productModeButton').getAttribute('aria-label'),'Codex 快捷操作');
+    assert.equal(await page.textContent('.sidebar-product'),'Codex');
     assert.equal(await indicator.count(),1);
     assert.equal(await indicator.textContent(),'正在工作...');
     assert.equal(await indicator.getAttribute('data-elapsed'),seconds+'s');

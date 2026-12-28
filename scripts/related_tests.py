@@ -249,7 +249,7 @@ HINTS = {
     ),
     "accounts": ("preferredpermissionmode", "defaultpermission", "autocontinue", "host/continuation", "quotaevents", "profile/signed-in", "stationactivity", "nativeremote", "host/remote", "profile", "accountswitcher", "loginrequired", "requireworkerlogin", "account-hub", "localaccount", "subscriptionend", "showusage", "station-account"),
     "drafts": ("pauseturn", "continueturn", "observepause", "composeraction", "turnactions", "interruptturn", "synccomposersubmitstate", "composerprogress", "draft", "attachment", "submitprompt", "host/edit"),
-    "history": ("summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "renderturn", "activitysummary", "addactivity", "hasearlier", "syncactivethread", "cage/", "openthread", "thread/list"),
+    "history": ("forkusermessage", "user-fork", "summarythread", "autotitle", "thread/name/updated", "threadupdatedat", "threadwriter", "historypages", "threadsearch", "renderturn", "activitysummary", "addactivity", "hasearlier", "syncactivethread", "cage/", "openthread", "thread/list"),
     "queue": ("stationactivity", "queue", "metadatapatch", "nativeprojects", "attention", "serverrequest", "userquestions", "request_user_input", "steer", "questionreply"),
     "git": ("review", "projectaction", "worktree"),
     "files": ("deliverylinks", "deliveryarchive", "host/files", "filestreams", "/api/files", "uploadroot", "filetree"),

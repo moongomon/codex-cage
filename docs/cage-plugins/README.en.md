@@ -26,7 +26,7 @@ The optional legacy endpoint returns `expectedGeneration` and `expectedRevision`
 
 The investigation and failure reproductions below describe the pre-change baseline at `b8f9ff6` with the then-current working tree.
 
-Start with **trusted modules shipped with Cage, a host on each workstation and declarative UI contributions**. Migrate `cage.memory` first. Show Memory center in both the sidebar and quick actions only when the workstation confirms that the built-in memory MCP is usable. Keep the recovery control in General settings. The visibility fix can ship independently. The plugin host lets a single activation decision cover UI, commands, tools, turn hooks and jobs.
+Start with **trusted modules shipped with Cage, a host on each workstation and declarative UI contributions**. Migrate `cage.memory` first. Show Memory center in the sidebar only when the workstation confirms that the built-in memory MCP is usable. Keep the recovery control in General settings. The visibility fix can ship independently. The plugin host lets a single activation decision cover UI, commands, tools, turn hooks and jobs.
 
 ## 1. Investigation
 
@@ -38,7 +38,7 @@ Start with **trusted modules shipped with Cage, a host on each workstation and d
 | Tools | [Startup](../../webui/server.ts#L164) registers `cage_memory` and `cage_station`. [Station MCP](../../webui/station-mcp.js) uses a private Unix socket. [Memory stdio](../../webui/plugins/memory/memory-stdio.js) creates another service instance, so a WebUI process flag alone cannot revoke access. Verify inventory, policy and execution separately. |
 | Turns | [Project moves](../../webui/thread-projects.js#L50) may change cwd. [Handoff](../../webui/shared-conversations.js#L609) distinguishes the logical root from the writable native thread. [Submission receipts](../../webui/server.ts#L297) and [notifications](../../webui/server.ts#L391) arrive separately. Neither the selected view, title nor a start notification proves ownership. |
 | Persistence | [Memory service](../../webui/plugins/memory/memory-mcp.js), [background recall](../../webui/plugins/memory/memory-background.js) and [learning](../../webui/plugins/memory/memory-learning.js) maintain distinct settings epochs, recall generations, evidence and leases. Enforce consistency inside storage transactions. |
-| UI | [Sidebar](../../webui/public/index.html#L70), [quick actions](../../webui/public/app.js#L3292), [settings](../../webui/public/session-tools.js) and [submission](../../webui/public/app.js#L2453) have separate mounting paths. Project available entries centrally and reuse the existing dialog and controls. |
+| UI | [Sidebar](../../webui/public/index.html#L70), [settings](../../webui/public/session-tools.js) and [submission](../../webui/public/app.js#L2453) have separate mounting paths. Project available entries centrally and reuse the existing dialog and controls. |
 
 **Isolated observation.** With an empty HOME, real WebUI and Codex subprocesses and a local synthetic model, we queried `mcpServerStatus/list` with `serverName=cage_memory` and `detail=toolsAndAuthOnly`. Default, capture off, recall also off, service off and built-in reselected all returned the same five tools with workstation-level `runtimeStatus:null`. These probes took 171–538 ms. Keep probing off the turn path. Selecting the built-in service again left recall disabled.
 
@@ -83,7 +83,7 @@ See [defaults](v1/memory.config.json). Existing settings take precedence. When d
 
 ## 3. Visibility and lifecycle
 
-Reserve `/settings/cage-plugins` and General → Local shared memory for recovery. The optional view contributes to both sidebar and quick actions after Task center. Sort ties by plugin ID then view ID. Render only IDs returned by the current workstation's catalog with a matching local renderer. Hide on initial load, disconnection, unknown grants and version mismatch. Recheck deep links, shortcuts and handlers. Preserve a copyable draft and stop submissions when disabled.
+Reserve `/settings/cage-plugins` and General → Local shared memory for recovery. The optional view appears after Task center in the sidebar. Sort ties by plugin ID then view ID. Render only IDs returned by the current workstation's catalog with a matching local renderer. Hide on initial load, disconnection, unknown grants and version mismatch. Recheck deep links, shortcuts and handlers. Preserve a copyable draft and stop submissions when disabled.
 
 | Effective state | Center | Recall | Capture and learning |
 |---|---|---|---|
@@ -170,7 +170,7 @@ The [example request](v1/example.configure.json) disables capture. Guards are `e
 ## 5. Migration and acceptance
 
 1. Fix temporary isolation first. Check model inputs and available tools for Git helpers, automatic titles, side questions and ordinary threads. Establish the existing memory baseline.
-2. Add a read-only registry, catalog and permission evaluation. Compare projections with one writer. Cover startup failures, initial visibility, General settings recovery, mobile, both languages, quick actions and command drafts.
+2. Add a read-only registry, catalog and permission evaluation. Compare projections with one writer. Cover startup failures, initial visibility, General settings recovery, mobile, both languages, sidebar entries and command drafts.
 3. Route tools and settings through one adapter. Quiesce all older workers, stdio processes and jobs sharing the database. Add revision and receipt metadata in place using repeatable transactions. Avoid rewriting preferences or triggering evidence cleanup. Refuse cutover with active old writers. Test two shared accounts and one isolated account, colliding IDs after provider changes, stale settings, repeated disconnects, locks, storage failure and restart.
 4. Move context, capture and jobs with mutually exclusive old and new hooks. Exercise the source matrix, reordered receipts, edit recovery, unknown handoffs and load fallback. Rollback first stops new writers. Resume the single old dispatcher only after compatibility and disablement checks. Stay disabled on incompatibility.
 5. The [image](../../Dockerfile) includes webui. The [remote installer](../../scripts/remote-install.sh#L9) selects top-level JS/TS, dependency files and public assets. Update static registration, remote packaging, startup guidance, builds, [test selection](../../scripts/related_tests.py) and CI together. Test missing files and mixed versions. No online installation, user scripts, marketplace or generic Hub plugin runtime in v1.

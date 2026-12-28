@@ -275,3 +275,60 @@ await withPanel((method,params,thread)=>{
   });
   console.log('PASS instant conversation cache, background refresh, draft, offline retry and stale response');
 }
+
+// Repeated text and a steer must resolve to the clicked turn, never the latest turn.
+{
+  const prompt=id=>({id,type:'userMessage',content:[{type:'text',text:'Same question'}]});
+  const turns=['first','middle','last'].map(id=>({id,status:'completed',items:[
+    prompt('question-'+id),...(id==='middle'?[prompt('steer')]:[]),
+    {type:'agentMessage',id:'reply-'+id,text:'Reply '+id}
+  ]}));
+  const source={id:'one',name:'Demo',cwd:'/workspace/demo',status:{type:'idle'},turns};
+  const threads=[source],gate=Promise.withResolvers();
+  let attempts=0;
+  await withPanel(async(method,p)=>{
+    if(method==='thread/list')return {data:threads};
+    if(method==='thread/read'||method==='thread/resume')return {thread:threads.find(t=>t.id===p.threadId)};
+    if(method==='thread/fork'){
+      if(++attempts===1)throw new ExpectedRejection('Fork rejected');
+      await gate.promise;
+      const thread={...source,id:'branch',name:'Branch',turns:turns.slice(0,2)};
+      threads.push(thread);
+      return {thread};
+    }
+  },async(page,calls)=>{
+    const rows=page.locator('.user-turn'),fork=rows.nth(2).locator('.user-fork');
+    await page.fill('#prompt','Unsent draft');
+    assert.equal(await rows.count(),4);
+    assert.equal(await page.locator('.user-edit + .user-fork').count(),4);
+    for(const [width,locale,labels] of [[320,'zh-CN',['编辑','分叉']],[1280,'en',['Edit','Fork']]]){
+      await page.setViewportSize({width,height:800});
+      await page.selectOption('#languageSelect',locale,{force:true});
+      await rows.nth(2).hover();
+      await fork.filter({hasText:labels[1]}).waitFor();
+      assert.deepEqual(await rows.nth(2).locator('.user-edit,.user-fork').allTextContents(),labels);
+      const a=await rows.nth(2).locator('.user-edit').boundingBox(),b=await fork.boundingBox();
+      assert.ok(a.x+a.width<=b.x&&a.y===b.y&&b.x+b.width<=width);
+    }
+    await fork.click();
+    await page.locator('#toast',{hasText:'Fork rejected'}).waitFor();
+    assert.equal(await page.inputValue('#prompt'),'Unsent draft');
+    assert.equal(await page.textContent('#threadTitle'),'Demo');
+    await fork.evaluate(button=>{button.click();button.click()});
+    gate.resolve();
+    await page.waitForURL(url=>url.searchParams.get('thread')==='branch');
+    await page.getByText('Reply middle',{exact:true}).waitFor();
+    await page.reload();
+    await page.getByText('Reply middle',{exact:true}).waitFor();
+    assert.equal(await rows.count(),3);
+    assert.equal(await page.getByText('Reply last',{exact:true}).count(),0);
+    assert.equal(await page.inputValue('#prompt'),'');
+    await page.locator('.thread-item[data-id="one"] .thread-name').first().click();
+    await page.getByText('Reply last',{exact:true}).waitFor();
+    assert.equal(await rows.count(),4);
+    assert.equal(await page.inputValue('#prompt'),'Unsent draft');
+    const target={threadId:'one',lastTurnId:'middle',deferGoalContinuation:true};
+    expectRequests(calls,'thread/fork',[target,target]);
+    for(const method of ['host/edit','turn/start','turn/steer','thread/start'])expectRequests(calls,method,[]);
+  });
+}

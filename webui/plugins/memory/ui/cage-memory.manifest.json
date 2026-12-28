@@ -22,7 +22,7 @@
       "id": "center",
       "title": {"en": "Memory center", "zh-CN": "记忆中心"},
       "icon": "bookMarked",
-      "surfaces": ["sidebar.afterTasks", "quickActions"],
+      "surfaces": ["sidebar.afterTasks"],
       "when": {"modes": ["builtin"], "requireMcp": true}
     }],
     "commands": [{

@@ -20,7 +20,9 @@ After the first text message is accepted in a new web chat, the workstation uses
 
 Side task starts and results appear in the main conversation’s activity. Completion alerts follow the main turn, so a child can finish while the main turn keeps working. You can still check each child’s status and pending approvals.
 
-The send button changes with the task. During a turn, leave the composer empty to **Pause task**, or enter a message to **Steer**. Once the pause is confirmed, **Continue paused task** asks Codex to check existing results and continue in the same conversation, even after refreshing the tab. Typing a new message brings back **Send**. To pause or continue without sending your draft, use the current conversation’s **…** menu in the sidebar. On wider screens, you can also use the **Codex** menu at the top. Choose **Stop** in either menu to end the turn without offering continuation.
+The send button changes with the task. During a turn, leave the composer empty to **Pause task**, or enter a message to **Steer**. Once the pause is confirmed, **Continue paused task** asks Codex to check existing results and continue in the same conversation, even after refreshing the tab. Typing a new message brings back **Send**. To pause or continue without sending your draft, use the current conversation’s **…** menu in the sidebar. Choose **Stop** in that menu to end the turn without offering continuation.
+
+Select **Fork** next to **Edit** below a user message to open a new conversation with the history through the end of that turn, including the reply. The original conversation and its draft stay intact. Follow-up messages sent during the same turn share a fork point. Wait for the turn to finish before forking it.
 
 A blue dot indicates a new reply in this browser. Open the conversation to clear it, or mark it manually from the context menu. Choose **Mark all read** next to **Projects** to clear all dots recorded in this browser, including conversations outside the search results and in collapsed groups. Tabs and accounts on the same site share reading progress. Clearing site data resets it.
 
@@ -44,7 +46,7 @@ Choose `/remember` from the slash menu, add your text and submit to save a globa
 
 The built-in provider saves recognized independent preferences separately. If “Reply in Chinese” already exists, `/remember Answer in Chinese and keep replies short` adds only “keep replies short”. Manual saves flag conflicts in the same scope and ask you to review close matches.
 
-**Memory center** appears below **Task center** in the sidebar and in quick actions when the built-in provider and recall are enabled and the workstation confirms all five memory tools are available. **Settings → General → Local shared memory** remains available even when the shortcut is hidden.
+**Memory center** appears below **Task center** in the sidebar when the built-in provider and recall are enabled and the workstation confirms all five memory tools are available. **Settings → General → Local shared memory** remains available even when the shortcut is hidden.
 
 The bundled `cage.memory` plugin handles memory settings, commands, recall and learning. Existing notes stay in the same local database. See [plugin boundaries and verification](docs/cage-plugins/README.en.md).
 

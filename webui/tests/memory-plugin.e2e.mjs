@@ -210,6 +210,8 @@ async function injectionMessages(){
       await other.change({action:'switch',enabled});
       send('host/cagePlugins/changed',{id:manifest.id,apiVersion:1});
       await summary.waitFor({state:enabled?'visible':'detached'});
+      assert.equal(await row.locator('.user-edit + .user-fork').count(),1);
+      assert.equal(await row.locator('.memory-footer .user-fork').count(),Number(enabled));
     }
     assert.equal(await page.locator('.user-turn summary').count(),1);
     await summary.click();

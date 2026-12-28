@@ -7,7 +7,7 @@
 #memoryTitle{display:flex;align-items:center;gap:8px}
 #memoryCenter :is([data-memory-body],.memory-content){min-height:0;flex:1;display:flex;flex-direction:column;gap:12px}
 #memoryCenter .memory-page{transition:none;overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;padding:2px 4px 8px 2px}
-#memoryCenterButton[hidden],[data-plugin-action][hidden],#memoryCenter [hidden],#generalPreferences .memory-entry .tool-row[hidden]{display:none}
+#memoryCenterButton[hidden],#memoryCenter [hidden],#generalPreferences .memory-entry .tool-row[hidden]{display:none}
 #memoryCenter .memory-tabs{display:flex;gap:3px;flex:none;padding:3px;border-radius:11px;background:var(--app-input)}
 .memory-tabs .memory-tab{flex:1;min-width:0;min-height:var(--control-height);padding:4px;border-radius:8px;font-weight:500;font-size:13px;text-align:center;color:var(--app-text-secondary)}
 .memory-tabs .memory-tab:is(:hover,[aria-selected=true]){color:var(--app-text)}

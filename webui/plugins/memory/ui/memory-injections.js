@@ -14,8 +14,8 @@ export function injectionHistory({state,rpc,plugins}){
   const queue=new Set();
   let version=0,timer;
   function remove(footer){
-    const edit=footer.querySelector('.user-edit');
-    if(edit)footer.before(edit);
+    const actions=footer.querySelector('.user-message-actions');
+    if(actions)footer.before(actions);
     footer.remove();
   }
   function schedule(el){
@@ -70,8 +70,8 @@ function show(el,root,count,load){
   footer.className='memory-footer';
   footer.dataset.root=root;
   footer.dataset.turn=el.dataset.pluginTurn;
-  const edit=bubble.querySelector('.user-edit');
-  if(edit){edit.before(footer);footer.append(edit)}
+  const actions=bubble.querySelector('.user-message-actions');
+  if(actions){actions.before(footer);footer.append(actions)}
   else bubble.append(footer);
   const record=document.createElement(count?'details':'small');
   record.className='memory-injection';

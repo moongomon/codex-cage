@@ -18,8 +18,6 @@ await withPanel((method,p)=>{
 },async(page,calls,send)=>{
   await page.selectOption('#languageSelect','en',{force:true});
   const entry=page.locator('#memoryCenterButton');
-  const quick=page.locator('.quick-actions');
-  const menu=quick.getByRole('button',{name:'Memory center',exact:true});
   const dialog=page.locator('#memoryCenter');
   const draft='/remember keep this private';
   const refresh=next=>{
@@ -36,16 +34,16 @@ await withPanel((method,p)=>{
   await page.click('#sendButton');
   await page.getByText('Memory is unavailable. Your draft was kept.').waitFor();
   assert.equal(await page.inputValue('#prompt'),draft);
-  await page.click('#productModeButton');
-  assert(!await menu.isVisible());
+  assert(!await entry.isVisible());
   refresh(memoryCatalog('off'));
   delayed.resolve(memoryCatalog());
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  assert(!await menu.isVisible());
+  assert(!await entry.isVisible());
   assert(!calls.some(c=>['turn/start','turn/steer','thread/start','host/memory'].includes(c.method)));
   refresh(memoryCatalog());
-  await menu.waitFor();
-  await menu.click();
+  await entry.waitFor();
+  assert.equal((await entry.textContent()).trim(),'Memory center');
+  await entry.click();
   await dialog.getByRole('tab',{name:'Memories'}).waitFor();
   assert.equal(calls.filter(c=>c.method==='host/memory').length,1);
   refresh(()=>{throw new ExpectedRejection('unavailable')});
@@ -66,18 +64,14 @@ await withPanel((method,p)=>{
   await page.fill('#prompt',draft);
   refresh(memoryCatalog());
   await entry.waitFor();
-  await page.click('#productModeButton');
-  await menu.waitFor();
   refresh(memoryCatalog('socket'));
-  await menu.waitFor({state:'hidden'});
-  await page.keyboard.press('Escape');
   await hidden();
   assert.equal(await page.inputValue('#prompt'),draft);
   assert.equal(await page.textContent('#threadTitle'),'Demo');
   assert(await page.locator('#taskCenterButton').isVisible());
   assert.equal(calls.filter(c=>c.method==='host/memory').length,1);
   assert(!calls.some(c=>['turn/start','turn/steer','thread/start'].includes(c.method)||c.method==='host/queue'&&c.params.action!=='list'));
-  console.log('PASS plugin startup, late result, revocation, live quick menu, command privacy and draft retention');
+  console.log('PASS plugin startup, late result, revocation, sidebar entry, command privacy and draft retention');
 });
 
 // Neither the settings recovery path nor a late command may retain authority

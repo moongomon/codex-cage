@@ -30,7 +30,7 @@ await page.evaluate(()=>{
 });
 await page.click('#accountButton');
 const chatgpt=await page.evaluate(()=>({
-  product:document.querySelector('#productModeButton strong')?.textContent.trim(),
+  product:document.querySelector('.sidebar-product strong')?.textContent.trim(),
   newChat:document.querySelector('#newTask span:nth-child(2)')?.textContent.trim(),
   search:document.querySelector('#threadSearch')?.placeholder,
   projects:document.querySelector('#projectButton')?.textContent.trim(),

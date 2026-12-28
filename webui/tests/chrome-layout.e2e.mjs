@@ -14,7 +14,7 @@ const initial=await page.evaluate(()=>{
   const main=document.querySelector('.conversation-shell');
   const sidePanel=document.querySelector('#sidePanel');
   const root=getComputedStyle(document.documentElement);
-  const product=topbar.querySelector('.window-brand #productModeButton');
+  const product=topbar.querySelector('.window-brand .sidebar-product');
   const search=topbar.querySelector('.window-brand #sidebarSearchButton');
   const controls=[product,search].map(node=>node?.getBoundingClientRect());
   const headingRect=topbar.querySelector('.thread-heading').getBoundingClientRect();

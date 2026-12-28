@@ -2,7 +2,7 @@
 
 [简体中文](agent-rooms.md) | [Plugin API](cage-plugins/README.en.md)
 
-Open **Agent rooms** from the sidebar or quick actions. Define the team, then assign tasks and specify which results each task needs and where to send rework. A member may own several tasks or just join discussions. Creating, viewing and editing a room use no model calls.
+Open **Agent rooms** from the sidebar. Define the team, then assign tasks and specify which results each task needs and where to send rework. A member may own several tasks or just join discussions. Creating, viewing and editing a room use no model calls.
 
 ## Chat in a room
 

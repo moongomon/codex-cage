@@ -539,7 +539,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .send-button{width:32px;height:32px;flex:0 0 32px;border-radius:50%;margin-left:1px;background:var(--app-text);color:var(--app-main)}
 .send-button:hover{filter:brightness(.9)}
 .send-button .icon-slot,.send-button .icon-slot>svg{width:16px;height:16px}
-.send-button:is([data-submit-mode=pause],[data-submit-mode=continue]) .icon-slot>svg{width:20px;height:20px;transform:none}
+.send-button:is([data-submit-mode=pause],[data-submit-mode=continue]) :is(.icon-slot,.icon-slot>svg){width:20px;height:20px;transform:none}
 @media(max-width:720px){
   .composer textarea{min-height:62px}
   .composer-footer{overflow:hidden}
@@ -649,13 +649,10 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .mobile-device .app-shell:has(#sidebarSearchButton[aria-expanded=true]) .sidebar-top{padding-top:48px}
 .sidebar>div{transition:opacity var(--sidebar-motion-duration) var(--sidebar-motion-easing)}
 .sidebar-top{position:relative;gap:8px;padding:8px 8px 0}
-.sidebar-product{min-width:0;height:32px;display:flex;align-items:center;gap:4px;padding:0 8px;border-radius:12px;color:var(--app-text);text-align:left}
-.sidebar-product:hover{background:var(--app-hover)}
+.sidebar-product{min-width:0;height:32px;display:flex;align-items:center;padding:0 8px;color:var(--app-text)}
 .sidebar-product strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"OpenAI Sans",var(--ui);font-size:17px;line-height:24px;font-weight:600;letter-spacing:0}
 .mobile-device .sidebar-product{padding-inline:4px}
 .mobile-device .sidebar-product strong{font-size:15px}
-.sidebar-product .chevron{width:12px;height:12px;min-width:12px}
-.sidebar-product .chevron svg{width:10px;height:10px}
 .sidebar-toolbar-button,.sidebar-help-button{width:32px;height:32px;min-width:32px;display:grid;place-items:center;border-radius:10px;color:var(--app-text-secondary)}
 .sidebar-toolbar-button{margin-left:auto}
 .sidebar-toolbar-button:hover,.sidebar-help-button:hover,.sidebar-help-button[aria-expanded=true]{background:var(--app-hover);color:var(--app-text)}
@@ -808,7 +805,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .drop-hint[hidden]{display:none}
 /* 颜色一律用 --app-* 令牌：主题跟随 prefers-color-scheme，写死的 #242424 / #e9e9e9 在浅色主题下会变成黑底黑字 */
 .user-bubble{display:flex;flex-direction:column;align-items:flex-end;gap:2px;max-width:min(80%,760px);min-width:0}
-.user-bubble:has(.user-message-edit) :is(.memory-injection,.redact-checks){display:none}
+.user-bubble:has(.user-message-edit) :is(.user-message-actions,.memory-injection,.redact-checks){display:none}
 :is(.memory-injection,.redact-checks){min-width:0;max-width:100%;color:var(--app-text-tertiary);font-size:11.5px;line-height:20px;text-align:left}
 :is(.memory-injection,.redact-checks) summary{display:flex;align-items:center;justify-content:flex-end;gap:5px;cursor:pointer;list-style:none;border-radius:5px}
 :is(.memory-injection,.redact-checks) summary::-webkit-details-marker{display:none}
@@ -819,9 +816,10 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 :is(.memory-injection-body,.redact-checks>.redact-list){margin-top:5px;max-height:min(42dvh,400px);overflow:auto;overscroll-behavior:contain;max-width:520px;padding:3px 12px;border:1px solid var(--app-border);background:var(--app-input);border-radius:12px;color:var(--app-text-secondary);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 @media(max-width:720px){:is(.memory-injection,.redact-checks) summary{min-height:30px}}
 .user-bubble .user-message{max-width:100%;text-align:left}
-.user-edit{height:20px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--app-text-tertiary);font-size:10.5px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
-.user-turn:hover .user-edit,.user-edit:focus-visible{opacity:1}
-.user-edit:hover{color:var(--app-text);background:var(--app-hover)}
+.user-message-actions:not([hidden]){display:flex;gap:2px;flex:none}
+.user-message-actions button{height:20px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--app-text-tertiary);font-size:10.5px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
+.user-turn:hover .user-message-actions button,.user-message-actions:focus-within button{opacity:1}
+.user-message-actions button:hover:not(:disabled){color:var(--app-text);background:var(--app-hover)}
 .user-message-edit{display:flex;flex-direction:column;gap:6px;width:100%;min-width:min(340px,100%)}
 .user-message-input{width:100%;resize:none;padding:8px 12px;border:1px solid var(--app-border-default);border-radius:16px;background:var(--app-input);color:var(--app-text);font:inherit;font-size:var(--codex-chat-font-size);line-height:calc(var(--codex-chat-font-size) + 8px);outline:none}
 .user-message-input:focus{border-color:color-mix(in oklab,var(--app-text) 28%,transparent)}
@@ -1125,7 +1123,6 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 }
 .async-question:has(form){margin-block:6px 14px}
 @media(max-width:640px){
-  .mobile-device .sidebar-product .chevron{display:none}
   .mobile-device .window-brand{gap:1px;padding-inline:4px}
 }
 @media(max-width:360px){
@@ -1282,7 +1279,7 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 .projectless-option[hidden]{display:none}
 .folder-head>div>span{overflow-wrap:anywhere}
 @media (hover:none),(max-width:720px){
-  .user-turn .user-edit{opacity:1;min-height:28px;min-width:42px;font-size:12px}
+  .user-turn .user-message-actions button{opacity:1;min-height:28px;min-width:42px;font-size:12px}
 }
 #projectHostRow:not([hidden]){display:flex;align-items:center;gap:12px;padding:10px 14px;font-size:13px}
 #projectHost{flex:1;min-width:0;min-height:36px;border:1px solid var(--app-border-default);border-radius:7px;background:var(--app-panel);color:var(--app-text);padding:0 8px}
@@ -1345,7 +1342,6 @@ dialog.cage-menu{
 }
 .cage-menu>.dialog-header,.cage-menu>.dialog-actions,.cage-menu>.cage-action{flex:none}
 .cage-menu>.dialog-header strong{max-height:4.5em;overflow:auto}
-dialog.quick-actions{height:min(364px,92dvh)}
 dialog.archive-list{width:min(520px,94vw);max-width:94vw;height:min(580px,92dvh)}
 dialog.archive-list .cage-action{overflow-wrap:anywhere}
 dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:hidden}

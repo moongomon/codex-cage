@@ -212,6 +212,18 @@ await workbench({locale:'zh-CN',thread:alpha,handle:async(method,params)=>{
   if(sent.length!==1||sent[0].params.threadId!=='a')throw Error('Navigation changed delivery');
 });
 
+async function expectCenteredIcon(button){
+  const offset=await button.evaluate(node=>{
+    const box=node.getBoundingClientRect();
+    const icon=node.querySelector('svg').getBoundingClientRect();
+    return {
+      x:(icon.left+icon.right-box.left-box.right)/2,
+      y:(icon.top+icon.bottom-box.top-box.bottom)/2,
+    };
+  });
+  assert.ok(Math.abs(offset.x)<=0.5&&Math.abs(offset.y)<=0.5,'Off-center composer icon '+JSON.stringify(offset));
+}
+
 for(const outcome of ['resume','newer','stop','finished','disconnect']){
   const turn={id:'busy',status:'inProgress',items:[]};
   const thread={id:'pause-test',cwd:'/workspace',status:{type:'active'},turns:[turn]};
@@ -230,6 +242,7 @@ for(const outcome of ['resume','newer','stop','finished','disconnect']){
     };
     const count=method=>calls.filter(c=>c.method===method).length;
     await page.locator('#sendButton[data-submit-mode="pause"]').waitFor();
+    await expectCenteredIcon(button);
     if(await page.locator('#pauseTurn,#continueTurn').count()||await button.getAttribute('aria-label')!=='暂停任务')
       throw Error('Pause must replace send');
     if(outcome==='stop')await menu('停止');
@@ -255,6 +268,7 @@ for(const outcome of ['resume','newer','stop','finished','disconnect']){
     await resume.waitFor();
     await page.reload();
     await resume.waitFor();
+    await expectCenteredIcon(resume);
     if(await resume.getAttribute('aria-label')!=='继续任务'||!await resume.locator('path').count())throw Error('Missing resume action');
     await page.fill('#prompt','unsent draft');
     if(await button.getAttribute('data-submit-mode')!=='send')throw Error('User input takes priority');
@@ -304,6 +318,7 @@ import assert from 'node:assert/strict';
     const button=page.locator('#sendButton');
     const mode=name=>page.locator('#sendButton:enabled[data-submit-mode="'+name+'"]').waitFor();
     await mode('pause');
+    await expectCenteredIcon(button);
     const rect=await button.boundingBox();
     await page.mouse.move(rect.x+3,rect.y+rect.height/2);
     await page.mouse.down();
@@ -321,8 +336,8 @@ import assert from 'node:assert/strict';
     notify('turn/started',{threadId:'a',turn});
     await page.locator('#sendButton[data-turn-id="second"]').waitFor();
     await page.keyboard.up('Space');
-    await page.click('#productModeButton');
-    const menu=page.locator('.quick-actions');
+    await page.click('.thread-item[data-id="a"] .thread-options');
+    const menu=page.locator('dialog[open]');
     assert.equal(await menu.getByRole('button',{name:'Stop',exact:true}).count(),1);
     await page.keyboard.press('Escape');
     assert.deepEqual(calls.filter(c=>c.method?.startsWith('turn/')),[]);

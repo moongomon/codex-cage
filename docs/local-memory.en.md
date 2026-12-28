@@ -2,7 +2,7 @@
 
 [简体中文](local-memory.md)
 
-**Memory center** appears below **Task center** in the sidebar and in quick actions when the built-in provider and recall are enabled and the workstation confirms all five memory tools are available. **Settings → General → Local shared memory** remains available even when the shortcut is hidden.
+**Memory center** appears below **Task center** in the sidebar when the built-in provider and recall are enabled and the workstation confirms all five memory tools are available. **Settings → General → Local shared memory** remains available even when the shortcut is hidden.
 
 The bundled `cage.memory` plugin handles memory settings, commands, recall and learning. Existing notes stay in the same local database. After a settings epoch change, call `memory_list` again before writing from an existing MCP connection. If a save loses its reply, the client checks the receipt on the originating workstation. If the outcome is unknown, refresh and check the library before submitting again. A pending history review may still be running. Refresh later to see its results. Approving a suggestion from another project keeps its original destination unless you explicitly change the scope.
 

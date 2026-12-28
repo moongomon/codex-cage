@@ -29,7 +29,7 @@ const result={
   sidebar:await box('#sidebar'),
   newTask:await box('#newTask'),
   search:await box('#sidebarSearchButton'),
-  productLabel:await box('#productModeButton strong'),
+  productLabel:await box('.sidebar-product strong'),
   projectRow:await box('.sidebar-project-row'),
   firstThread:await box('.thread-item'),
   threadDetails:await page.locator('.thread-item').first().evaluate(row=>{

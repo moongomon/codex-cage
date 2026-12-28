@@ -31,9 +31,15 @@ await withPanel(fixture,async page=>{
   await page.evaluate(()=>localStorage.setItem('codex-webui-locale','zh-CN'));
   await page.reload();
   await page.locator('.thread-item').first().waitFor();
-  await page.click('#productModeButton');
-  await page.locator('.quick-actions').waitFor();
-  await page.keyboard.press('Escape');
+  const title=page.locator('.window-brand .sidebar-product');
+  assert.equal(await title.textContent(),'Codex');
+  await title.click();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  assert.equal(await title.evaluate(el=>el.tabIndex),-1);
+  assert.equal(await title.locator('svg,button,[aria-haspopup]').count(),0);
+  await page.click('#sidebarSearchButton');
+  await page.locator('#threadSearch').waitFor();
+  await page.click('#sidebarSearchClose');
   await page.click('#sidebarHelpButton');
   await page.locator('#sidebarHelpMenu').waitFor();
   await page.keyboard.press('Escape');

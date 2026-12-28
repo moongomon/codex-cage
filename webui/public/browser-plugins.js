@@ -44,11 +44,9 @@ export class BrowserPlugins{
         const spec=manifest.contributes.views?.find(v=>v.id===view.id);
         if(!spec)continue;
         const visible=()=>!!catalog.guard(view.id);
-        this.views.push({...view,visible,surfaces:spec.surfaces});
+        this.views.push({...view,visible});
         catalog.subscribe(()=>{
           document.getElementById(view.button).hidden=!visible();
-          for(const action of document.querySelectorAll('[data-plugin-action]'))
-            if(action.dataset.pluginAction===view.button)action.hidden=!visible();
         });
       }
     }
@@ -59,13 +57,8 @@ export class BrowserPlugins{
   refresh(force){return Promise.all(this.catalogs.map(c=>c.refresh(force)))}
   subscribe(fn){for(const c of this.catalogs)c.subscribe(fn)}
   settings(){return this.panels.map(render=>render())}
-  quickActions(){return this.views.filter(v=>v.surfaces.includes('quickActions')).map(v=>[this.t(v.title),v.button])}
   restorePane(){return this.views.some(view=>view.visible()&&view.restorePane?.())}
   contains(path){return this.views.some(v=>[v.button,v.dialog,v.pane].some(id=>id&&path.includes(document.getElementById(id))))}
-  bindAction(action,id){
-    const view=this.views.find(v=>v.button===id);
-    if(view){action.dataset.pluginAction=id;action.hidden=!view.visible()}
-  }
   parse(text){
     for(const command of this.commands){
       const parsed=command.parse(text);
