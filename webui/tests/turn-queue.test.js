@@ -195,3 +195,18 @@ test('child completions resolve their requests without reporting a finished user
     expect(a.snapshot().waiting).toEqual([]);
   }
 });
+
+test('masking reconnect leaves a paused follow-up intact and never auto-retries',async()=>{
+  let sent=0;
+  const q=new TurnQueue(async()=>{sent++;throw Error('paused')},()=>{});
+  const threadId='fictional';
+  q.started({threadId,turn:{id:'initial'}});
+  q.change({action:'add',threadId,turnId:'initial',input:[{type:'text',text:'retain'}]});
+  expect(q.hasWork(true)).toBe(true);
+  await q.completed({threadId,turn:{id:'initial',status:'completed'}});
+  expect(q.hasWork()).toBe(true);
+  expect(q.hasWork(true)).toBe(false);
+  q.disconnected();
+  expect(q.list(threadId).items[0].text).toBe('retain');
+  expect(sent).toBe(1);
+});

@@ -24,8 +24,9 @@ const messages={
   'Optional local detectors':'可选本地检测器','Require AstrLink Guard':'强制使用 AstrLink Guard','Minimum confidence':'最低置信度','Check PNG and JPEG with PP-OCR':'使用 PP-OCR 检查 PNG 和 JPEG','Install the local weights first. If any selected detector fails, sending stops.':'请先安装本地模型。任何已选检测器故障都会暂停发送。','Images checked':'已检查图片','Preview only. Messages are not protected.':'仅预览，实际消息未受保护。',
   'Enable masking':'开启脱敏保护','Disable masking':'关闭脱敏保护',
   'All accounts and workstations share this switch and these rules. Check history stays separate.':'所有账号和工作站共用开关和规则。检查记录按账号隔离。',
-  'Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.':'切换前请先完成任务并处理待发消息。所有工作站将重新连接。开启后会暂停跨账号接续、智能体房间和实时语音。',
+  'When enabled, busy workstations reconnect after current tasks finish. Existing turns stay unprotected. Masking pauses handoffs, rooms and voice sessions.':'开启后，忙碌的工作站会在当前任务结束后重新连接。进行中的轮次仍未受保护。开启后会暂停跨账号接续、智能体房间和实时语音。',
   'Save your rule changes before switching.':'请先保存规则修改，再切换保护状态。',
+  'Masking enabled. New messages are paused until reconnection. Current turns remain unprotected. Stop any turn waiting for input and close temporary chats and voice sessions.':'已开启脱敏，重新连接前暂停发送新消息。进行中的轮次仍未受保护。请停止等待输入的任务，关闭临时会话和语音会话。',
   'Reconnecting to Codex…':'正在重新连接 Codex…',
   'Settings changed or disconnected. Copy any unsaved edits before reloading.':'设置已变更或连接已断开。重新加载前，请复制需要保留的修改。',
   'Discard edits and reload':'放弃修改并重新加载',
@@ -114,6 +115,10 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       if(seq!==ticket||!panel.isConnected)return;
       const {entry,config:c}=snapshot;
       if(entry.generation!==catalog.entry?.generation){unavailable();return}
+      if(c.enabling){
+        panel.replaceChildren(node('strong','Masking enabled. New messages are paused until reconnection. Current turns remain unprotected. Stop any turn waiting for input and close temporary chats and voice sessions.'));
+        return;
+      }
       if(c.valid===false){unavailable();return}
       const p=c.policy,locked=!!c.route;
       const status=node('strong',({preview:'Preview only. Messages are not protected.',active:'Protected text requests',
@@ -138,7 +143,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       if(locked)head.append(node('small','Checking credentials is mandatory. Unsupported attachments and incomplete checks stop delivery.'),
         node('small','Model traffic only. Tool network access is separate.'));
       head.append(node('small','All accounts and workstations share this switch and these rules. Check history stays separate.'));
-      if(c.canSwitch)head.append(node('small','Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.'));
+      if(c.canSwitch)head.append(node('small','When enabled, busy workstations reconnect after current tasks finish. Existing turns stay unprotected. Masking pauses handoffs, rooms and voice sessions.'));
       else if(c.valid&&locked)head.append(node('small','Deployment requires masking.'));
       head.append(confirmBox,warning);
       body.append(head);
@@ -155,7 +160,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
             notify(t('Masking was not switched. A workstation is busy. Finish tasks, close temporary chats and clear queues across all accounts before retrying.'));
             return;
           }
-          if(response.receipt.outcome!=='committed'||!!response.snapshot.config.route!==on)throw Error();
+          if(response.receipt.outcome!=='committed'||!!(response.snapshot.config.route||response.snapshot.config.enabling)!==on)throw Error();
           if(ticket===seq)state.config.redaction=on;
         }catch{
           notify(t('No confirmation received. Check the reloaded protection status before retrying.'));

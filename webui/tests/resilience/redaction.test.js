@@ -373,3 +373,92 @@ rules('masking configuration is independent of upstream credentials across resta
     }finally{h.close()}
   }
 }));
+
+fault('enable during a preview turn survives a lost reply and two restarts without replay',()=>temporary(async root=>{
+  const a=openGlobal(root,'source'),b=openGlobal(root,'peer');
+  let sent=0;
+  try{
+    check.throws(()=>a.dispatchPreview('turn/start',()=>{throw Error('pipe closed')}),/pipe closed/);
+    check(!a.shared.reader);
+    a.dispatchPreview('turn/start',()=>{sent++});
+    b.dispatchPreview('turn/start',()=>{sent++});
+    await check.rejects(toggle(a,true,{},(_,publish)=>{publish();throw Error('lost reply')}),/lost reply/);
+    for(const station of [a,b]){
+      check(station.publicConfig().enabling);
+      check(!station.valid());
+      check.throws(()=>station.dispatchPreview('turn/start',()=>{sent++}));
+      await check.rejects(toggle(station,true));
+      check.throws(()=>station.refresh(()=>{throw Error('busy')}));
+    }
+    for(let i=0;i<2;i++){
+      const restored=openGlobal(root,'restored');
+      try{
+        check.equal(restored.route,'api');
+        check(restored.valid());
+        check.throws(()=>restored.dispatchPreview('turn/start',()=>{sent++}));
+      }finally{restored.close()}
+    }
+    a.refresh();b.refresh();
+    check.equal(a.revision,b.revision);
+    check.equal(sent,2);
+    check.equal(a.route,'api');
+    check.equal(b.route,'api');
+    check(!a.publicConfig().enabling);
+    b.hold();
+    await check.rejects(toggle(a,false,{confirmOff:true}));
+    b.release();
+    await toggle(a,false,{confirmOff:true});
+    b.refresh();
+    b.dispatchPreview('turn/start',()=>{sent++});
+    check.equal(sent,3);
+  }finally{a.close();b.close()}
+}));
+
+rules('stale preview allows observation and cancellation only',()=>temporary(async root=>{
+  const a=openGlobal(root,'one'),b=openGlobal(root,'two');
+  try{
+    a.dispatchPreview('turn/start',()=>{});
+    await toggle(b,true);
+    for(const method of ['turn/start','turn/steer','thread/queue/start','thread/resume','thread/goal/set','review/start',undefined,'unknown']){
+      let writes=0;
+      check.throws(()=>a.dispatchPreview(method,()=>{writes++}));
+      check.equal(writes,0);
+    }
+    for(const method of ['turn/interrupt','thread/read','thread/unsubscribe','thread/queue/delete'])
+      check.equal(a.dispatchPreview(method,()=>method),method);
+    a.refresh();
+    check.equal(a.route,'api');
+  }finally{a.close();b.close()}
+}));
+
+generated('each preview dispatch releases its own reader on success and failure',
+  fc.array(fc.boolean(),{minLength:1,maxLength:20}),trace=>temporary(async root=>{
+    const h=openGlobal(root,'dispatch');
+    try{
+      for(const fail of trace){
+        const send=()=>h.dispatchPreview('turn/start',()=>{if(fail)throw Error('offline');return 1});
+        if(fail)check.throws(send,/offline/);
+        else check.equal(send(),1);
+        check(!h.shared.reader);
+      }
+    }finally{h.close()}
+  }));
+
+generated('tool text cannot hide a term at a generated output or terminal boundary',
+  fc.tuple(fc.integer({min:1,max:15}),fc.nat(40),fc.constantFrom(String.raw`\x1b`,String.raw`\u001b[31m`,'\x1b[31m')),
+  async([cut,split,escape])=>{
+    const detector=new Detectors();
+    const word='MarshmallowFjord';
+    const text=word.slice(0,cut)+escape+word.slice(cut);
+    const output=[text.slice(0,split),text.slice(split)].map(text=>({type:'input_text',text}));
+    const payload={model:'sample',input:[{type:'custom_tool_call_output',call_id:'example',output}]};
+    try{
+      const result=await detector.inspect(null,payload,{words:[word]},'outbound');
+      check.equal(result.stats.blocked,true);
+      check.equal(result.bytes,null);
+    }catch(e){
+      if(e.code!=='redaction_stopped')throw e;
+      // Splitting an escape token itself is rejected before detection.
+      check(split>cut&&split<cut+escape.length);
+    }finally{detector.close()}
+  });

@@ -470,4 +470,40 @@ test('outbound tool history accepts escaped controls only after checking every r
   assert.equal(calls.length,sent);
   assert.equal((await send(message(String.raw`\x1b`))).status,403);
   assert.equal((await send(message('Next'))).status,200);
-}));
+}),30000);
+
+test('segmented tool results inspect quoted code without treating source as an attachment',()=>fixture(async({host,calls,send})=>{
+  await host.save({addWords:[term]},host.revision);
+  const replay=(type,...chunks)=>{
+    const body=message('Continue');
+    body.input.unshift({type,call_id:'example',output:chunks.map(text=>({type:'input_text',text}))});
+    return body;
+  };
+  const prefix="'data:'+image.mime+';base64,'+readBytes(file)";
+  for(const type of ['custom_tool_call_output','function_call_output']){
+    const safe=replay(type,'Tool returned:\n',prefix+String.raw` code \x1b[0m \x09 \x53 \u0053 \x80`);
+    assert.equal((await send(safe)).status,200);
+    assert.deepEqual(JSON.parse(calls.at(-1).body).input[0],safe.input[0]);
+    const before=calls.length;
+    for(const parts of [
+      ['sample',String.raw`\x53yntheticHarbor888`],
+      [String.raw`\x53yn`,'theticHarbor888'],
+      ['Synthetic',String.raw`\x1bHarbor888`],
+      [String.raw`\x1b \x5`,'3yntheticHarbor888'],
+      ['tool',String.raw`\x5cx53yntheticHarbor888`],
+      ['tool',String.raw`\uD800`],
+      ['tool',prefix+' data:image/png;base64,AAAA'],
+      ["'data:'+image.mime+';base64,'+'AAAA'",''],
+      [prefix+' data:text/','plain;base64,AAAA'],
+      [String.raw`Synthetic\x1b[31m`,'Harbor888'],
+      ['Synthetic\x1b[31m','Harbor888'],
+      [String.raw`Synthetic\x48`,'\x1barbor888'],
+      [String.raw`Synthetic\x1b`,JSON.stringify('Harbor888')],
+      ['tool','-----BEGIN PRIVATE KEY-----\nfictional\n-----END PRIVATE KEY-----']
+    ])assert.equal((await send(replay(type,...parts))).status,403);
+    assert.equal(calls.length,before);
+    assert.equal(host.history[0].hits.PRIVATE_KEY,1);
+    host.detectors.close();
+    assert.equal((await send(safe)).status,200);
+  }
+}),15000);

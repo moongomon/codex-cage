@@ -11,7 +11,8 @@ import {withPanel} from './panel-fixture.mjs';
 const home=mkdtempSync(join(tmpdir(),'privacy-panel-'));
 writeFileSync(join(home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'synthetic'}));
 const redaction=new Redaction({codexHome:home,settingsHome:join(home,'global')});
-const host=new WorkstationPlugins({redaction},[redactBundle]);
+let busy=false;
+const host=new WorkstationPlugins({redaction,switchProtection:(commit,publish)=>busy?publish():commit()},[redactBundle]);
 try{
   await withPanel((m,p)=>m==='host/cagePlugins'?host.rpc(p):undefined,async(page,calls,push)=>{
     await page.selectOption('#languageSelect','en',{force:true});
@@ -83,6 +84,18 @@ try{
       assert.equal(peer.revision,redaction.revision);
       assert(!redaction.policy.words.includes('UnsavedExample'));
     }finally{peer.close()}
+    busy=true;
+    await panel.getByRole('button',{name:'开启脱敏保护'}).click();
+    await panel.getByText(/已开启脱敏，重新连接前暂停发送新消息/).waitFor();
+    assert.equal(redaction.route,'');
+    assert(!redaction.valid());
+    await page.selectOption('#languageSelect','en',{force:true});
+    await panel.getByText(/New messages are paused until reconnection/).waitFor();
+    busy=false;
+    assert(redaction.refresh());
+    push('host/cagePlugins/changed',{apiVersion:1,id:'cage.redact'});
+    await panel.getByRole('button',{name:'Disable masking'}).waitFor();
+    assert.equal(redaction.route,'api');
     assert(!calls.some(c=>c.method==='turn/start'||c.method==='turn/steer'));
   });
   console.log('Privacy settings preview, save, local-only rules and block passed');

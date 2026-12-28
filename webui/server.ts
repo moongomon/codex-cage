@@ -259,12 +259,16 @@ function maybeFinishShutdown() {
 
 function sendRaw(message: any,checked?:any) {
   if (shuttingDown) throw new Error("Codex WebUI is shutting down");
-  if(switchingProvider||(!redaction.route&&!redaction.valid()))throw stopped();
+  if(switchingProvider)throw stopped();
   startCodex();
-  // Take the read lock before a command can start model work. Keep it
-  // until the native reply and any turn/queue/voice activity have settled.
+  if(!redaction.route){
+    const bytes=JSON.stringify(message)+"\n";
+    redaction.dispatchPreview(message.method,()=>codex!.stdin.write(bytes));
+    return;
+  }
+  // Keep protected requests pinned through completion when disabling.
   if(redaction.shared&&/^(turn|review|thread|realtime)\//.test(message.method))redaction.hold();
-  const bytes=redaction.route?redaction.dispatched(checked):JSON.stringify(message);
+  const bytes=redaction.dispatched(checked);
   codex!.stdin.write(bytes + "\n");
 }
 
@@ -273,17 +277,20 @@ const readThread=async(threadId:string)=>(await request('thread/read',{threadId,
 // The provider is fixed for the lifetime of an app-server. Serialize the
 // durable mode change and the dispatch fence in the same JS turn. Only
 // child exit may release it, even if the browser loses the acknowledgement.
-function providerBusy(){
-  return conversations?.transfers||pending.size||nativeCalls||providerTurns.busy||turnQueue.hasWork()||attention.pending.size||editStorage.busy.size||
+function providerBusy(enabling=false){
+  return conversations?.transfers||pending.size||nativeCalls||providerTurns.busy||turnQueue.hasWork(enabling)||attention.pending.size||editStorage.busy.size||
     voiceSessions.sessions.size||temporary.opening||temporary.sessions.size||roomJobs||
     plugins.live.get('cage.rooms')?.instance.inflight?.size;
 }
 function releaseProtection(){
   if(redaction.shared?.reader&&!providerBusy())redaction.release();
 }
-function switchProtection(commit:()=>void){
+function switchProtection(commit:()=>void,publishEnable?:()=>void){
   if(shuttingDown||switchingProvider)throw stopped();
-  if(providerBusy())throw new MaskingBusy();
+  if(providerBusy(redaction.enabling())){
+    if(publishEnable)return publishEnable();
+    throw new MaskingBusy();
+  }
   const child=codex;
   redaction.release();
   commit();
@@ -1015,7 +1022,12 @@ const server = createServer(async (req, res) => {
         redaction.hold();
         const result=await plugin.execute(job,controller.signal);
         if(!res.destroyed)res.end(JSON.stringify(result));
-      }finally{roomJobs--;releaseProtection();clearInterval(pulse)}
+      }finally{
+        roomJobs--;
+        if(!roomJobs&&!redaction.route)redaction.release();
+        else releaseProtection();
+        clearInterval(pulse);
+      }
     }catch{if(!res.headersSent)res.writeHead(503);res.end()}
     return;
   }

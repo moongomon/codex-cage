@@ -57,7 +57,7 @@ class GlobalPolicy{
     this.file=lstatSync(this.path);
     requireSafe(this.file.isFile());
     this.db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
-    // Readers hold a rollback-journal lock through active model work.
+    // Use a rollback-journal lock for dispatch and protected work.
     // A process exit releases it, without a lease timeout or stale PID.
     requireSafe(this.db.query('PRAGMA journal_mode').get().journal_mode==='delete');
   }
@@ -232,6 +232,24 @@ export class Redaction{
     this.shared?.hold(this.raw);
   }
   release(){this.shared?.release()}
+  // Serialize the preview write with a concurrent enable, then let go even
+  // on a broken pipe. A longer lease (handoff or room) belongs to its caller.
+  dispatchPreview(method,write){
+    requireSafe(!this.route);
+    if(!this.valid()){
+      requireSafe(this.enabling()&&['turn/interrupt','thread/unsubscribe','thread/read',
+        'thread/list','thread/turns/list','thread/items/list','thread/queue/list','thread/queue/delete',
+        'thread/goal/clear','thread/realtime/stop'].includes(method));
+      return write();
+    }
+    if(!this.shared||this.shared.reader)return write();
+    this.hold();
+    try{return write()}finally{this.release()}
+  }
+  enabling(){
+    try{return !!this.shared&&!this.route&&!this.invalid&&this.shared.read().mode==='auto'}
+    catch{return false}
+  }
   refresh(transition=commit=>commit()){
     if(this.closed||this.invalid&&!this.retryLegacy)return false;
     if(!this.shared){
@@ -380,13 +398,18 @@ export class Redaction{
       this.manual=true;
       this.route=route;
       this.identity=this.principal();
-    });
+    },on&&this.shared?()=>{
+      // Publish only. The current child still has a direct connection.
+      // Its old revision now rejects new sends until refresh reconnects.
+      allowed();
+      this.shared.update(this.raw,this.policy,'auto');
+    }:undefined);
   }
   publicConfig(){
     const {words,rules,...policy}=this.policy;
     const login=this.login();
     const valid=this.valid();
-    return {valid,login:login.id,availableRoute:login.route||null,canSwitch:valid&&(!this.route||!!this.manual),
+    return {valid,enabling:!valid&&this.enabling(),login:login.id,availableRoute:login.route||null,canSwitch:valid&&(!this.route||!!this.manual),
       policy,wordCount:words.length,rules:rules.map(({kind,prefix})=>({kind,type:prefix?'prefix':'regex'})),
       route:this.route||null,state:!valid?'paused':!this.route?'preview':this.paused?'paused':'active'};
   }

@@ -81,8 +81,8 @@ export class TurnQueue {
       this.#threads.set(id,{items,error:'队列已恢复，请核对历史消息后再继续。'});
     }
   }
-  hasWork(){
-    return [...this.#threads.values()].some(q=>q.turn||q.busy||q.items.length);
+  hasWork(ignorePaused=false){
+    return [...this.#threads.values()].some(q=>q.turn||q.busy||q.items.length&&!(ignorePaused&&q.error));
   }
   list(id){
     const entry=this.#threads.get(id);

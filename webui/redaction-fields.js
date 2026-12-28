@@ -1,3 +1,4 @@
+import {stripVTControlCharacters} from 'node:util';
 export class MaskingBusy extends Error {}
 // Only transmit the serialized, inspected copy. Keep protocol identifiers and
 // schema keys immutable. A match there stops delivery instead of breaking IDs.
@@ -147,12 +148,46 @@ export function fields(value,ocr=false){
   const root={value:JSON.parse(source)},texts=[],images=[],imageSlots=[],fixed=[],groups=[],write=[],finish=[];
   const keys=new Set(),sources=[],issued=[];
   let sourceKind='other';
-  function add(text,keep,set){
-    requireSafe(text.isWellFormed()&&!/data:[^,\s]{0,128};base64,/i.test(text));
+  function checkText(text,quotedPrefixes){
+    // Tool source code can build a data URL prefix from a MIME property.
+    // Only ignore that expression for the inline-binary check.
+    const inline=quotedPrefixes?text.replace(/(['"])data:\1\+[a-z_$][\w$]*(?:\.[a-z_$][\w$]*)*\+\1;base64,\1(?=\+[a-z_$][\w$]*\()/gi,''):text;
+    requireSafe(text.isWellFormed()&&!/data:[^,\s]{0,128};base64,/i.test(inline));
+  }
+  function add(text,keep,set,quotedPrefixes=false){
+    checkText(text,quotedPrefixes);
     const index=texts.length;
     if(keep)fixed.push(index);
     sources.push(sourceKind);texts.push(text);write.push(set);
     return index;
+  }
+  // Codex returns terminal output as a list of input_text parts too.
+  // Only that exact output shape gets the additional interpretations.
+  const outputParts=new WeakSet();
+  const outputLists=new WeakSet();
+  for(const call of Array.isArray(root.value?.input)?root.value.input:[]){
+    if(!['function_call_output','custom_tool_call_output'].includes(call?.type)||
+        !Array.isArray(call.output)||!call.output.every(p=>p?.type==='input_text'&&typeof p.text==='string'))continue;
+    outputLists.add(call.output);
+    for(const part of call.output)outputParts.add(part);
+  }
+  const terminalControl=/[\x1b\x9b]/;
+  function probeEscapes(text,parts){
+    const pattern=/\\+(?:u([\da-f]{4})|x([\da-f]{2}))?/gi;
+    const decoded=text.replace(pattern,(raw,u,x)=>{
+      if(!u&&!x)return raw;
+      const code=Number.parseInt(u||x,16);
+      // Tool output can quote code examples. Never expand a second layer,
+      // arbitrary byte strings or malformed Unicode.
+      requireSafe(code<32||parts&&code<=159&&code!==92);
+      return String.fromCharCode(code);
+    });
+    const plain=s=>s.replace(/[\x00-\x1f\x7f-\x9f]/g,'');
+    const probes=new Set([decoded,plain(decoded),plain(stripVTControlCharacters(decoded))]);
+    for(const probe of probes){
+      requireSafe(!escapedCode.test(probe));
+      add(probe,true,undefined,parts);
+    }
   }
   let nodes=0;
   function walk(parent,key,depth,business=false,freeze=false,sensitive=false,schema=false){
@@ -192,22 +227,15 @@ export function fields(value,ocr=false){
       // Tool transcripts can contain literal terminal escapes. Check both
       // interpretations and the text joined across controls. Fixed probes
       // reject any match that would need rewriting in the decoded form.
-      if(escapedCode.test(item)){
+      const part=key==='text'&&outputParts.has(parent);
+      if(escapedCode.test(item)||part&&terminalControl.test(item)){
         const scalar=business?key==='cmd':
           parent.type==='custom_tool_call'&&key==='input'||
           ['function_call_output','custom_tool_call_output'].includes(parent.type)&&key==='output';
-        requireSafe(sourceKind==='tool'&&!schema&&scalar);
-        // Consume backslash runs once, even on large quoted command lines.
-        const controls=/\\+(?:u([\da-f]{4})|x([\da-f]{2}))?/gi;
-        add(item.replace(controls,(raw,u,x)=>{
-          if(!u&&!x)return raw;
-          const code=Number.parseInt(u||x,16);
-          requireSafe(code<32);
-          return String.fromCharCode(code);
-        }),true);
-        add(item.replace(controls,(raw,u,x)=>u||x?'':raw),true);
+        requireSafe(sourceKind==='tool'&&!schema&&(scalar||part));
+        probeEscapes(item,part);
       }
-      return add(item,keep,s=>{parent[key]=s});
+      return add(item,keep,s=>{parent[key]=s},part);
     }
     requireSafe(!sensitive||item==null||typeof item==='object');
     if(typeof item==='number'){
@@ -246,9 +274,24 @@ export function fields(value,ocr=false){
       sourceKind=previous;
       if(index!=null&&(array||k==='text'))segments.push(index);
     }
+    if(outputLists.has(item)&&item.length>1){
+      const raw=item.map(part=>part.text).join('');
+      checkText(raw,true);
+      // Nested JSON may have no single corresponding text slot. Never
+      // infer adjacency after losing such a part of an escaped transcript.
+      if(escapedCode.test(raw)||terminalControl.test(raw))requireSafe(segments.length===item.length);
+    }
     if(array&&segments.length>1){
       // An escape can itself be split across adjacent content parts.
-      requireSafe(!escapedCode.test(segments.map(i=>texts[i]).join('')));
+      const joined=segments.map(i=>texts[i]).join('');
+      if(escapedCode.test(joined)||outputLists.has(item)&&terminalControl.test(joined)){
+        requireSafe(outputLists.has(item)&&segments.length===item.length);
+        // Reject an escape spanning a boundary, even when other parts
+        // already contain complete escapes.
+        const count=text=>text.match(/\\(?:u[\da-f]{4}|x[\da-f]{2})/ig)?.length||0;
+        requireSafe(count(joined)===segments.reduce((n,i)=>n+count(texts[i]),0));
+        probeEscapes(joined,true);
+      }
       groups.push(segments);
     }
     if(!array&&segments.length===1)return segments[0];
