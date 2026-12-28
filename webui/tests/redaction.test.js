@@ -15,7 +15,7 @@ async function fixture(run,route='api'){
   const home=mkdtempSync(join(tmpdir(),'private-test-'));
   writeFileSync(join(home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'synthetic'}));
   const calls=[];
-  const start=route=>new Redaction({codexHome:home,route,forward:async(url,opts)=>{
+  const start=route=>new Redaction({codexHome:home,settingsHome:'',route,forward:async(url,opts)=>{
     calls.push({url,body:opts.body});
     if(opts.body.includes('disconnect'))throw Error('network');
     return new Response('data: masked\n\n',{headers:{'content-type':'text/event-stream'}});
@@ -433,4 +433,41 @@ test('a protected resume keeps native providers, drops private replay and checks
     assert.equal((await send({...payload,input:[item]})).status,403);
   }
   assert.equal(calls.length,1);
+}));
+
+test('outbound tool history accepts escaped controls only after checking every representation',()=>fixture(async({host,send,calls})=>{
+  await host.save({addWords:[term]},host.revision);
+  const replay=(field,text)=>{
+    const item=field==='arguments'?{type:'function_call',name:'exec_command',call_id:'sample',arguments:JSON.stringify({cmd:text})}:
+      field==='input'?{type:'custom_tool_call',name:'synthetic',call_id:'sample',input:text}:
+      {type:'function_call_output',call_id:'sample',output:text};
+    const body=message('Continue');
+    body.input.unshift(item);
+    return body;
+  };
+  for(const field of ['input','output','arguments']){
+    for(const escape of [String.raw`\x1b`,String.raw`\\x1B`,String.raw`\u001b`,String.raw`\x09`]){
+      const text='pattern='+escape+'[0m';
+      assert.equal((await send(replay(field,text))).status,200);
+      const sentText=JSON.parse(calls.at(-1).body).input[0][field];
+      assert.equal(field==='arguments'?JSON.parse(sentText).cmd:sentText,text);
+      const sent=calls.length;
+      for(let cut=1;cut<term.length;cut++)
+        assert.equal((await send(replay(field,term.slice(0,cut)+escape+term.slice(cut)))).status,403);
+      assert.equal(calls.length,sent);
+    }
+    const sent=calls.length;
+    for(const text of [String.raw`\x53yntheticHarbor888`,String.raw`\u0053yntheticHarbor888`,String.raw`\x1b\x53`,String.raw`\x80`])
+      assert.equal((await send(replay(field,text))).status,403);
+    assert.equal(calls.length,sent);
+  }
+  const hidden=term.slice(0,5)+String.raw`\x1b`+term.slice(5);
+  const sent=calls.length;
+  for(let cut=0;cut<=hidden.length;cut++){
+    const parts=[hidden.slice(0,cut),hidden.slice(cut)].map(text=>({type:'input_text',text}));
+    assert.equal((await send(replay('output',parts))).status,403);
+  }
+  assert.equal(calls.length,sent);
+  assert.equal((await send(message(String.raw`\x1b`))).status,403);
+  assert.equal((await send(message('Next'))).status,200);
 }));

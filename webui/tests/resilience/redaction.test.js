@@ -40,7 +40,7 @@ rules('text is the only input path across direct and queued turns',()=>{
 });
 
 fault('a late result cannot outlive an account reset, or a second reset during recovery',()=>temporary(async codexHome=>{
-  const host=new Redaction({codexHome,route:'api'});
+  const host=new Redaction({codexHome,settingsHome:'',route:'api'});
   try{
     const original=host.detectors.inspect.bind(host.detectors);
     for(let i=0;i<2;i++){
@@ -137,7 +137,7 @@ rules('blocked checks have no delivery receipt, routes and logins isolate identi
 
 fault('a locked archive stops delivery, recovery after a lost receipt survives a second restart',()=>temporary(async codexHome=>{
   writeFileSync(join(codexHome,'auth.json'),JSON.stringify({OPENAI_API_KEY:'fixture'}));
-  const h=new Redaction({codexHome,route:'api'});
+  const h=new Redaction({codexHome,settingsHome:'',route:'api'});
   const open=()=>h.opened({id:'t',ephemeral:false});
   const inspect=()=>h.prepare({method:'turn/start',params:{threadId:'t',input:[{type:'text',text:'example'}],clientUserMessageId:'receipt'}});
   try{
@@ -248,7 +248,7 @@ rules('global deployment pins persist, old local terms are never published, only
     const dir=join(root,mode),codexHome=join(dir,'old');
     mkdirSync(codexHome,{recursive:true});
     const route=mode==='preview'?'':mode;
-    const local=new Redaction({codexHome,route});
+    const local=new Redaction({codexHome,settingsHome:'',route});
     await local.save({addWords:['LegacyExample']},local.revision);
     local.close();
     const a=openGlobal(dir,'new',route),b=openGlobal(dir,'old',route);

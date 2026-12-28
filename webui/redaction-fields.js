@@ -135,6 +135,7 @@ export function modelShape(p){
   }
 }
 const immutable=new Set(('id type role name author recipient model modelProvider status call_id namespace threadId turnId lastTurnId beforeTurnId expectedTurnId clientUserMessageId queuedSubmissionId prompt_cache_key cwd permissions sandbox sandboxPolicy approvalPolicy approvalsReviewer effort mode kind phase sessionStartSource').split(' '));
+const escapedCode=/\\(?:u[\da-f]{4}|x[\da-f]{2})/i;
 const unsupported=/^(?:encrypted_content|file_data|file_id|image_url|input_audio|audio_url|signature|previous_response_id)$/i;
 const credential=/(?:pass(?:word|wd|phrase)|pwd|token|secret|credential|auth[-_]?key|authorization|cookies?|(?:access|api|private|service)[-_]?key|密码|口令)(?:[-_]?hash)?$/i;
 
@@ -188,8 +189,24 @@ export function fields(value,ocr=false){
           return;
         }
       }
-      // Avoid forwarding opaque escape sequences in partially parsed content.
-      requireSafe(!/\\+u[\da-f]{4}|\\+x[\da-f]{2}/i.test(item));
+      // Tool transcripts can contain literal terminal escapes. Check both
+      // interpretations and the text joined across controls. Fixed probes
+      // reject any match that would need rewriting in the decoded form.
+      if(escapedCode.test(item)){
+        const scalar=business?key==='cmd':
+          parent.type==='custom_tool_call'&&key==='input'||
+          ['function_call_output','custom_tool_call_output'].includes(parent.type)&&key==='output';
+        requireSafe(sourceKind==='tool'&&!schema&&scalar);
+        // Consume backslash runs once, even on large quoted command lines.
+        const controls=/\\+(?:u([\da-f]{4})|x([\da-f]{2}))?/gi;
+        add(item.replace(controls,(raw,u,x)=>{
+          if(!u&&!x)return raw;
+          const code=Number.parseInt(u||x,16);
+          requireSafe(code<32);
+          return String.fromCharCode(code);
+        }),true);
+        add(item.replace(controls,(raw,u,x)=>u||x?'':raw),true);
+      }
       return add(item,keep,s=>{parent[key]=s});
     }
     requireSafe(!sensitive||item==null||typeof item==='object');
@@ -229,7 +246,11 @@ export function fields(value,ocr=false){
       sourceKind=previous;
       if(index!=null&&(array||k==='text'))segments.push(index);
     }
-    if(array&&segments.length>1)groups.push(segments);
+    if(array&&segments.length>1){
+      // An escape can itself be split across adjacent content parts.
+      requireSafe(!escapedCode.test(segments.map(i=>texts[i]).join('')));
+      groups.push(segments);
+    }
     if(!array&&segments.length===1)return segments[0];
   }
   walk(root,'value',0);
