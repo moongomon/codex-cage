@@ -30,6 +30,7 @@ await page.waitForFunction(()=>document.querySelector('#settingsDialog')?.open&&
 const chinese=await page.evaluate(()=>({
   lang:document.documentElement.lang,
   preference:localStorage.getItem('codex-webui-locale'),
+  newChatTip:document.querySelector('#newTask')?.title,
   newChat:document.querySelector('#newTask span:nth-child(2)')?.textContent.trim(),
   threadTitle:document.querySelector('#threadTitle')?.textContent.trim(),
   settings:document.querySelector('#settingsTitle')?.textContent.trim(),
@@ -46,6 +47,7 @@ await page.waitForFunction(()=>document.documentElement.lang==='en'&&document.qu
 const english=await page.evaluate(()=>({
   lang:document.documentElement.lang,
   preference:localStorage.getItem('codex-webui-locale'),
+  newChatTip:document.querySelector('#newTask')?.title,
   newChat:document.querySelector('#newTask span:nth-child(2)')?.textContent.trim(),
   threadTitle:document.querySelector('#threadTitle')?.textContent.trim(),
   page:document.querySelector('#settingsPageTitle')?.textContent.trim(),
@@ -68,6 +70,8 @@ console.log(JSON.stringify({chinese,english,persisted,errors},null,2));
 await browser.close();
 if(
   errors.length||
+  chinese.newChatTip!=='左键在新标签页打开，右键在当前标签页打开。'||
+  english.newChatTip!=='Left-click for a new tab, right-click for this tab.'||
   chinese.lang!=='zh-CN'||chinese.preference!=='zh-CN'||chinese.newChat!=='新对话'||chinese.threadTitle!=='新任务'||chinese.settings!=='设置'||chinese.page!=='通用'||chinese.language!=='zh-CN'||chinese.systemOption!=='跟随系统'||chinese.effort!=='低'||chinese.content!=='Settings Running command'||
   english.lang!=='en'||english.preference!=='en'||english.newChat!=='New chat'||english.threadTitle!=='New task'||english.page!=='General'||english.language!=='en'||english.effort!=='Low'||english.content!=='Settings Running command'||
   persisted.lang!=='zh-CN'||persisted.preference!=='zh-CN'||persisted.language!=='zh-CN'||persisted.page!=='通用'

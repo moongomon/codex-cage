@@ -26,7 +26,7 @@ const selectedAfterTabClick=await page.evaluate(()=>({
   turnId:globalThis.__codexWebuiDebug.state.activeReview?.turnId,
   files:[...document.querySelectorAll('.review-file-name')].map(node=>node.textContent.trim()),
 }));
-await page.click('#newTask');
+await page.click('#newTask',{button:'right'});
 const reset=await page.evaluate(()=>({
   activeReview:globalThis.__codexWebuiDebug.state.activeReview,
   turnDiffCount:globalThis.__codexWebuiDebug.state.turnDiffs.size,

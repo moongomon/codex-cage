@@ -23,7 +23,7 @@ export function patchLines(text){
     return {line};
   });
 }
-export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model}){
+export function gitPanel({panel,rpc,cwd,active,open,project,bindNewChat,draft,notify,model}){
   const drafts=new Map();
   let root,version=0,page='变更',offset=0;
   const messageJobs=new Map();
@@ -214,7 +214,8 @@ export function gitPanel({panel,rpc,cwd,active,open,project,draft,notify,model})
         const bar=row();
         body.append(node('strong',tree.branch||'HEAD'),node('small',tree.path),bar);
         if(tree.path===data.root){bar.append('当前目录');continue}
-        bar.append(btn('新会话',()=>project(tree.path)),btn('复制当前会话到此目录',async()=>{
+        const chat=bindNewChat(button('New conversation'),()=>tree.path,()=>project(tree.path),fresh);
+        bar.append(chat,btn('复制当前会话到此目录',async()=>{
           const source=active();if(!source)throw Error('请打开当前账号的会话。');
           const {thread}=await rpc('thread/fork',{threadId:source.id,cwd:tree.path});
           if(fresh())await open(thread.id,thread);

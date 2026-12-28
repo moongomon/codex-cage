@@ -26,7 +26,7 @@ try {
   await page.fill('#passwordInput',process.env.CAGE_TEST_PASSWORD);
   await page.click('#passwordLoginButton');
   await wait(()=>window.__codexWebuiDebug?.state.selectedModel);
-  await page.click('#newTask');
+  await page.click('#newTask',{button:'right'});
   const sample='shared-text-proof '+Date.now();
   await page.fill('#prompt',sample);
   await page.setInputFiles('#composerFileInput',{name:'check.txt',mimeType:'text/plain',buffer:Buffer.from('example')});

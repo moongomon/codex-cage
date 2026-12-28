@@ -3,6 +3,7 @@ import {normalizedDraft,threadDraftKey} from './drafts.js';
 import {uiValue} from './ui-values.js';
 import {conversationCache} from './conversation-cache.js';
 import {conversationScroll} from './conversation-scroll.js';
+import {tabPreferences} from './new-chat.js';
 import {preferenceKey,sharedDirectory} from './account-routing.js';
 import {DEFAULT_TURN_PAGE_SIZE} from './ui-core.js';
 import {createControl} from './standard-controls.js';
@@ -67,7 +68,7 @@ export function startHistoryPreview(scope,accounts,t){
   const reader=historyPreview({root,list,composer,scope,accounts,t,viewport,
     invalidate:id=>{if(!id)location.reload()},open:()=>{}});
   const params=new URLSearchParams(location.search);
-  const saved=key=>localStorage.getItem(preferenceKey(key,accounts?.current.id));
+  const saved=tabPreferences(accounts?.current.id).getItem;
   const id=params.get('thread')||saved('codex-webui-active-thread');
   let ready,edited;
   const early=new AbortController();

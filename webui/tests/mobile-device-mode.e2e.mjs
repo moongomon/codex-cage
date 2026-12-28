@@ -68,7 +68,7 @@ const desktop=await browser.newPage({viewport:{width:1280,height:800}});
 await desktop.goto(url,{waitUntil:'networkidle'});
 const desktopSidebar=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{
   x:rect.x,width:rect.width,position:getComputedStyle(sidebar).position,mainX:document.querySelector('.conversation-shell').getBoundingClientRect().x,scrollWidth:document.documentElement.scrollWidth}});
-await desktop.click('#newTask');
+await desktop.click('#newTask',{button:'right'});
 const desktopAfterNewTask=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{width:rect.width,visible:rect.width>0&&getComputedStyle(sidebar).visibility!=='hidden'}});
 
 await desktop.setViewportSize({width:720,height:800});
@@ -79,7 +79,7 @@ await desktop.waitForFunction(()=>{
 await desktop.mouse.click(350,100);
 const desktopNarrow=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{
   width:rect.width,mainX:document.querySelector('.conversation-shell').getBoundingClientRect().x,scrollWidth:document.documentElement.scrollWidth}});
-await desktop.click('#newTask');
+await desktop.click('#newTask',{button:'right'});
 const desktopNarrowAfterNewTask=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar');return{width:sidebar.getBoundingClientRect().width}});
 await desktop.screenshot({path:artifact('desktop-new-chat-sidebar.png'),fullPage:false});
 

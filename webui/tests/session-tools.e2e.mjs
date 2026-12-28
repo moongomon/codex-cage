@@ -166,9 +166,9 @@ await withPanel(async method=>{
   assert.equal(await page.inputValue('#prompt'),'下一条');
   assert.equal(calls.filter(c=>c.method==='turn/start').length,1);
 
-  await page.click('#newTask');
+  await page.click('#newTask',{button:'right'});
   await page.fill('#prompt','已存的草稿');
-  await page.click('#newTask');
+  await page.click('#newTask',{button:'right'});
   await mic.click();
   await page.click('#previousDraft');
   await page.evaluate(()=>window.attempts[3].onresult({results:[[{transcript:'恢复前'}]]}));

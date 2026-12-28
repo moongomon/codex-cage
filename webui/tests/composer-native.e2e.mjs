@@ -7,7 +7,7 @@ const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 await page.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899',{waitUntil:'networkidle'});
 await page.waitForFunction(()=>globalThis.__codexWebuiDebug?.state?.config?.defaultCwd);
-await page.click('#newTask');
+await page.click('#newTask',{button:'right'});
 await page.waitForFunction(()=>document.querySelector('#modelLabel')?.textContent?.trim()&&!/loading/i.test(document.querySelector('#modelLabel').textContent));
 const modelFilter=await page.evaluate(()=>{
   const api=globalThis.__codexWebuiDebug;

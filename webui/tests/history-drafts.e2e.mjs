@@ -31,6 +31,10 @@ try{
       const {id,method,params}=JSON.parse(raw);
       let result={data:[]};
       if(method==='host/thread/import'){assert.equal(params.threadId,'first');result={thread:older}}
+      if(method==='host/project'&&params.action==='overview')result={
+        root:'/workspace/demo',branch:'main',files:[],refs:[],conflicts:[],history:[],stashes:[],identities:[],
+        trees:[{path:'/workspace/demo',branch:'main'},{path:'/workspace/alternate',branch:'alternate'}]
+      };
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
       if(method==='cage/list'){
         if(failInitialList){
@@ -226,7 +230,43 @@ try{
   await summaryId.waitFor();
   assert.equal(await summaryId.innerText(),address().get('thread'));
   assert.equal(await summaryId.getAttribute('translate'),'no');
-  await page.locator('#newTask').click();
+  const original=page.url();
+  await page.evaluate(()=>{
+    const open=window.open;
+    window.open=()=>{window.open=open;return null};
+  });
+  await page.click('#newTask');
+  await page.locator('#toast').filter({hasText:'Allow pop-ups'}).waitFor();
+  assert.equal(page.url(),original);
+  assert.equal(await prompt.inputValue(),'会话草稿');
+  async function blankTab(source){
+    const [tab]=await Promise.all([source.context().waitForEvent('page',{timeout:5000}),source.click('#newTask')]);
+    tab.setDefaultTimeout(7000);
+    await tab.locator('.thread-item[data-id="first"]').waitFor();
+    assert.equal(new URL(tab.url()).search,'?account=default');
+    assert.equal(await tab.evaluate(()=>window.opener===null),true);
+    assert.equal(await tab.locator('#prompt').inputValue(),'');
+    assert.equal(await tab.locator('.user-message').count(),0);
+    assert.equal(await tab.locator('#emptyState').isVisible(),true);
+    return tab;
+  }
+  const fresh=await blankTab(page);
+  await fresh.fill('#prompt','独立草稿');
+  const next=await blankTab(fresh);
+  await next.close();
+  await fresh.reload();
+  await fresh.locator('.thread-item[data-id="first"]').waitFor();
+  assert.equal(await fresh.locator('#prompt').inputValue(),'独立草稿');
+  assert.equal(await fresh.locator('#emptyState').isVisible(),true);
+  await fresh.close();
+  assert.equal(page.url(),original);
+  assert.equal(await prompt.inputValue(),'会话草稿');
+  assert.equal(await summaryId.textContent(),'older');
+  await page.evaluate(()=>document.addEventListener('contextmenu',e=>window.menuBlocked=e.defaultPrevented,{once:true}));
+  await page.locator('#newTask').click({button:'right'});
+  assert.equal(await page.evaluate(()=>window.menuBlocked),true);
+  assert.equal(page.context().pages().length,1);
+  console.log('PASS blocked popup, nested blank tabs, independent drafts, reload and right-click');
   assert.equal(await summaryId.textContent(),'');
   assert.equal(await prompt.inputValue(),'项目草稿');
   assert.equal(address().has('thread'),false);
@@ -318,7 +358,7 @@ try{
   await page.evaluate(()=>localStorage.removeItem('cage:default:owner:match'));
   await page.reload();
   const releaseRetry=await startRetry();
-  await page.click('#newTask');
+  await page.click('#newTask',{button:'right'});
   assert(!address().has('thread')&&!address().has('threadOwner'));
   await prompt.fill('新任务草稿');
   offline=false;await releaseRetry();
@@ -445,7 +485,7 @@ try{
   await page.waitForFunction(()=>window.heldQuota===2);
   const [pendingTab]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),best.click()]);
   await page.waitForFunction(()=>window.heldQuota===4);
-  await page.locator('#newTask').click();
+  await page.locator('#newTask').click({button:'right'});
   assert.equal(address().has('thread'),false);
   await page.goBack();
   await page.locator('.user-message').waitFor();
@@ -505,7 +545,7 @@ try{
   assert.equal(address().get('threadOwner'),'default');
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 first');
   assert.notEqual(await prompt.inputValue(),'private draft');
-  await page.locator('#newTask').click();
+  await page.locator('#newTask').click({button:'right'});
   await best.click({button:'right'});
   await page.locator('.user-message').waitFor();
   assert.equal(address().get('account'),'two');
@@ -534,7 +574,7 @@ try{
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 first');
   assert.equal(await asWriter.count(),1);
   assert.notEqual(await prompt.inputValue(),'private draft');
-  await page.locator('#newTask').click();
+  await page.locator('#newTask').click({button:'right'});
   await asWriter.click({button:'right'});
   await page.locator('.user-message').waitFor();
   assert.equal(address().get('thread'),'first');
@@ -543,6 +583,27 @@ try{
   assert.equal(page.context().pages().length,1);
   assert(!await page.getByText('会话分组',{exact:true}).isVisible());
   console.log('PASS target account opens in a separate tab on click and in place on right-click, including current account');
+  await page.goto(base+'/?account=default&thread=first');
+  await page.locator('.user-message').waitFor();
+  await prompt.fill('Keep original project');
+  await page.click('#toggleSidePanel');
+  await page.click('[data-side-panel-action=git]');
+  const panel=page.locator('#gitPanel');
+  await panel.getByRole('button',{name:'工作树',exact:true}).click();
+  const chat=panel.getByRole('button',{name:'新会话',exact:true});
+  await chat.waitFor();
+  const [worktree]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),chat.click()]);
+  await worktree.locator('#projectName',{hasText:'alternate'}).waitFor({state:'attached',timeout:5000});
+  assert.equal(await worktree.locator('#prompt').inputValue(),'');
+  await worktree.close();
+  assert.equal(await prompt.inputValue(),'Keep original project');
+  assert.equal(address().get('thread'),'first');
+  assert.equal(await page.textContent('#projectName'),'demo');
+  await chat.click({button:'right'});
+  assert.equal(await page.textContent('#projectName'),'alternate');
+  assert.equal(address().get('thread'),null);
+  assert.equal(page.context().pages().length,1);
+  console.log('PASS worktree chat opens in the selected folder in either tab');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}

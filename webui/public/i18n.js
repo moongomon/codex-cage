@@ -71,6 +71,8 @@ Object.assign(ZH_CN, {
   "Codex WebUI login": "Codex WebUI 登录",
   "Codex WebUI password setup": "Codex WebUI 密码设置",
   "New task": "新任务",
+  "Left-click for a new tab, right-click for this tab.": "左键在新标签页打开，右键在当前标签页打开。",
+  "New conversation": "新会话",
   "New chat": "新对话",
   "New tab": "新标签页",
   "Search": "搜索",

@@ -903,3 +903,58 @@ fault('shared history survives worker loss, two database reopens and revocation 
     }finally{f.close()}
   }
 }));
+
+import {tabPreferences} from '../../public/new-chat.js';
+const projectKeys=['codex-webui-project','codex-webui-active-thread','draft:project:/workspace/a','previous:draft:project:__tasks__'];
+const sharedKeys=['draft:thread:a','owner:a','codex-webui-model'];
+function separateTab(){
+  const session=storage();
+  session.setItem('cage:viewer:new-chat-tab','1');
+  return session;
+}
+rules('only project drafts and navigation are private to the new tab and viewer',()=>{
+  for(const [id,key] of matrix(['viewer','other'],[...projectKeys,...sharedKeys])){
+    const local=storage(),session=separateTab();
+    const original=tabPreferences(id,local,storage()),child=tabPreferences(id,local,session);
+    const separate=id==='viewer'&&projectKeys.includes(key);
+    original.setItem(key,'before');
+    check.equal(child.getItem(key),separate?null:'before');
+    child.setItem(key,'after');
+    check.equal(original.getItem(key),separate?'before':'after');
+    check.equal(tabPreferences(id,local,session).getItem(key),'after');
+    child.removeItem(key);
+    check.equal(original.getItem(key),separate?'before':null);
+  }
+});
+generated('project drafts survive writes, deletion and reload in sibling tabs',
+  fc.array(fc.tuple(fc.integer({min:0,max:2}),fc.option(fc.string({maxLength:1024}))),{minLength:1,maxLength:60}),
+  actions=>{
+    const local=storage(),tabs=[storage(),separateTab(),separateTab()],expected=[null,null,null];
+    const key='draft:project:__tasks__';
+    const reload=i=>tabPreferences('viewer',local,tabs[i]);
+    for(const [i,value] of actions){
+      if(value===null)reload(i).removeItem(key);
+      else reload(i).setItem(key,value);
+      expected[i]=value;
+      check.deepEqual(tabs.map((_,n)=>reload(n).getItem(key)),expected);
+    }
+  });
+fault('failed project draft writes in a new tab never fall back to the original tab',()=>{
+  const local=storage(),session=separateTab(),key='draft:project:/workspace/a';
+  const original=tabPreferences('viewer',local,storage());
+  original.setItem(key,'keep');
+  const child=tabPreferences('viewer',local,session);
+  child.setItem(key,'previous');
+  const put=session.setItem;
+  session.setItem=()=>{throw Error('quota')};
+  for(let attempt=0;attempt<2;attempt++){
+    const retry=tabPreferences('viewer',local,session);
+    check.throws(()=>retry.setItem(key,'lost'),/quota/);
+    check.equal(retry.getItem(key),'previous');
+    check.equal(original.getItem(key),'keep');
+  }
+  session.setItem=put;
+  child.setItem(key,'recovered');
+  check.equal(child.getItem(key),'recovered');
+  check.equal(original.getItem(key),'keep');
+});

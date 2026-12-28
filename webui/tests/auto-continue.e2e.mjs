@@ -198,7 +198,7 @@ await workbench({...shared,viewport:{width:390,height:844},handle(method,p){
   assert.deepEqual(writes(calls),[]);
   expectRequests(calls,'turn/start',[{threadId:'new',cageAutoContinue:true}]);
   await page.click('#toggleSidebar');
-  await page.click('#newTask');
+  await page.click('#newTask',{button:'right'});
   assert.equal(await toggle.getAttribute('aria-pressed'),'false');
   assert.equal(new URL(page.url()).searchParams.get('thread'),null);
 });

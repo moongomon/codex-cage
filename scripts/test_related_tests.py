@@ -44,7 +44,7 @@ class Selection(unittest.TestCase):
 
     def test_cached_history(self):
         for path in ("public/auth-bootstrap.js", "public/conversation-scroll.js",
-                     "public/conversation-cache.js", "public/history-preview.js",
+                     "public/conversation-cache.js", "public/history-preview.js", "public/new-chat.js",
                      "tests/resilience/conversation-cache.test.js", "account-hub.js"):
             plan = selector.plan(["webui/" + path], [], ci=True)
             args = [arg for _, cmd in plan for arg in cmd]

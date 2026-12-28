@@ -16,7 +16,7 @@ page.on('console', message => {
 });
 try {
   await page.goto(base, { waitUntil: 'networkidle' });
-  await page.locator('#newTask').click();
+  await page.locator('#newTask').click({button:'right'});
   const prompt = `Run exactly this terminal command now, without changing it and without using another method:\nprintf 'APPROVAL_E2E_OK\\n' > ${proof}\nDo not only describe the command. Execute it and then briefly confirm completion.`;
   await page.locator('#prompt').fill(prompt);
   await page.locator('#composer').evaluate(form => form.requestSubmit());

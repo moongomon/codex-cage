@@ -7,7 +7,7 @@ const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 await page.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899',{waitUntil:'networkidle'});
 await page.waitForFunction(()=>globalThis.__codexWebuiDebug?.state?.config?.defaultCwd);
-await page.click('#newTask');
+await page.click('#newTask',{button:'right'});
 
 await page.locator('#prompt').fill('/');
 await page.waitForSelector('#composerAutocomplete:not([hidden])');
@@ -44,7 +44,7 @@ await page.screenshot({path:artifact('composer-mention-menu.png'),fullPage:false
 const mentionResults=await page.evaluate(()=>{const menu=document.querySelector('#composerAutocomplete'),rect=menu.getBoundingClientRect();return{items:[...menu.querySelectorAll('[data-autocomplete-id]')].map(node=>({id:node.dataset.autocompleteId,title:node.querySelector('.autocomplete-title')?.textContent?.trim(),description:node.querySelector('.autocomplete-description')?.textContent?.trim()})),onscreen:rect.top>=46,topmost:Boolean(document.elementFromPoint(rect.left+12,rect.top+12)?.closest('#composerAutocomplete'))}});
 await page.keyboard.press('Enter');
 const mentionSelected=await page.evaluate(()=>({value:document.querySelector('#prompt').value,menuHidden:document.querySelector('#composerAutocomplete').hidden,trayHidden:document.querySelector('#composerContextTray').hidden,chips:[...document.querySelectorAll('#composerContextTray .composer-context-chip')].map(node=>node.textContent.trim())}));
-await page.click('#newTask');
+await page.click('#newTask',{button:'right'});
 const reset=await page.evaluate(()=>({value:document.querySelector('#prompt').value,trayHidden:document.querySelector('#composerContextTray').hidden,chips:document.querySelectorAll('#composerContextTray .composer-context-chip').length}));
 const mobile=await browser.newPage({viewport:{width:360,height:780},colorScheme:'dark'});
 await mobile.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899',{waitUntil:'networkidle'});
