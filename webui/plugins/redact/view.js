@@ -1,3 +1,4 @@
+import {codexIcon} from '../../public/codex-icons.js';
 import {manifest} from './manifest.js';
 import {pluginClient,pluginTransport} from '../../public/plugin-client.js';
 import {node,button,field,labeled,group,row,choice} from '../../public/panel-kit.js';
@@ -10,7 +11,7 @@ const messages={
   'Identity numbers':'身份证号','User names':'用户名','Host names':'主机名','Passwords':'密码','Names':'姓名','Addresses':'地址','Accounts':'账号',
   'User input':'用户输入','Instructions':'指令','Additional context':'附加上下文','Earlier replies':'历史回复','Tool calls and results':'工具调用和结果','Tool definitions':'工具定义','Image text':'图片文字','Other fields':'其他字段',
   'Show saved term':'查看已保存的词','Hide term':'隐藏原词','Term unavailable':'原词不可用','Masking record unavailable':'脱敏记录不可用',
-  'Sign in to send protected messages.':'登录后才能发送受保护的消息。','Model route':'当前登录的模型路由','Checks':'检查次数','Blocked requests':'已阻止的请求','Masked values':'已遮蔽次数','Mask applied':'已遮蔽','No matches':'未命中',
+  'Checks':'检查次数','Blocked requests':'已阻止的请求','Masked values':'已遮蔽次数','Mask applied':'已遮蔽','No matches':'未命中',
   'Other categories to block (comma separated)':'其他阻止类别（用逗号分隔）',
   'Checks are kept locally without expiry. Temporary chats are excluded.':'检查记录永久保存在本地，不含临时会话。',
   'Newer checks':'较新的记录','Older checks':'更早的记录','Checks on this page':'本页检查次数',
@@ -18,14 +19,12 @@ const messages={
   'No record for this turn':'本轮没有可用的脱敏记录',
   'Model traffic only. Tool network access is separate.':'仅保护模型请求，工具自身的网络访问不在保护范围内。',
 
-  'API key sign-in':'API 密钥登录','ChatGPT sign-in':'ChatGPT 登录',
   'Masking was not switched. A workstation is busy. Finish tasks, close temporary chats and clear queues across all accounts before retrying.':'未切换脱敏保护。工作站正忙，请等所有账号的任务结束，关闭临时会话并处理待发消息后重试。',
   'Rules were not saved. A workstation is busy. Try again when all tasks finish.':'未保存规则。工作站正忙，请在所有任务结束后重试。',
   'Optional local detectors':'可选本地检测器','Require AstrLink Guard':'强制使用 AstrLink Guard','Minimum confidence':'最低置信度','Check PNG and JPEG with PP-OCR':'使用 PP-OCR 检查 PNG 和 JPEG','Install the local weights first. If any selected detector fails, sending stops.':'请先安装本地模型。任何已选检测器故障都会暂停发送。','Images checked':'已检查图片','Preview only. Messages are not protected.':'仅预览，实际消息未受保护。',
   'Enable masking':'开启脱敏保护','Disable masking':'关闭脱敏保护',
   'All accounts and workstations share this switch and these rules. Check history stays separate.':'所有账号和工作站共用开关和规则。检查记录按账号隔离。',
   'Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.':'切换前请先完成任务并处理待发消息。所有工作站将重新连接。开启后会暂停跨账号接续、智能体房间和实时语音。',
-  'Sign in with ChatGPT or an API key to enable masking.':'请先使用 ChatGPT 或 API 密钥登录，再开启脱敏保护。',
   'Save your rule changes before switching.':'请先保存规则修改，再切换保护状态。',
   'Reconnecting to Codex…':'正在重新连接 Codex…',
   'Settings changed or disconnected. Copy any unsaved edits before reloading.':'设置已变更或连接已断开。重新加载前，请复制需要保留的修改。',
@@ -130,17 +129,14 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         if(locked){confirmBox.hidden=false;cancel.focus();return}
         await switchMode(true);
       },error);
-      switcher.disabled=!c.canSwitch||(!locked&&!c.availableRoute);
+      switcher.disabled=!c.canSwitch;
       const cancel=button('Cancel',()=>{confirmBox.hidden=true;switcher.focus()});
       confirmBox.append(node('span','Disable masking for all accounts and workstations? Future messages will be sent without masking.'),
         row(cancel,button('Confirm disable',()=>switchMode(false),error)));
       confirmBox.hidden=true;
       head.append(row(status,switcher));
-      if(c.route==='pending')head.append(node('small','Sign in to send protected messages.'));
-      else if(c.route||c.availableRoute)head.append(row(node('span','Model route'),node('span',(c.route||c.availableRoute)==='api'?'API key sign-in':'ChatGPT sign-in')));
       if(locked)head.append(node('small','Checking credentials is mandatory. Unsupported attachments and incomplete checks stop delivery.'),
         node('small','Model traffic only. Tool network access is separate.'));
-      if(!locked&&!c.availableRoute)head.append(node('small','Sign in with ChatGPT or an API key to enable masking.'));
       head.append(node('small','All accounts and workstations share this switch and these rules. Check history stays separate.'));
       if(c.canSwitch)head.append(node('small','Finish tasks and clear queues before switching. All workstations will reconnect. Masking pauses handoffs, rooms and voice sessions.'));
       else if(c.valid&&locked)head.append(node('small','Deployment requires masking.'));
@@ -153,7 +149,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
         body.inert=true;
         warning.textContent='Reconnecting to Codex…';
         try{
-          const config={protection:on,login:c.login,...on?{}:{confirmOff:true}};
+          const config={protection:on,...on?{}:{confirmOff:true}};
           const response=await api.configure({entry},config,{requestId:crypto.randomUUID()});
           if(response.receipt.outcome==='rejected'&&response.receipt.reason==='busy'){
             notify(t('Masking was not switched. A workstation is busy. Finish tasks, close temporary chats and clear queues across all accounts before retrying.'));
@@ -330,6 +326,11 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       const entry=catalog.entry;
       if(!thread||!turn||!entry?.operations.includes('checks')||!entry.operations.includes('page'))return;
       const detail=group('Masking checks');
+      const summary=detail.firstElementChild;
+      const title=node('span',summary.textContent);
+      summary.innerHTML=codexIcon('shield');
+      summary.append(title);
+      summary.insertAdjacentHTML('beforeend',codexIcon('chevronDown'));
       detail.className='redact-checks';detail.dataset.i18nUi='';
       detail.dataset.turn=turn;detail.dataset.thread=thread;
       bindHistory(detail,entry,thread,turn);

@@ -310,11 +310,14 @@ test('native queue edits, late receipts and retry keep only the accepted inspect
   assert.equal(host.history.length,12);
 }),15000);
 
-test('a WebUI switch requires current login, confirmation and a free bridge, and cannot undo a deployment pin',()=>fixture(async({home,host,start})=>{
+test('a WebUI switch accepts no login, rejects stale guards and respects confirmation, busy work and pins',()=>fixture(async({home,host,start})=>{
   const toggle=(guard,on,options={})=>guard.setProtection({login:guard.publicConfig().login,protection:on,...options},()=>{});
   const stale=host.publicConfig().login;
   writeFileSync(join(home,'auth.json'),'{}');
-  await assert.rejects(toggle(host,true));
+  await host.setProtection({protection:true},()=>{});
+  assert.equal(host.route,'pending');
+  await assert.rejects(host.prepare(input('no credentials')));
+  await host.setProtection({protection:false,confirmOff:true},()=>{});
   writeFileSync(join(home,'auth.json'),JSON.stringify({OPENAI_API_KEY:'replacement'}));
   await assert.rejects(toggle(host,true,{login:stale}));
   const revision=host.revision;
@@ -393,3 +396,41 @@ test('one shared switch and policy follow different logins, with separate histor
     }finally{late.close()}
   }finally{a.close();b.close()}
 },''));
+
+test('a protected resume keeps native providers, drops private replay and checks tools and old text',()=>fixture(async({host,send,calls})=>{
+  await host.save({addWords:[term]},host.revision);
+  const providers=['openai','cage_redacted'];
+  const list=async params=>JSON.parse((await host.prepare({method:'thread/list',params})).bytes).params;
+  assert.deepEqual((await list({})).modelProviders,providers);
+  for(const filter of [[],['openai'],['cage_redacted']])assert.deepEqual((await list({modelProviders:filter})).modelProviders,filter);
+  for(const modelProvider of [...providers,'unknown']){
+    host.opened({id:threadId,ephemeral:false,modelProvider});
+    for(const method of ['thread/start','thread/resume','thread/fork']){
+      const data=await host.prepare({method,params:{threadId}});
+      const expected=method==='thread/resume'&&modelProvider===providers[1]?providers[1]:providers[0];
+      assert.equal(JSON.parse(data.bytes).params.modelProvider,expected);
+    }
+    host.forget(threadId);
+  }
+  assert(host.gate.flags.includes('openai_base_url="'+host.gate.base+'"'));
+  const payload=message();
+  payload.input[0].internal_chat_message_metadata_passthrough={turn_id:crypto.randomUUID(),content_item_kinds:['user.text']};
+  payload.input.unshift({type:'reasoning',summary:[],encrypted_content:'opaque-replay'},
+    {type:'configuration_update',reasoning:{effort:'medium'}},
+    {type:'additional_tools',role:'developer',tools:[{name:'helper',description:term}]},
+    {type:'message',role:'assistant',content:[{type:'output_text',text:term,annotations:[],logprobs:[]}]},
+    {type:'agent_message',author:'assistant',recipient:'worker',content:[
+      {type:'input_text',text:term},{type:'encrypted_content',encrypted_content:'opaque-replay'}]},
+    {type:'function_call',name:'helper',call_id:'call-1',arguments:JSON.stringify({text:term})},
+    {type:'function_call_output',call_id:'call-1',name:'helper',output:term});
+  assert.equal((await send(payload)).status,200);
+  assert.equal(calls.length,1);
+  assert(!calls[0].body.includes(term));
+  assert(!/opaque-replay|metadata_passthrough/.test(calls[0].body));
+  assert.equal(JSON.parse(calls[0].body).input.length,payload.input.length-1);
+  for(const item of [{type:'compaction',encrypted_content:'opaque'},
+    {type:'agent_message',author:'assistant',recipient:'worker',content:[{type:'encrypted_content',encrypted_content:'opaque'}]}]){
+    assert.equal((await send({...payload,input:[item]})).status,403);
+  }
+  assert.equal(calls.length,1);
+}));

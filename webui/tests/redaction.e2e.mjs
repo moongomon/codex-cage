@@ -24,6 +24,7 @@ try{
     assert.equal(new URL(page.url()).pathname,'/settings/redaction');
     await panel.getByText('Preview only. Messages are not protected.',{exact:true}).waitFor();
     assert(!(await panel.innerText()).includes('Unsupported attachments'));
+    assert.doesNotMatch(await panel.innerText(),/ChatGPT|Model route|API key sign-in/);
     assert.match(await panel.innerText(),/All accounts and workstations share/);
     assert(await panel.getByRole('button',{name:'Enable masking'}).isEnabled());
     const sample=panel.getByLabel('Sample text',{exact:true});
@@ -117,12 +118,34 @@ try{
       offline=false;
       throw new ExpectedRejection('Offline');
     }
+    if(m==='host/cagePlugins'&&p.action==='catalog'){
+      const result=await plugins.rpc(p);
+      result.entries.push({id:'cage.memory',version:'1.0.0',scope:'home',phase:'active',
+        generation:'fixture',revision:'fixture',operations:['injections'],commands:[],views:[]});
+      return result;
+    }
+    if(m==='host/cagePlugins'&&p.operation==='injections')
+      return {action:'read',apiVersion:1,output:p.input.turns.map(turn=>({turn,count:1}))};
     if(m==='host/cagePlugins')return plugins.rpc(p);
   },async(page,calls)=>{
     await page.selectOption('#languageSelect','en',{force:true});
     const history=id=>page.locator('[data-plugin-turn="'+id+'"] .user-bubble .redact-checks[data-turn="'+id+'"]');
     const record=history('recorded'),old=history('old');
     await record.locator('summary').waitFor();
+    const memory=page.locator('[data-plugin-turn="recorded"] .memory-injection');
+    await memory.locator('summary').waitFor();
+    const metrics=detail=>detail.locator('summary').evaluate(el=>{
+      const s=getComputedStyle(el);
+      return [s.fontSize,s.fontWeight,s.color,s.lineHeight,s.gap,s.minHeight,
+        ...Array.from(el.querySelectorAll('svg'),svg=>[svg.clientWidth,svg.clientHeight])];
+    });
+    for(const width of [1440,375,1440]){
+      await page.setViewportSize({width,height:940});
+      await page.mouse.move(0,0);
+      const actual=await metrics(record);
+      assert.deepEqual(actual,await metrics(memory));
+      assert.deepEqual(actual.slice(-2),[[13,13],[13,13]]);
+    }
     assert.equal(await page.locator('#conversation .redact-checks').count(),2);
     assert(!calls.some(c=>c.params?.operation==='page'));
     await old.locator('summary').click();
@@ -145,6 +168,8 @@ try{
     assert(!(await record.textContent()).includes('SyntheticHarbor888'));
     await page.reload();
     await record.locator('summary').waitFor();
+    await memory.locator('summary').waitFor();
+    assert.deepEqual(await metrics(record),await metrics(memory));
     assert(!(await record.textContent()).includes('SyntheticHarbor888'));
     await page.fill('#prompt','SyntheticHarbor888');
     await page.click('#sendButton');

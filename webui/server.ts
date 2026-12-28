@@ -308,7 +308,7 @@ function switchProtection(commit:()=>void){
   }
 }
 function syncProtection(){
-  if(!redaction.shared||shuttingDown||switchingProvider)return;
+  if((!redaction.shared&&!redaction.auto)||shuttingDown||switchingProvider)return;
   try{
     releaseProtection();
     if(redaction.refresh(switchProtection))pluginOptions.changed({apiVersion:1,id:'cage.redact'});
@@ -373,7 +373,7 @@ async function nativeRequest(method: string, params: any = {}) {
   }
   // The guard can lose its thread metadata on account reset or unsubscribe
   // while the general plugin cache is still warm. Never guess persistence.
-  if(redaction.route&&['turn/start','turn/steer','thread/queue/add','thread/queue/update'].includes(method)&&
+  if(redaction.route&&['thread/resume','turn/start','turn/steer','thread/queue/add','thread/queue/update'].includes(method)&&
       !redaction.active.has(params.threadId)&&!redaction.temporary.has(params.threadId)){
     if(!params.threadId)throw stopped();
     await readThread(params.threadId);
@@ -1574,7 +1574,7 @@ if(conversations){
   const timer=setInterval(()=>{if(!shuttingDown)void conversations.auto.tick().catch(()=>{})},3000);
   timer.unref();
 }
-if(redaction.shared)setInterval(syncProtection,500).unref();
+setInterval(syncProtection,500).unref();
 if (!hub) startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);

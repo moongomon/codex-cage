@@ -139,6 +139,7 @@ export class Redaction{
   active=new Map();
 
   temporary=new Set();
+  legacyThreads=new Set();
   constructor({codexHome,route='',binary,forward,models,uploadRoot,settingsHome=process.env.CAGE_REDACTION_HOME}){
     this.forward=forward;
     this.detectors=new Detectors(binary,models);
@@ -169,9 +170,10 @@ export class Redaction{
           // an older installation without a UI switch) can never be removed here.
           this.manual=marker==='web';
           const mode=this.manual?readFileSync(this.anchor,'utf8').split(' ')[0].slice(4):marker;
-          requireSafe(['preview','api','chatgpt'].includes(mode));
-          const pinned=mode==='preview'?'':mode;
-          if(pinned){requireSafe(!route||pinned===route);this.route=pinned}
+          this.auto=this.manual&&mode==='auto';
+          requireSafe(this.auto||['preview','api','chatgpt'].includes(mode));
+          const pinned=this.auto?this.login().route||'pending':mode==='preview'?'':mode;
+          if(pinned){requireSafe(this.auto||!route||pinned===route);this.route=pinned}
           this.raw=readFileSync(this.file,'utf8');
           const data=JSON.parse(this.raw);
           this.policy=validate(data.policy);
@@ -181,7 +183,7 @@ export class Redaction{
             this.route=pinned;
             requireSafe(this.valid());
             if(route){
-              this.manual=false;
+              this.manual=false;this.auto=false;
               this.route=route;
               atomic(this.anchor,stamp(route,this.raw));
               atomic(this.marker,route);
@@ -231,7 +233,22 @@ export class Redaction{
   }
   release(){this.shared?.release()}
   refresh(transition=commit=>commit()){
-    if(!this.shared||this.closed||this.invalid&&!this.retryLegacy)return false;
+    if(this.closed||this.invalid&&!this.retryLegacy)return false;
+    if(!this.shared){
+      if(!this.auto)return false;
+      const route=this.login().route||'pending';
+      if(route===this.route)return false;
+      transition(()=>{
+        requireSafe(this.valid());
+        const next=gateway(this,this.forward);
+        this.reset();
+        this.gate?.close();
+        this.route=route;
+        this.gate=next;
+        this.identity=this.principal();
+      });
+      return true;
+    }
     if(this.shared.matches(this.raw)&&(!this.manual||!this.route||this.route===(this.login().route||'pending')))return false;
     const row=this.shared.read();
     const mode=row.mode==='auto'?this.login().route||'pending':row.mode==='preview'?'':row.mode;
@@ -302,18 +319,18 @@ export class Redaction{
     this.raw=raw;this.policy=policy;this.revision=revision;
   }
   seal(raw){
-    return stamp(this.manual?'web:'+(this.route||'preview'):this.route,raw);
+    return stamp(this.manual?'web:'+(this.auto?'auto':this.route||'preview'):this.route,raw);
   }
   valid(){
     try{
       if(this.shared)return !this.invalid&&this.shared.matches(this.raw);
-      return !this.invalid&&(!this.route||['api','chatgpt'].includes(this.route))&&
+      return !this.invalid&&(!this.route||this.auto&&this.route==='pending'||['api','chatgpt'].includes(this.route))&&
         (this.route||this.manual?readFileSync(this.anchor,'utf8')===this.seal(this.raw):!present(this.anchor))&&
         (!this.raw?!present(this.dir):readFileSync(this.marker,'utf8')===(this.manual?'web':this.route||'preview')&&readFileSync(this.file,'utf8')===this.raw);
     }catch{return false}
   }
   login(){
-    // Bind the control to the displayed account, without publishing identifiers.
+    // Resolve the upstream for protected sends. Older clients also send an opaque login guard.
     let route='',identity;
     try{
       const auth=JSON.parse(readFileSync(join(this.home,'auth.json'),'utf8'));
@@ -329,11 +346,11 @@ export class Redaction{
   }
   async setProtection(config,current,transition=commit=>commit()){
     const {protection:on,login,confirmOff}=config;
-    const account=this.login();
+    const account=login===undefined?null:this.login();
     const allowed=()=>{
       current();
-      requireSafe(!this.closed&&this.valid()&&this.login()===account&&login===account.id&&
-        (on===true?!this.route&&!!account.route&&confirmOff===undefined:
+      requireSafe(!this.closed&&this.valid()&&(!account||this.login()===account&&login===account.id)&&
+        (on===true?!this.route&&confirmOff===undefined:
           on===false&&confirmOff===true&&this.manual&&!!this.route));
     };
     requireSafe(keys(config,['protection','login','confirmOff']));
@@ -344,7 +361,7 @@ export class Redaction{
       allowed();
       // Publishing the choice is synchronous. The native bridge must remain
       // fenced until the previous provider has exited, including on disable.
-      const route=on?account.route:'';
+      const route=on?this.login().route||'pending':'';
       const next=on?gateway(this,this.forward):null;
       try{
         // Rotate the bound revision on *every* transition. An older
@@ -352,8 +369,9 @@ export class Redaction{
         if(this.shared)this.loadGlobal(this.shared.update(this.raw,this.policy,on?'auto':'preview'));
         else{
           this.persist(this.policy,randomUUID());
-          atomic(this.anchor,stamp('web:'+(route||'preview'),this.raw));
+          atomic(this.anchor,stamp(on?'web:auto':'web:preview',this.raw));
           if(!this.manual)atomic(this.marker,'web');
+          this.auto=on;
         }
       }catch(e){next?.close();throw e}
       this.reset();
@@ -493,9 +511,15 @@ export class Redaction{
       message={...message,params:{...message.params,input}};
     }
     const {method,params}=message;
+    if(method==='thread/list'&&params.modelProviders==null&&!params.parentThreadId)
+      message={...message,params:{...params,modelProviders:[this.gate.provider,this.gate.legacy]}};
     if(method&&!nativeShape(method,params))return {control:true,generation:this.generation,bytes:JSON.stringify(message)};
-    if(['thread/start','thread/resume','thread/fork'].includes(method))
-      message={...message,params:{...params,modelProvider:this.gate.provider}};
+    if(['thread/start','thread/resume','thread/fork'].includes(method)){
+      // Never inherit an arbitrary custom endpoint from saved metadata.
+      // Codex rejects a mismatched ID before resuming the thread.
+      const legacy=method==='thread/resume'&&this.legacyThreads.has(params.threadId);
+      message={...message,params:{...params,modelProvider:legacy?this.gate.legacy:this.gate.provider}};
+    }
     const id=thread||params?.threadId;
     const turn=method==='turn/steer'?params.expectedTurnId??this.active.get(id):
       !method||method==='turn/settings/update'?params?.turnId??this.active.get(id):null;
@@ -507,16 +531,20 @@ export class Redaction{
     return r.bytes;
   }
   opened(thread){
+    if(thread?.id&&thread.modelProvider){
+      if(thread.modelProvider===this.gate?.legacy)this.legacyThreads.add(thread.id);
+      else this.legacyThreads.delete(thread.id);
+    }
     if(thread?.ephemeral){this.temporary.add(thread.id);this.active.delete(thread.id)}
     else if(thread?.id&&thread.ephemeral===false)this.active.set(thread.id,this.active.get(thread.id)??null);
   }
   forget(id){
-    this.temporary.delete(id);this.active.delete(id);this.detectors.forget(id);
+    this.legacyThreads.delete(id);this.temporary.delete(id);this.active.delete(id);this.detectors.forget(id);
     for(const [key,row] of this.liveTerms)if(row.thread===id)this.liveTerms.delete(key);
   }
   reset(){
     this.session.abort();this.session=new AbortController();
-    this.epoch++;this.active.clear();this.temporary.clear();this.detectors.close();
+    this.epoch++;this.active.clear();this.temporary.clear();this.legacyThreads.clear();this.detectors.close();
     this.log?.close();this.log=null;this.liveTerms.clear();this.generation=randomUUID();this.paused=true;
   }
   close(){this.closed=true;this.reset();this.gate?.close();this.shared?.close()}

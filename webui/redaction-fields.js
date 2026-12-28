@@ -115,12 +115,26 @@ export function modelShape(p){
           requireSafe(part.type==='input_text'&&typeof part.text==='string');
         }
       }
+    }else if(item.type==='agent_message'){
+      only(item,'type id author recipient content');
+      requireSafe(typeof item.author==='string'&&typeof item.recipient==='string'&&Array.isArray(item.content));
+      for(const part of item.content){
+        only(part,'type text');
+        requireSafe(part.type==='input_text'&&typeof part.text==='string');
+      }
+    }else if(item.type==='additional_tools'){
+      only(item,'type id role tools');
+      requireSafe(Array.isArray(item.tools)&&item.tools.every(object));
+    }else if(item.type==='configuration_update'){
+      only(item,'type reasoning');
+      only(item.reasoning,'effort');
+      requireSafe(typeof item.reasoning.effort==='string');
     }else if(item.type==='reasoning'){
       only(item,'type id summary content status');
     }else throw stopped();
   }
 }
-const immutable=new Set(('id type role name model status call_id namespace threadId turnId lastTurnId beforeTurnId expectedTurnId clientUserMessageId queuedSubmissionId prompt_cache_key cwd permissions sandbox sandboxPolicy approvalPolicy approvalsReviewer effort mode kind phase sessionStartSource').split(' '));
+const immutable=new Set(('id type role name author recipient model modelProvider status call_id namespace threadId turnId lastTurnId beforeTurnId expectedTurnId clientUserMessageId queuedSubmissionId prompt_cache_key cwd permissions sandbox sandboxPolicy approvalPolicy approvalsReviewer effort mode kind phase sessionStartSource').split(' '));
 const unsupported=/^(?:encrypted_content|file_data|file_id|image_url|input_audio|audio_url|signature|previous_response_id)$/i;
 const credential=/(?:pass(?:word|wd|phrase)|pwd|token|secret|credential|auth[-_]?key|authorization|cookies?|(?:access|api|private|service)[-_]?key|密码|口令)(?:[-_]?hash)?$/i;
 

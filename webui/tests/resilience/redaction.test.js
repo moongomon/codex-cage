@@ -345,3 +345,31 @@ rules('a start reply and delayed notifications keep the provider pinned exactly 
     check(!turns.busy);
   }
 });
+
+rules('masking configuration is independent of upstream credentials across restart and login loss',()=>temporary(async root=>{
+  for(const [shared,signedIn] of matrix([true,false],[false,true])){
+    const codexHome=join(root,String(shared)+String(signedIn));
+    mkdirSync(codexHome);
+    const open=()=>new Redaction({codexHome,settingsHome:shared?join(codexHome,'global'):''});
+    const auth=join(codexHome,'auth.json');
+    const login=()=>writeFileSync(auth,JSON.stringify({OPENAI_API_KEY:'synthetic'}));
+    if(signedIn)login();
+    let h=open();
+    try{
+      await h.save({addWords:['HarborFixture']},h.revision);
+      await h.setProtection({protection:true},()=>{});
+      if(signedIn)unlinkSync(auth);
+      for(let n=0;n<2;n++){
+        h.close();h=open();
+        check(h.valid());check.equal(h.route,'pending');
+        await check.rejects(h.prepare({method:'turn/start',params:{threadId:'one',input:[{type:'text',text:'HarborFixture'}]}}));
+        check(!(await h.preview({},'HarborFixture')).text.includes('HarborFixture'));
+      }
+      login();check(h.refresh());check.equal(h.route,'api');
+      unlinkSync(auth);check(h.refresh());check.equal(h.route,'pending');
+      await h.setProtection({protection:false,confirmOff:true},()=>{});
+      h.close();h=open();
+      check(h.valid());check.equal(h.route,'');
+    }finally{h.close()}
+  }
+}));
