@@ -13,16 +13,11 @@ export function injectionHistory({state,rpc,plugins}){
   const rootId=()=>state.active?.cageRoot||state.active?.id;
   const queue=new Set();
   let version=0,timer;
-  function remove(footer){
-    const actions=footer.querySelector('.user-message-actions');
-    if(actions)footer.before(actions);
-    footer.remove();
-  }
   function schedule(el){
-    const footer=el.querySelector('.memory-footer');
-    if(footer){
-      if(footer.dataset.turn===el.dataset.pluginTurn&&footer.dataset.root===rootId())return;
-      remove(footer);
+    const record=el.querySelector('.memory-injection');
+    if(record){
+      if(record.dataset.turn===el.dataset.pluginTurn&&record.dataset.root===rootId())return;
+      record.remove();
     }
     if(!plugins.entry?.operations.includes('injections')||el.closest('[data-waiting-for-history]')||
       !identifier(el.dataset.pluginTurn))return;
@@ -32,7 +27,7 @@ export function injectionHistory({state,rpc,plugins}){
   plugins.subscribe(()=>{
     version++;
     queue.clear();
-    for(const footer of document.querySelectorAll('#conversation .memory-footer'))remove(footer);
+    for(const record of document.querySelectorAll('#conversation .memory-injection'))record.remove();
     for(const el of document.querySelectorAll('#conversation [data-plugin-turn]'))schedule(el);
   });
   function flush(){
@@ -65,18 +60,14 @@ export function injectionHistory({state,rpc,plugins}){
 }
 
 function show(el,root,count,load){
-  const bubble=el.querySelector('.user-bubble');
-  const footer=document.createElement('div');
-  footer.className='memory-footer';
-  footer.dataset.root=root;
-  footer.dataset.turn=el.dataset.pluginTurn;
-  const actions=bubble.querySelector('.user-message-actions');
-  if(actions){actions.before(footer);footer.append(actions)}
-  else bubble.append(footer);
+  const records=el.querySelector('.user-message-records');
+  if(!records)return;
   const record=document.createElement(count?'details':'small');
+  record.dataset.root=root;
+  record.dataset.turn=el.dataset.pluginTurn;
   record.className='memory-injection';
   record.dataset.i18nUi='';
-  footer.prepend(record);
+  records.prepend(record);
   if(!count){record.textContent='No memories injected';return}
   const summary=document.createElement('summary');
   summary.innerHTML=codexIcon('bookMarked')+'<span>Injected memories</span>';

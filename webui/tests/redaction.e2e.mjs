@@ -90,7 +90,7 @@ try{
 
 const folder=mkdtempSync(join(tmpdir(),'masked-history-'));
 writeFileSync(join(folder,'auth.json'),JSON.stringify({OPENAI_API_KEY:'fixture'}));
-const guard=new Redaction({codexHome:folder,route:'api'});
+const guard=new Redaction({codexHome:folder,settingsHome:'',route:'api'});
 const plugins=new WorkstationPlugins({redaction:guard},[redactBundle]);
 try{
   await guard.save({addWords:['SyntheticHarbor888']},guard.revision);
@@ -139,9 +139,17 @@ try{
       return [s.fontSize,s.fontWeight,s.color,s.lineHeight,s.gap,s.minHeight,
         ...Array.from(el.querySelectorAll('svg'),svg=>[svg.clientWidth,svg.clientHeight])];
     });
-    for(const width of [1440,375,1440]){
+    const adjacent=async()=>{
+      const [m,r]=await Promise.all([memory,record].map(el=>el.locator('summary').boundingBox()));
+      assert(m&&r&&m.width>0&&r.width>0);
+      assert(Math.abs(m.y+m.height/2-r.y-r.height/2)<2,'record summaries share one line');
+      assert(m.x>=0&&m.x+m.width<r.x&&r.x+r.width<=page.viewportSize().width);
+      assert(r.x-m.x-m.width<=12,'no edit or fork action between summaries');
+    };
+    for(const width of [1440,375,320,720,721,1440]){
       await page.setViewportSize({width,height:940});
       await page.mouse.move(0,0);
+      await adjacent();
       const actual=await metrics(record);
       assert.deepEqual(actual,await metrics(memory));
       assert.deepEqual(actual.slice(-2),[[13,13],[13,13]]);
@@ -160,15 +168,25 @@ try{
     await record.locator('summary').click();
     await record.getByText('Before the model',{exact:true}).waitFor();
     assert.equal(await record.locator('.redact-stats').count(),2);
+    await adjacent();
+    await page.selectOption('#languageSelect','zh-CN',{force:true});
+    await page.setViewportSize({width:320,height:800});
+    await record.getByText('脱敏记录',{exact:true}).waitFor();
+    await memory.getByText('注入记忆',{exact:true}).waitFor();
+    await adjacent();
+    await page.selectOption('#languageSelect','en',{force:true});
+    await page.setViewportSize({width:1440,height:940});
     assert(!(await record.innerText()).includes('SyntheticHarbor888'));
     await record.getByText('Show saved term',{exact:true}).first().click();
     await record.getByText('SyntheticHarbor888',{exact:true}).waitFor();
     await record.locator('summary').click();
     await page.waitForFunction(()=>!document.querySelector('.redact-checks .redact-stats'));
     assert(!(await record.textContent()).includes('SyntheticHarbor888'));
+    await page.mouse.move(0,0);
     await page.reload();
     await record.locator('summary').waitFor();
     await memory.locator('summary').waitFor();
+    await adjacent();
     assert.deepEqual(await metrics(record),await metrics(memory));
     assert(!(await record.textContent()).includes('SyntheticHarbor888'));
     await page.fill('#prompt','SyntheticHarbor888');

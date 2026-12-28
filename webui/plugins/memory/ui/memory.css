@@ -67,8 +67,6 @@
   #memoryCenter .memory-toolbar select{max-width:100%}
 }
 
-.memory-footer{display:flex;align-items:flex-start;justify-content:flex-end;gap:6px;max-width:100%;min-width:0}
-.memory-footer:empty{display:none}
 .memory-injection-body>div{display:flex;align-items:baseline;gap:10px;padding:8px 0}
 .memory-injection-body>div+div{border-top:1px solid var(--app-border)}
 .memory-injection-body small{color:var(--app-text-tertiary);flex:none}

@@ -805,7 +805,18 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .drop-hint[hidden]{display:none}
 /* 颜色一律用 --app-* 令牌：主题跟随 prefers-color-scheme，写死的 #242424 / #e9e9e9 在浅色主题下会变成黑底黑字 */
 .user-bubble{display:flex;flex-direction:column;align-items:flex-end;gap:2px;max-width:min(80%,760px);min-width:0}
-.user-bubble:has(.user-message-edit) :is(.user-message-actions,.memory-injection,.redact-checks){display:none}
+.user-message-footer{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:flex-end;gap:2px 8px;max-width:100%;min-width:0}
+.user-message-records{display:flex;align-items:flex-start;gap:8px;min-width:0;max-width:100%}
+.user-message-records:empty,.user-message-footer:has(>.user-message-records:empty):not(:has(.user-message-actions:not([hidden]))),.user-bubble:has(.user-message-edit) .user-message-footer{display:none}
+/* Keep both summaries together. Expanded bodies span the row below them. */
+@supports selector(details::details-content){
+  .user-message-records{display:grid;grid-template-columns:auto auto;justify-content:end;align-items:center;row-gap:0}
+  .user-message-records:has(>:only-child){grid-template-columns:auto}
+  .user-message-records>details{display:contents}
+  .user-message-records :is(summary,small.memory-injection){grid-row:1;min-width:0}
+  .user-message-records>details::details-content{grid-column:1/-1;min-width:0;justify-self:end;max-width:100%}
+  .user-message-records>details:not([open])::details-content{display:none}
+}
 :is(.memory-injection,.redact-checks){min-width:0;max-width:100%;color:var(--app-text-tertiary);font-size:11.5px;line-height:20px;text-align:left}
 :is(.memory-injection,.redact-checks) summary{display:flex;align-items:center;justify-content:flex-end;gap:5px;cursor:pointer;list-style:none;border-radius:5px}
 :is(.memory-injection,.redact-checks) summary::-webkit-details-marker{display:none}

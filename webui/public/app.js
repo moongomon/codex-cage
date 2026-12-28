@@ -1898,7 +1898,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,batch=null){
     }
   }
   let el=state.items.get(item.id);if(!el&&item.type==='userMessage')el=claimOptimisticUser(item,root,turnId);if(!el&&item.type==='agentMessage')el=claimEquivalentAgentMessage(item,turnId);if(!el){
-    if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML=`<div class="user-bubble"><div class="user-message"></div><div class="user-message-actions" data-i18n-ui>${buttonHtml({class:'user-edit'},'Edit')}${buttonHtml({class:'user-fork'},'Fork')}</div></div>`;const timeline=state.turns.get(turnId);
+    if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML=`<div class="user-bubble"><div class="user-message"></div><div class="user-message-footer"><div class="user-message-records"></div><div class="user-message-actions" data-i18n-ui>${buttonHtml({class:'user-edit'},'Edit')}${buttonHtml({class:'user-fork'},'Fork')}</div></div></div>`;const timeline=state.turns.get(turnId);
       const stream=timeline?.querySelector('.turn-event-stream');
       const final=timeline?.querySelector('.turn-final-slot');
       if(timeline?.isConnected&&(item.steering||stream.childElementCount||final.childElementCount||root.querySelector('[data-prompt-turn="'+CSS.escape(turnId)+'"]'))){

@@ -334,7 +334,7 @@ export const redactView={manifest,messages,keywords:'脱敏 隐私 privacy maski
       detail.className='redact-checks';detail.dataset.i18nUi='';
       detail.dataset.turn=turn;detail.dataset.thread=thread;
       bindHistory(detail,entry,thread,turn);
-      el.querySelector('.user-bubble')?.append(detail);
+      el.querySelector('.user-message-records')?.append(detail);
     }
     catalog.subscribe(()=>{
       ticket++;
