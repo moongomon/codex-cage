@@ -669,6 +669,11 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .sidebar-search-close .icon-slot,.sidebar-search-close .icon-slot svg{width:14px;height:14px;min-width:14px}
 .sidebar-row{height:30px;min-height:30px;border-radius:10px;color:var(--app-text-secondary);font-size:14px}
 .sidebar-row:hover,.sidebar-row:focus-within{background:var(--app-hover);color:var(--app-text)}
+.new-chat-actions{display:flex;align-items:center;gap:2px}
+.new-chat-actions .new-task{flex:1;min-width:0}
+.new-chat-actions kbd{white-space:nowrap;overflow:hidden}
+.new-chat-actions .icon-button{flex:none}
+.mobile-device .new-chat-actions .icon-button{width:42px;height:42px}
 .new-task{font-size:14px;font-weight:500;color:var(--app-text)}
 .sidebar-scroll{min-height:0;flex:1;overflow-y:auto;padding:16px 8px 8px;scrollbar-width:thin;scrollbar-color:var(--app-border-default) transparent}
 .project-actions{display:flex;align-items:center;flex-wrap:wrap;margin-bottom:8px}

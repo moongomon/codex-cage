@@ -16,7 +16,7 @@ try{
   const first=summary('first'),older=summary('older'),matched=summary('match','two');
   first.updatedAt=Date.parse('2025-12-31T15:59:59Z')/1000;
   matched.updatedAt=first.updatedAt+1;
-  let quota={};
+  let quota={},revision,revokeDuringRead;
   let offline=true,partial=false;
   const archives=[],retries=[],fileRequests=[],quotaReads=[];
   let delayRead,delayAuth,failInitialList=false;
@@ -33,7 +33,7 @@ try{
       if(method==='host/thread/import'){assert.equal(params.threadId,'first');result={thread:older}}
       if(method==='host/project'&&params.action==='overview')result={
         root:'/workspace/demo',branch:'main',files:[],refs:[],conflicts:[],history:[],stashes:[],identities:[],
-        trees:[{path:'/workspace/demo',branch:'main'},{path:'/workspace/alternate',branch:'alternate'}]
+        scripts:[],trees:[{path:'/workspace/demo',branch:'main'},{path:'/workspace/alternate',branch:'alternate'}]
       };
       if(method==='model/list')result={data:[{id:'model',model:'model',isDefault:true}]};
       if(method==='cage/list'){
@@ -116,7 +116,7 @@ try{
     }
     if(path==='/api/auth/status'&&delayAuth)await delayAuth.promise;
     if(path==='/api/auth/status')return json({authenticated:true,multiAccount:true});
-    if(path==='/api/profiles')return json(profiles);
+    if(path==='/api/profiles')return route.fulfill({json:profiles,headers:revision?{'x-cage-profile-revision':revision}:{}});
     if(path.endsWith('/api/attention')){
       if(path.startsWith('/_profiles/two/'))return json({waiting:[{threadId:'other',kind:'approval'}]});
       const active=new URL(route.request().url()).searchParams.get('threadId');
@@ -129,6 +129,7 @@ try{
     if(path.endsWith('/api/rpc')&&route.request().postDataJSON()?.method==='account/rateLimits/read'){
       const account=path.split('/')[2];
       quotaReads.push(account);
+      if(account===revokeDuringRead)profiles.find(p=>p.id===account).shared=false;
       const limits=quota[account];
       if(!limits)return route.abort();
       const [hours,week]=limits;
@@ -162,7 +163,10 @@ try{
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await row('first').locator('.thread-writer').filter({hasText:'第二账号'}).waitFor();
   const best=row('first').getByRole('button',{name:'Open as the user with the most quota',exact:true});
+  const newBest=page.locator('.sidebar-top').getByRole('button',{name:'Open as the user with the most quota',exact:true});
   assert.equal(await best.count(),1);
+  assert.equal(await newBest.getAttribute('title'),await best.getAttribute('title'));
+  assert(await newBest.isVisible());
   assert(await asWriter.evaluate(el=>el.nextElementSibling.matches('.thread-open-quota')));
   const iconParts=button=>button.locator("svg").evaluate(svg=>{
     const {strokeWidth,strokeLinecap,strokeLinejoin,fill}=getComputedStyle(svg);
@@ -174,6 +178,7 @@ try{
   assert.equal(writerIcon.symbol,"14 16h8m-4-4 4 4-4 4");
   assert.equal(quotaIcon.symbol,"20 10l-6 7h4l-1 5 6-7h-4z");
   assert(await best.evaluate(el=>el.nextElementSibling.matches('.thread-delete:not(.thread-options)')));
+  assert.deepEqual(await iconParts(newBest),quotaIcon);
   await prompt.fill('keep draft');
   page.once('dialog',dialog=>dialog.dismiss());
   await asWriter.click({button:'right'});
@@ -481,10 +486,12 @@ try{
       return data;
     };
   });
-  await best.click({button:'right'});
+  await newBest.click({button:'right'});
   await page.waitForFunction(()=>window.heldQuota===2);
-  const [pendingTab]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),best.click()]);
+  await best.click({button:'right'});
   await page.waitForFunction(()=>window.heldQuota===4);
+  const [pendingTab]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),best.click()]);
+  await page.waitForFunction(()=>window.heldQuota===6);
   await page.locator('#newTask').click({button:'right'});
   assert.equal(address().has('thread'),false);
   await page.goBack();
@@ -500,6 +507,68 @@ try{
   assert.equal(await prompt.inputValue(),'private draft');
   assert.equal(page.context().pages().length,1);
   console.log('PASS late quota replies cannot take over after leaving and returning to the same address');
+  // A new chat must not resume either account's old thread, even on reload.
+  await page.evaluate(()=>{
+    localStorage.setItem('cage:two:codex-webui-active-thread','first');
+    localStorage.setItem('cage:two:codex-webui-project','/workspace/old');
+    localStorage.setItem('cage:two:draft:project:/workspace/demo',JSON.stringify({text:'target draft'}));
+  });
+  for(const account of ['two','default']){
+    quota={default:[99,account==='two'?1:100],two:[60,100]};
+    const [fresh]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),newBest.click()]);
+    await fresh.locator('.thread-item').first().waitFor({timeout:5000});
+    assert.equal(new URL(fresh.url()).search,'?account='+account);
+    assert.equal(await fresh.textContent('#projectName'),'demo');
+    assert.equal(await fresh.inputValue('#prompt'),'');
+    assert(await fresh.locator('#emptyState').isVisible());
+    assert(await fresh.evaluate(()=>window.opener===null));
+    await fresh.fill('#prompt','separate');
+    await fresh.reload();
+    await fresh.locator('.thread-item').first().waitFor({timeout:5000});
+    assert.equal(await fresh.inputValue('#prompt'),'separate');
+    assert(await fresh.locator('#emptyState').isVisible());
+    await fresh.close();
+    assert.equal(page.url(),origin);
+    assert.equal(await prompt.inputValue(),'private draft');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cage:two:codex-webui-active-thread')),'first');
+  }
+  // Revoke sharing after the directory lookup but before the winner replies.
+  quota={default:[0,100],two:[80,100]};
+  revokeDuringRead='two';
+  const [revoked]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),newBest.click()]);
+  if(!revoked.isClosed())await revoked.waitForEvent('close',{timeout:5000});
+  assert.equal(profiles[1].shared,false);
+  revokeDuringRead=null;
+  profiles[1].shared=true;
+  assert.equal(await page.evaluate(()=>localStorage.getItem('cage:two:codex-webui-project')),'/workspace/old');
+  assert.equal(page.url(),origin);
+  assert.equal(await prompt.inputValue(),'private draft');
+  quota={default:[0,100]};
+  await newBest.click({button:'right'});
+  await page.getByText('No shared account with available quota could be verified.',{exact:true}).waitFor();
+  assert.equal(page.url(),origin);
+  assert.equal(await prompt.inputValue(),'private draft');
+  quota={two:[60,100]};
+  await Promise.all([page.waitForEvent('dialog').then(dialog=>dialog.dismiss()),newBest.click({button:'right'})]);
+  assert.equal(page.url(),origin);
+  assert.equal(await prompt.inputValue(),'private draft');
+  page.once('dialog',dialog=>dialog.accept());
+  await newBest.click({button:'right'});
+  await page.waitForURL(base+'/?account=two');
+  await row('first').waitFor();
+  assert(await page.locator('#emptyState').isVisible());
+  assert.equal(await prompt.inputValue(),'target draft');
+  assert.equal(page.context().pages().length,1);
+  await page.reload();
+  await row('first').waitFor();
+  assert.equal(address().get('thread'),null);
+  assert.equal(await page.textContent('#projectName'),'demo');
+  assert.equal(await prompt.inputValue(),'target draft');
+  await page.goto(origin);
+  await page.locator('.user-message').waitFor();
+  assert.equal(await prompt.inputValue(),'private draft');
+  quota={default:[90,100],two:[50,100]};
+  console.log('PASS quota new chat isolates both new tabs, handles empty quota, cancellation and full account reload');
   // A different tab enrolled a new shared account and a private one.
   profiles.push({id:'newest',name:'新增账号',shared:true},{id:'private',name:'独立账号',shared:false});
   quota.newest=[95,100];
@@ -583,6 +652,7 @@ try{
   assert.equal(page.context().pages().length,1);
   assert(!await page.getByText('会话分组',{exact:true}).isVisible());
   console.log('PASS target account opens in a separate tab on click and in place on right-click, including current account');
+  revision='same-workspace';
   await page.goto(base+'/?account=default&thread=first');
   await page.locator('.user-message').waitFor();
   await prompt.fill('Keep original project');
@@ -599,11 +669,38 @@ try{
   assert.equal(await prompt.inputValue(),'Keep original project');
   assert.equal(address().get('thread'),'first');
   assert.equal(await page.textContent('#projectName'),'demo');
+  const quotaLabel='以最多额度的用户打开';
+  const treeBest=panel.getByRole('button',{name:quotaLabel,exact:true});
+  const sidebarBest=page.locator('.sidebar-top').getByRole('button',{name:quotaLabel,exact:true});
+  assert.match(await sidebarBest.getAttribute('title'),/左键.*右键/);
+  const [alternate]=await Promise.all([page.context().waitForEvent('page',{timeout:5000}),treeBest.click()]);
+  await alternate.locator('.thread-item').first().waitFor({timeout:5000});
+  assert.equal(new URL(alternate.url()).search,'?account=two');
+  assert.equal(await alternate.textContent('#projectName'),'alternate');
+  assert.equal(await alternate.inputValue('#prompt'),'');
+  await alternate.close();
+  assert.equal(await prompt.inputValue(),'Keep original project');
   await chat.click({button:'right'});
   assert.equal(await page.textContent('#projectName'),'alternate');
   assert.equal(address().get('thread'),null);
   assert.equal(page.context().pages().length,1);
   console.log('PASS worktree chat opens in the selected folder in either tab');
+  await page.evaluate(()=>{window.sameDocument=true});
+  await sidebarBest.click({button:'right'});
+  await page.waitForURL(base+'/?account=two');
+  assert.equal(await page.evaluate(()=>window.sameDocument),true);
+  assert.equal(await page.textContent('#projectName'),'alternate');
+  assert(await page.locator('#emptyState').isVisible());
+  assert.equal(await prompt.inputValue(),'');
+  assert.equal(page.context().pages().length,1);
+  await row('first').locator('.thread-name').click();
+  await page.locator('.user-message').waitFor();
+  await sidebarBest.click({button:'right'});
+  await page.locator('#emptyState').waitFor();
+  assert.equal(address().get('thread'),null);
+  assert.equal(address().get('account'),'two');
+  assert.equal(page.context().pages().length,1);
+  console.log('PASS new chat on the highest quota account switches in place and starts fresh when already selected');
   assert.deepEqual(errors,[]);
   console.log('PASS history pagination, draft reload, project isolation, branch lookup, cross-account search and navigation');
 }finally{await browser.close()}
@@ -617,6 +714,7 @@ await workbench({handle(method){
   if(['thread/read','thread/resume'].includes(method))return {thread:readingThread};
   if(method==='thread/turns/list')return {data:readingThread.turns.slice().reverse()};
 }},async({page,calls,notify})=>{
+  assert.equal(await page.locator('.new-chat-quota').count(),0);
   const row=page.locator('.thread-item[data-id="reader"]');
   await row.waitFor();
   const dot=page.locator('.thread-unread[data-id="reader"]');

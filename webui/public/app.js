@@ -62,7 +62,7 @@ import { browserSandboxFor, normalizeBrowserUrl } from './browser-panel.js';
 import { NO_ACTIVE_TURN, THREAD_NOT_FOUND, bridgeErrorCode, createBridgeError, threadInputErrorMessage } from './bridge-errors.js';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import {tabPreferences,openNewChatTab} from './new-chat.js';
+import {tabPreferences,openNewChatTab,requestedProject,finishNewChat} from './new-chat.js';
 const preferences=tabPreferences();
 // These are hints for the next visit. The URL and live worker remain
 // authoritative if the browser is out of space.
@@ -1084,19 +1084,36 @@ function rememberActiveThread(thread,replace=false){
   if(replace||settingsRoutePage()||id===addressThread())history.replaceState(history.state,'',url);
   else history.pushState(history.state,'',url);
 }
-function bindNewChat(button,project,current,enabled=()=>true){
-  button.title='Left-click for a new tab, right-click for this tab.';
-  button.onclick=event=>{
-    if(!enabled())return;
-    if(!event.detail||event.pointerType==='touch'||event.sourceCapabilities?.firesTouchEvents)return current();
-    if(!openNewChatTab(project()))toast(t('Allow pop-ups to open a new tab.'));
-  };
-  button.oncontextmenu=event=>{
-    if(event.button!==2||event.pointerType==='touch')return;
-    event.preventDefault();
-    if(enabled())current();
-  };
+function quotaButton(className){
+  const button=createControl('button');
+  button.className=className;
+  button.title=t('Open as the user with the most quota. Left-click for a new tab, right-click for this tab.');
+  button.setAttribute('aria-label',t('Open as the user with the most quota'));
+  button.innerHTML=codexIcon('userZap');
   return button;
+}
+function bindNewChat(button,project,current,enabled=()=>true){
+  function bind(control,open){
+    control.onclick=event=>{
+      if(enabled())open(Boolean(event.detail&&event.pointerType!=='touch'&&!event.sourceCapabilities?.firesTouchEvents));
+    };
+    control.oncontextmenu=event=>{
+      if(event.button!==2||event.pointerType==='touch')return;
+      event.preventDefault();
+      if(enabled())open(false);
+    };
+  }
+  button.title='Left-click for a new tab, right-click for this tab.';
+  bind(button,newTab=>{
+    if(!newTab)return current();
+    if(!openNewChatTab(project()))toast(t('Allow pop-ups to open a new tab.'));
+  });
+  if(sharedMode){
+    const best=quotaButton('icon-button new-chat-quota');
+    if(button.id)best.setAttribute('aria-describedby',button.id);
+    bind(best,newTab=>switcher.openHighestQuota(null,newTab,current,{project:project()||'~',enabled}));
+    button.after(best);
+  }
 }
 bindNewChat($('#newTask'),()=>state.projectless?'~':state.active?.cwd||state.workspaceContext?.cwd||preferences.getItem('codex-webui-project'),freshConversation);
 function freshConversation(){
@@ -1365,13 +1382,8 @@ function renderThreadRow(thread,q){
     };
     row.append(visit);
     if(thread.cageShared&&accounts.current.shared){
-      const best=createControl('button');
-      best.type='button';
-      best.className='thread-open-quota';
-      best.title=t('Open as the user with the most quota. Left-click for a new tab, right-click for this tab.');
-      best.setAttribute('aria-label',t('Open as the user with the most quota'));
+      const best=quotaButton('thread-open-quota');
       best.setAttribute('aria-describedby',meta.id);
-      best.innerHTML=codexIcon('userZap');
       best.onclick=best.oncontextmenu=event=>{
         event.preventDefault();
         event.stopPropagation();
@@ -4277,7 +4289,8 @@ $('#clearConversationCache').onclick=async()=>{
 async function boot(){
   if(!globalThis.__cageEarlyHistory)$('#composer').inert=true;
   if(!globalThis.__cageEarlyHistory)void preview.warm(renderThreads);
-  const id=addressThread()||preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
+  const newProject=requestedProject();
+  const id=newProject?null:addressThread()||preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
   if(!globalThis.__cageEarlyHistory&&id&&location.hash!=='#choose-project'){
     const owner=new URL(location.href).searchParams.get('threadOwner')||preferences.getItem('owner:'+id);
     void preview.show(id,owner);
@@ -4298,7 +4311,7 @@ async function boot(){
     if(focus)prompt.setSelectionRange(start,end);
   }
   let config;
-  const savedProject=preferences.getItem('codex-webui-project');syncPermissionControl();try{
+  const savedProject=newProject||preferences.getItem('codex-webui-project');syncPermissionControl();try{
   const response=await apiFetch('/api/config',{signal:AbortSignal.timeout(15000)});
   if(response.status===401||response.status===403)await clearHistoryCache();
   if(response.ok)config=await response.json();
@@ -4322,6 +4335,10 @@ if(!config){
 }
 state.config=config;
 if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');
+if(newProject){
+  rememberHint(ACTIVE_THREAD_STORAGE_KEY,null);
+  try{finishNewChat()}catch{toast(t('Reading progress could not be saved in this browser.'))}
+}
 if(!id&&!draftKey)restoreDraft(projectDraft());
 refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 function canSwitch(){
@@ -4330,7 +4347,7 @@ function canSwitch(){
     !pendingSends.size&&!sendingShared&&!enqueuing&&!commandSaves.size&&!pauseBusy.size&&
     !attachmentsBlocked()&&!document.querySelector('.user-message-edit');
 }
-function switchWorker({config,bridge,summary,view,previous}){
+function switchWorker({config,bridge,summary,view,previous,newProject}){
   if(view)Object.assign(view,readingPosition(view,state.active,previous.id,accounts.current.id,opening?.view));
   // Invalidate every old callback before binding the new viewer. Closing a
   // socket must not trigger the normal reconnect or replay pending writes.
@@ -4386,8 +4403,8 @@ function switchWorker({config,bridge,summary,view,previous}){
   $('#conversation').replaceChildren();
   $('#threadTitle').textContent='';$('#threadPath').textContent='';
   const row=summary&&state.threads.find(t=>(t.cageRoot||t.id)===(summary.cageRoot||summary.id));
-  const project=row?.cwd||currentSidebarProjectKey();
-  if(project==='__tasks__'||config.projectless)setProjectless();
+  const project=newProject||row?.cwd||currentSidebarProjectKey();
+  if(project==='~'||project==='__tasks__'||config.projectless)setProjectless();
   else if(sharedDirectory(project)&&state.workspaceContext?.cwd===project){
     rememberHint('codex-webui-project',project);
     syncProjectControl();

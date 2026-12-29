@@ -904,7 +904,7 @@ fault('shared history survives worker loss, two database reopens and revocation 
   }
 }));
 
-import {tabPreferences} from '../../public/new-chat.js';
+import {navigateNewChat,requestedProject,finishNewChat,tabPreferences} from '../../public/new-chat.js';
 const projectKeys=['codex-webui-project','codex-webui-active-thread','draft:project:/workspace/a','previous:draft:project:__tasks__'];
 const sharedKeys=['draft:thread:a','owner:a','codex-webui-model'];
 function separateTab(){
@@ -957,4 +957,68 @@ fault('failed project draft writes in a new tab never fall back to the original 
   child.setItem(key,'recovered');
   check.equal(child.getItem(key),'recovered');
   check.equal(original.getItem(key),'keep');
+});
+
+
+const newChatUrl='https://fixture.test/?account=viewer';
+const newChatDirectory={current:{id:'viewer',shared:true},profiles:[{id:'other',shared:true}]};
+generated('new chat on another account keeps project paths out of URLs and leaves both drafts intact',
+  fc.tuple(fc.boolean(),fc.oneof(fc.constant('~'),fc.string({maxLength:2048}).map(name=>'/workspace/test-'+encodeURIComponent(name))),
+    fc.string({maxLength:2048}),fc.string({maxLength:2048})),([isolated,project,source,target])=>{
+    const local=storage(),session=isolated?separateTab():storage();
+    const prefs=id=>tabPreferences(id,local,session);
+    for(const [id,text] of [['other',source],['viewer',target]]){
+      prefs(id).setItem('codex-webui-active-thread','previous');
+      prefs(id).setItem('draft:project:'+project,text);
+    }
+    const urls=[];
+    navigateNewChat('other','viewer',project,newChatUrl,session,{assign:url=>urls.push(url)});
+    check.deepEqual(urls,[newChatUrl+'#new-chat']);
+    const url=new URL(urls[0]);
+    check.equal(requestedProject(newChatDirectory,session,url),project);
+    check.equal(requestedProject(newChatDirectory,storage(),url),undefined);
+    for(const id of ['other','viewer'])check.equal(prefs(id).getItem('codex-webui-active-thread'),'previous');
+    check.equal(prefs('other').getItem('draft:project:'+project),source);
+    check.equal(prefs('viewer').getItem('draft:project:'+project),target);
+  });
+
+rules('only the requested shared account can resume a new chat in a shared project',()=>{
+  for(const [source,shared,id,hash,project] of matrix([true,false],[true,false],['viewer','other'],
+    ['','#new-chat'],['~','/workspace/demo','/home/dev/中文 目录','/tmp/private','/workspace/../private'])){
+    const session=storage(),directory={current:{id,shared},profiles:[{id:'other',shared:source}]};
+    navigateNewChat('other','viewer',project,newChatUrl,session,{assign(){}});
+    const allowed=source&&shared&&id==='viewer'&&hash&&['~','/workspace/demo','/home/dev/中文 目录'].includes(project);
+    check.equal(requestedProject(directory,session,{hash}),allowed?project:undefined);
+  }
+});
+
+fault('new chat graph: interrupted account navigation leaves no stale project on retry',async()=>{
+  const states=['original','pending','ready'];
+  // Only the originating page can request navigation. Only a destination
+  // with a pending request can finish it. Other actions keep the same page.
+  await traverse('original',states,['write fails','navigation fails','open','clear fails','finish','reload'],async(trace,step)=>{
+    const session=storage(),url=new URL('https://fixture.test/?account=other');
+    const requested=()=>requestedProject(newChatDirectory,session,url);
+    const fail=()=>{throw Error('interrupted')};
+    let state='original';
+    for(const action of trace){
+      const before=state;
+      if(state==='original'&&['write fails','navigation fails','open'].includes(action)){
+        const start=()=>navigateNewChat('other','viewer','/workspace/new',newChatUrl,
+          action==='write fails'?{...session,setItem:fail}:session,
+          {assign:action==='navigation fails'?fail:href=>{url.href=href}});
+        if(action==='open'){start();state='pending'}
+        else check.throws(start,/interrupted/);
+      }else if(state==='pending'&&['clear fails','finish'].includes(action)){
+        const finish=()=>finishNewChat(action==='clear fails'?{...session,removeItem:fail}:session,url,
+          {replaceState:(_,__,href)=>{url.href=new URL(href,url).href}});
+        if(action==='clear fails')check.throws(finish,/interrupted/);
+        else finish();
+        state='ready';
+      }
+      check.equal(requested(),state==='pending'?'/workspace/new':undefined);
+      check.equal(url.searchParams.get('account'),state==='original'?'other':'viewer');
+      step({from:before,action,to:state});
+    }
+  },{pairs:true});
 });

@@ -71,6 +71,14 @@ class Selection(unittest.TestCase):
                 self.assertEqual(args.count(suite), 1)
         self.assertIn("activitysummary", selector.HINTS["history"])
 
+    def test_new_chat_quota_selection(self):
+        for path in ("new-chat", "account-switcher", "account-quota", "git-panel"):
+            args = [arg for _, cmd in selector.plan(["webui/public/" + path + ".js"], [], ci=True)
+                    for arg in cmd]
+            self.assertEqual(args.count("tests/history-drafts.e2e.mjs"), 1)
+            if path != "git-panel":
+                self.assertIn("./tests/account-sort.test.js", args)
+
     def test_cached_history(self):
         for path in ("public/auth-bootstrap.js", "public/conversation-scroll.js",
                      "public/conversation-cache.js", "public/history-preview.js", "public/new-chat.js",

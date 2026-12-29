@@ -7,7 +7,8 @@ import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
 import {browserAuthorization} from './account-enrollment.js';
 import {prepareBridge,rememberSwitch,sharedGroup,switchTarget} from './shared-switch.js';
-import { accounts, accountPath, threadAddress } from './account-routing.js';
+import {navigateNewChat,openNewChatTab} from './new-chat.js';
+import { accounts, accountPath, threadAddress, sharedDirectory } from './account-routing.js';
 
 export function enrollmentStatus(job){
   const phase=job.phase;
@@ -26,15 +27,19 @@ export function enrollmentStatus(job){
   })[phase]||'正在确认…';
 }
 
-async function profileData(profile, path, body) {
+async function profileData(profile, path, body, signal=AbortSignal.timeout(12000)) {
   const response = await fetch(accountPath(path,profile.id), {
-    cache:'no-store',signal:AbortSignal.timeout(12000),
+    cache:'no-store',signal,
     ...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),
   });
   if (!response.ok) throw Error('工作站暂时不可用');
   const data = await response.json();
   if (data.error) throw Error(data.error);
   return data;
+}
+
+function sharedMembers(directory,...ids){
+  return ids.every(id=>directory.some(p=>p.id===id&&p.shared===true));
 }
 
 const rpc = async (profile,method,params = {}) =>
@@ -162,14 +167,14 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     address.searchParams.set('account',target.id);
     return summary?threadAddress(address.href,summary,target):address;
   };
-  const visit = async (target, summary, follow=false) => {
+  const visit = async (target, summary, {follow=false,newProject,enabled}={}) => {
     preparing?.abort();
     const request=++navigation,start=location.href,draft=draftScope(),panel=dialog.open;
-    const valid=()=>request===navigation&&location.href===start&&draftScope()===draft&&(!panel||dialog.open);
+    const valid=()=>request===navigation&&location.href===start&&draftScope()===draft&&(!panel||dialog.open)&&(!enabled||enabled());
     let view;
     const direct=!summary||summary.cageShared===true;
     const currentThread=state.active;
-    const keep=!summary && current.shared && target.shared && (currentThread?.cageShared||follow);
+    const keep=!newProject && !summary && current.shared && target.shared && (currentThread?.cageShared||follow);
     if (keep) {
       const thread=currentThread.cageRoot||currentThread.id;
       const owner=follow?target.id:currentThread.cageOwner||current.id;
@@ -191,18 +196,20 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       let next,config,bridge;
       try{
         const [directory,auth,worker]=await Promise.all([
-          fetchProfiles(true),fetch('/api/auth/status',{cache:'no-store',signal}).then(r=>{
+          fetchProfiles(true,signal),fetch('/api/auth/status',{cache:'no-store',signal}).then(r=>{
             if(!r.ok)throw Error();
             return r.json();
-          }),profileData(target,'/api/config')
+          }),profileData(target,'/api/config',undefined,signal)
         ]);
-        if(!valid()||signal.aborted)return;
+        if(!valid())return;
+        signal.throwIfAborted();
+        if(newProject&&!sharedMembers(directory.profiles,current.id,target.id))throw Error();
         next=switchTarget(accounts,target.id,directory.profiles,directory.revision,auth);
         if(next){
           config=worker;
           if(typeof config?.home!=='string')throw Error();
           bridge=await prepareBridge(next.id,signal,5000);
-          if(!valid()||signal.aborted||!canSwitch()){
+          if(!valid()||signal.aborted||!canSwitch()||(view&&!state.active?.cageShared)){
             bridge.source.close();
             return;
           }
@@ -223,11 +230,21 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
         runningLabel.replaceChildren();
         const previous=current;
         current=accounts.current=next;
-        switchWorker({config,bridge,summary,view,previous});
+        switchWorker({config,bridge,summary,view,previous,newProject});
         return;
       }
       // The authenticated workspace changed. Do not transfer a draft.
       view=null;
+    }else if(newProject){
+      const directory=await fetchProfiles().catch(()=>[]);
+      if(!valid())return;
+      if(!sharedMembers(directory,current.id,target.id))return toast(t('No shared account with available quota could be verified.'));
+    }
+    if(newProject){
+      try{
+        navigateNewChat(current.id,target.id,newProject,href);
+      }catch{toast(t('Reading progress could not be saved in this browser.'))}
+      return;
     }
     if(view)sessionStorage.setItem('cage:view:'+target.id,JSON.stringify(view));
     localStorage.setItem('cage:last',target.id);
@@ -455,8 +472,8 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if(!response.ok)throw Error(data.error||'无法读取添加进度。');
     return data;
   }
-  async function fetchProfiles(withRevision=false){
-    const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(9000)});
+  async function fetchProfiles(withRevision=false,signal=AbortSignal.timeout(9000)){
+    const response=await fetch('/api/profiles',{cache:'no-store',signal});
     if(!response.ok)throw Error('无法刷新账号列表。');
     const next=await response.json();
     if(!Array.isArray(next)||next.some(p=>typeof p?.id!=='string'||!p.id))throw Error('账号列表不可用。');
@@ -734,38 +751,50 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     }
   };
   let navigation=0;
-  async function openHighestQuota(summary,newTab,openCurrent){
-    const start=location.href,draft=draftScope();
+  async function openHighestQuota(summary,newTab,openCurrent,chat){
+    const start=location.href,draft=draftScope(),source=current.id;
     const request=newTab?null:++navigation;
     // Reserve the tab during the user gesture, before the quota requests.
     const tab=newTab?window.open('about:blank','_blank'):null;
     if(newTab&&!tab)return toast(t('Allow pop-ups to open a new tab.'));
     const loading=t('Checking available quota…');
     if(tab){
-      tab.opener=null;
-      tab.sessionStorage.clear();
-      tab.document.body.textContent=loading;
+      try{
+        tab.opener=null;
+        tab.sessionStorage.clear();
+        tab.document.body.textContent=loading;
+      }catch{
+        tab.close();
+        return toast(t('Reading progress could not be saved in this browser.'));
+      }
     }else toast(loading);
     function pending(){
       // Going back can restore the same URL after the user has left the conversation.
-      if(!tab)return request===navigation&&location.href===start&&draftScope()===draft;
+      if(!tab)return request===navigation&&location.href===start&&draftScope()===draft&&(!chat||chat.enabled());
       try{return !tab.closed&&tab.location.href==='about:blank'}catch{return false}
     }
     // Other tabs can add accounts. Keep this click's snapshot separate from the account panel.
     const directory=await fetchProfiles().catch(()=>[]);
     if(!pending())return;
-    const shared=id=>directory.some(p=>p?.id===id&&p.shared===true);
-    const target=shared(current.id)&&shared(summary.cageOwner||current.id)
+    const target=sharedMembers(directory,source,summary?.cageOwner||source)
       ?await highestQuotaProfile(directory,p=>rpc(p,'account/rateLimits/read'))
       :undefined;
     if(!pending())return;
-    if(!target){
+    // A quota lookup can outlive shared membership. Cross-account visits
+    // verify the directory after draft confirmation in visit().
+    const verify=chat&&target&&(tab||target.id===source);
+    const latest=verify?await fetchProfiles().catch(()=>[]):directory;
+    if(!pending())return;
+    if(!target||!sharedMembers(latest,source,target.id)){
       tab?.close();
       return toast(t('No shared account with available quota could be verified.'));
     }
-    if(tab)tab.location.replace(addressFor(target,summary).href);
+    const newProject=chat&&(target.id===source||sharedDirectory(chat.project)?chat.project:'~');
+    if(tab&&chat){
+      if(!openNewChatTab(newProject,target.id,tab))toast(t('Reading progress could not be saved in this browser.'));
+    }else if(tab)tab.location.replace(addressFor(target,summary).href);
     else if(target.id===current.id)await openCurrent();
-    else await visit(target,summary);
+    else await visit(target,summary,{newProject,enabled:chat?.enabled});
   }
   let checked=false, wasSignedIn=false;
   return {
@@ -775,7 +804,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       const directory=profiles.some(p=>p.id===id)?profiles:await fetchProfiles();
       const target=directory.find(p=>p.id===id&&p.shared===true);
       if(!target)throw Error('Shared account unavailable');
-      if(stillCurrent())visit(target,null,true);
+      if(stillCurrent())visit(target,null,{follow:true});
     },
     openWriterTab(target,summary){
       window.open(addressFor(target,summary).href,'_blank','noopener');
