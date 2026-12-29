@@ -101,6 +101,17 @@ For a shared chat, turn on **Auto-switch accounts and continue** next to the rea
 
 </details>
 
+## Use another computer (Windows preview)
+
+Use the [Windows helper](computer/README.en.md) to share one physical display and work across open applications. In **Settings → Computer use**, generate a pairing code (valid for two minutes). Before connecting, select whole-display sharing in the helper and hide private windows and notifications. Every approved screenshot includes **all visible content on the selected monitor**, even windows that have no input permission.
+
+Before sending the first message in a new chat, select an image-capable model and choose the PC with the computer button. Try “Read the sample total on the left, click the note on the right and enter that number.” On the PC, focus each window and press Ctrl+Alt+F8 to add it. The first window determines the monitor. Check the request and press Ctrl+Alt+F9 to approve once. Ctrl+Alt+F10 stops and disconnects. The composer and chat summary show the latest approved image, activity and takeover control.
+
+- View only by default. Allow input in both global settings and the helper. Input targets up to eight locally selected windows on one display, subject to a fresh observation and local confirmation. Move, click, double-click, right-click, scroll, drag within a window, type single-line text or use supported shortcuts. The separate Notepad mode and older helpers retain editor-only access. The external desktop link in Browser remains separate.
+- All workstations share device names, pairing and access settings. Access lasts for the first turn only, up to ten minutes. A confirmed automatic handoff keeps the task and requires a new observation. Manual switches, forks, later turns and restarts do not inherit access. The gateway marks a device offline on receipt of a disconnect, or ten seconds after its last heartbeat if connectivity is lost. Stopping cannot undo an action. If the outcome is unknown, inspect the PC before acknowledging it in Settings.
+- Use non-sensitive sample documents only. Images go to the model. Native Codex records may retain images and typed text. Web history and handoff summaries filter the computer tool arguments and images. Replies can still quote their contents. Anyone with the shared login can manage devices. Use only with trusted users and workstations.
+- Requires an authenticated Cage login. In multi-account mode the directory lives on the gateway’s `conversation-index` volume and survives worker rebuilds. In standalone mode it lives at `~/.local/share/codex-cage/computer.sqlite` and shares the service user's trust boundary. Unavailable with privacy masking or attached remote hosts. Set `CAGE_COMPUTER=off` and recreate the services to disable it.
+
 ## Quick start
 
 Linux x86-64 · Docker Compose v2+ · Bash 4+ · OpenSSL · curl · sha256sum

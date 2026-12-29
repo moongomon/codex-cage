@@ -1,3 +1,4 @@
+import {computerActivity} from './computer.js';
 import {reservations} from './public/plugin-reservations.js';
 import {historyTools} from './history-tools.js';
 
@@ -11,6 +12,7 @@ export function historyRetrieval(item){
 // Legacy function outputs may have lost their server field. Only apply the
 // bare-name fallback when a different provider is not explicitly identified.
 export function sharedTool(item){
+  item=computerActivity(item);
   if(!['mcpToolCall','dynamicToolCall','functionCallOutput'].includes(item.type))return item;
   const tool=item.tool||item.name||'';
   const provider=item.server||item.namespace;

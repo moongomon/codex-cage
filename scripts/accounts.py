@@ -170,6 +170,7 @@ def build(base, entries):
         'healthcheck':dict(app['healthcheck'],test=['CMD','curl','-fsS','http://127.0.0.1:8899/api/auth/status']),
     }
     mount_policy(services[HUB])
+    services[HUB]['environment']['CAGE_COMPUTER'] = app['environment'].get('CAGE_COMPUTER', 'on')
     if app['environment'].get('CAGE_REDACTION'):
         services[HUB]['environment']['CAGE_REDACTION'] = app['environment']['CAGE_REDACTION']
     if (ROOT/'.cage-controller/socket').is_dir():

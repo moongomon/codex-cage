@@ -1,3 +1,4 @@
+import {installComputer} from './computer.js';
 import {isSupervisorMessage,markSupervisor} from './message-source.js';
 import {compactionUsage} from './compaction-usage.js';
 import {composerAction,guardComposerButton,pauseAfterTurn} from './composer-action.js';
@@ -314,6 +315,7 @@ function dropDeniedHistory(id,summary){
   opening?.finish(null);
   opening=null;
   sessionView.cancelVoice();
+  computer.clear();
   composerDraftId++;
   if(summary)forgetHistory(summary);
   preview.remove(id);
@@ -535,9 +537,18 @@ function renderSettingsPlaceholder(page){const definition=settingsPages[page],ti
       refreshModels:async()=>{const result=await rpc('model/list',{limit:200});state.models=filterAppModels(result.data||[]);renderModels()}});
     if(page!=='code-review')return;
   }
+  if(page==='computer-use'){
+    rows.classList.add('tool-stack');
+    computer.mount(rows);
+    if(state.config.desktopUrl){
+      const link=createControl('button',{className:'cage-action',textContent:t('Open external desktop in browser')});
+      link.onclick=()=>{closeSettings();hideSettings();openBrowserPanel()};
+      rows.append(link);
+    }
+    return;
+  }
   const guide={
     'browser-use':[state.config.browserUrl?'侧栏可以打开网页，也可以切换到容器浏览器。':'侧栏可以打开允许嵌入的网页。当前工作站未配置容器浏览器。','打开浏览器',openBrowserPanel],
-    'computer-use':state.config.desktopUrl?['在浏览器工具栏选择图形桌面。','打开浏览器',openBrowserPanel]:['未连接图形桌面。管理员可以在工作站配置 CODEX_WEBUI_DESKTOP_URL。'],
     'code-review':['打开 Git 面板，选择「审查」来检查未提交的修改或指定提交。','打开 Git',()=>openUtilityPanel('git')],
     'cloud-settings':['网页工作站暂不支持管理云端偏好。'],
     'data-controls':['可查看和恢复已归档的会话。','查看已归档的会话',actions.archived]
@@ -2522,6 +2533,12 @@ async function resumeActiveThread(){
   Object.assign(state.active,resumed.thread,{turns:state.active.turns});
   renderHeader();return resumed;
 }
+const computer=installComputer({
+  owner:()=>accounts?.current.id||'default',thread:()=>state.active?.id,scope:()=>composerDraftId,
+  blocked:()=>!!(remoteHost||state.config.redaction||opening),
+  settings:()=>openSettings('computer-use'),
+  vision:()=>selectedModel()?.inputModalities?.includes('image')!==false
+});
 const attachmentButton = document.querySelector('[data-composer-control="add"]');
 const attachmentInput = $('#composerFileInput');
 const uploads=new AttachmentUploads((...args)=>uploadAttachment(apiFetch,...args),()=>{
@@ -2764,6 +2781,7 @@ function beginComposerDraft(loading=false) {
   draftKey=null;checkingDraftFiles=false;$('#prompt').value='';
   uploads.reset();state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
   sessionView.cancelVoice();
+  computer.clear();
   composerDraftId++;
   progress=composerProgress();
   syncAttachmentUploadControls();
@@ -3114,11 +3132,13 @@ async function deliverPrompt(submission){
     if(originChanged()){restoreInput();return}
     if(turnId&&!state.active)setActiveTurnId('');
     if(!prepared){restoreInput();return toast(modelNotReady())}
-    let optimisticId=null;
+    let optimisticId=null,device={};
     try{
       if(!state.active){
+        device=await computer.prepare();
+        if(generation!==composerDraftId||state.active){restoreInput();return}
         const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);
-        const res=await rpc('thread/start',{cwd,model:prepared.model,...permissionThreadPolicy(prepared.permission),
+        const res=await rpc('thread/start',{...device,cwd,model:prepared.model,...permissionThreadPolicy(prepared.permission),
           sessionStartSource:'startup',cageAutoTitle:true});
         if(generation!==composerDraftId){restoreInput();return}
         state.active={...res.thread,projectless:startingProjectless,cageShared:sharedMode&&sharedDirectory(cwd),cageOwner:accounts?.current.id};
@@ -3145,7 +3165,7 @@ async function deliverPrompt(submission){
       if(!state.config.redaction&&!state.config.maskingControl)upsertItem(optimistic,'optimistic');
       const reconcile=!originThreadId&&autoContinue?.firstTurn();
       try{
-        await startTurnWithIndicator({threadId,input:parts,cwd,...policy,...(reconcile?{cageAutoContinue:true}:{})},prepared.dispatch);
+        await startTurnWithIndicator({...device,threadId,input:parts,cwd,...policy,...(reconcile?{cageAutoContinue:true}:{})},prepared.dispatch);
       }finally{if(reconcile)reconcile()}
       forgetSentImages(parts);
     }catch(error){

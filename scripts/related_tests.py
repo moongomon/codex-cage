@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "computer": "history-mcp account-hub shared-conversations shared-activity server-security auto-continue",
     "retitle": "thread-sidebar server-security shared-conversations",
     "extract": "thread-extract thread-import server-security shared-conversations",
     "supervisor": "supervisor auto-continue",
@@ -41,6 +42,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "computer": "computer",
     "retitle": "retitle thread-sidebar",
     "extract": "thread-extract",
     "supervisor": "supervisor",
@@ -203,6 +205,7 @@ EXTRA = {
     "conversation-scroll": "drafts history",
     "folder-service": "files git",
     "thread-import": "history",
+    "computer": "computer",
     "thread-retitle": "retitle",
     "thread-extract": "extract",
     "extract-filter": "extract",
@@ -245,6 +248,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "computer": ("computer.", "computerbutton", "computer-use", "cagecomputerticket"),
     "retitle": ("retitle", "renamed(row,name)", "applythreadsummaries", "thread/name/updated"),
     "redaction": ("redaction", "sendraw", "respond(message", "optimisticuser", "claimoptimisticuser"),
     "rooms": ("activepane", "conversationpane", "restorepane"),
@@ -350,6 +354,10 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path.startswith("computer/") or path in ("scripts/accounts.py","docker-compose.yml","webui/server.ts","webui/history-mcp.js","webui/shared-activity.js","webui/shared-conversations.js","webui/account-hub.js","webui/public/index.html"):
+            scopes.add("computer")
+        if path.startswith("computer/"):
+            continue
         if path in ("webui/server.ts", "webui/thread-titles.js", "webui/public/thread-manager.js",
                     "webui/public/thread-sidebar.js", "webui/public/thread-sidebar.css",
                     "webui/shared-conversations.js", "webui/temporary-threads.js", "webui/server-security.js"):
@@ -542,6 +550,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                                 "scripts/test_related_tests.py", "scripts/ci_groups.py",
                                 "scripts/test_ci_groups.py", "scripts/receipts.py", "scripts/test_receipts.py"}):
         scopes.add("tools")
+    if "computer" in scopes and level == "related":
+        checks.add(("python3", "-m", "unittest", "discover", "-s", "computer", "-p", "test_*.py"))
     if "memory" in scopes and level == "related":
         checks.add(("bun", "tests/memory-quality.mjs"))
     if "tools" in scopes:

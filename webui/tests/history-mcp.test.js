@@ -111,3 +111,31 @@ test('fork history is readable by its own worker through MCP, never by an unrela
     expect((await f.call('history_info',{},'child')).success).toBe(false);
   }finally{f.close()}
 });
+
+test('signed computer jobs are scoped to a worker, including workers without shared history',async()=>{
+  const {computerCall}=await import('../history-mcp.js');
+  const {ComputerHub}=await import('../computer.js');
+  const f=fixture(),hub=f.service.computer=new ComputerHub(':memory:');
+  const url=f.url.replace(/mcp$/,'computer');
+  const call=(owner,p)=>computerCall(f.profiles.get(owner).secret,p,url);
+  try{
+    f.profiles.get('c').shared=false;
+    const {id,credential}=hub.agent(hub.ui({action:'pair'}).code,{action:'pair',name:'Local fixture'});
+    const {connection}=hub.agent(credential,{action:'connect'});
+    const {ticket}=hub.ui({action:'prepare',owner:'c',id,revision:0});
+    const bind={action:'bind',threadId:'work',owner:'c',ticket};
+    await expect(call('a',bind)).rejects.toThrow();
+    await expect(computerCall('invalid',bind,url)).rejects.toThrow();
+    await expect(computerCall(f.profiles.get('c').secret,bind,f.url)).rejects.toThrow();
+    await call('c',bind);
+    await expect(call('c',bind)).rejects.toThrow();
+    const job={action:'tool',threadId:'work',owner:'c',turnId:'turn',callId:'read',tool:'cage_computer_observe',arguments:{}};
+    expect((await call('a',job)).success).toBe(false);
+    expect(hub.agent(credential,{action:'poll',connection}).job).toBeUndefined();
+    const reading=call('c',job);
+    for(let i=0;!hub.tasks.get(id)?.job&&i<100;i++)await Bun.sleep(5);
+    expect(hub.agent(credential,{action:'poll',connection}).job.kind).toBe('observe');
+    hub.ui({action:'stop',id});
+    expect((await reading).success).toBe(false);
+  }finally{f.close();hub.reset();hub.db.close()}
+});

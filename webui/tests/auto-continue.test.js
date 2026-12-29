@@ -678,3 +678,46 @@ test('private handoff controls are not accepted from browser RPCs',async()=>{
     expect(f.sent).toEqual([]);expect(f.interrupts).toEqual([]);
   }finally{f.close()}
 });
+
+test('automatic computer handoff follows two committed turns without transferring prior frames or typed data',async()=>{
+  const {ComputerHub}=await import('../computer.js');
+  const f=setup(),h=f.hub.computer=new ComputerHub(':memory:',{valid:(owner,id)=>!f.hub.successor(id)});
+  const {id,credential}=h.agent(h.ui({action:'pair'}).code,{action:'pair',name:'Test'});
+  const {connection}=h.agent(credential,{action:'connect'});
+  const agent=p=>h.agent(credential,{connection,...p});
+  const {ticket}=h.ui({action:'prepare',owner:'a',id,revision:0});
+  h.worker('a',{action:'bind',threadId:'root',ticket});
+  const openings=[];
+  f.hooks.before=(owner,method,p)=>{if(method==='thread/start')openings.push([owner,p.cageComputerTransfer])};
+  const observe=(row,callId)=>h.worker(row.id,{action:'tool',threadId:row.t.id,turnId:row.turn.id,
+    callId,tool:'cage_computer_observe',arguments:{}});
+  try{
+    await f.start();
+    let first;
+    for(const [i,owner] of ['a','c','b'].entries()){
+      const row=f.sent.at(-1);
+      expect(row.id).toBe(owner);
+      expect(JSON.stringify(row.p)).not.toContain('private-fixture');
+      expect(JSON.stringify(row.p)).not.toContain('data:image/');
+      const request=observe(row,'read'+i);
+      const {session,generation,job}=agent({action:'poll'});
+      first??=session;
+      expect(session).toBe(first);
+      expect(generation).toBe(i+1);
+      expect(job.kind).toBe('observe');
+      const proof={session,generation,job:job.id};
+      agent({action:'claim',...proof});
+      const image='data:image/jpeg;base64,/9j/AAAA';
+      agent({action:'result',...proof,image,ok:true});
+      expect((await request).success).toBe(true);
+      row.turn.items.push({type:'dynamicToolCall',tool:'cage_computer_type',arguments:{text:'private-fixture'},contentItems:[{type:'inputImage',imageUrl:image}]});
+      h.worker(owner,{action:'end',threadId:row.t.id,turnId:row.turn.id,failed:i<2});
+      f.finish(i<2);
+      await f.tick();
+      expect((await observe(row,'late')).success).toBe(false);
+    }
+    expect(openings).toEqual([['c',true],['b',true]]);
+    expect(agent({action:'poll'}).session).toBe(null);
+    expect(f.other.turns).toEqual([]);
+  }finally{h.reset();h.db.close();f.close()}
+});

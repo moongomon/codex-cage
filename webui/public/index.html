@@ -136,11 +136,13 @@
         <div id="composerProgress" role="status" aria-atomic="true" hidden></div>
         <div class="composer-context-tray" id="composerContextTray" aria-label="Attached context" hidden></div>
         <div id="autoContinueStatus" role="status" hidden></div>
+        <div id="computerSelection" hidden></div>
         <textarea id="prompt" rows="1" placeholder="Do anything" aria-label="Task prompt"></textarea>
         <div class="composer-footer">
           <div class="composer-left">
             <input type="file" id="composerFileInput" multiple hidden>
             <button type="button" class="composer-circle-button add-control" data-composer-control="add" title="Attach files" aria-label="Attach files"><span class="icon-slot" data-icon="plus"></span></button>
+            <button type="button" class="composer-circle-button" id="computerButton" title="Computer use" aria-label="Computer use"><span class="icon-slot" data-icon="monitor"></span></button>
             <button type="button" class="composer-text-button composer-project-control" id="composerProjectButton" aria-labelledby="composerProjectLabel composerProjectButton" data-composer-control="project" aria-label="Project"><span class="icon-slot" data-icon="folderOpen"></span><span id="composerProjectLabel">codex-webui</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
             <div class="permission-picker" id="permissionPicker" data-composer-control="approval">
               <button type="button" class="composer-text-button approval-control" id="modeButton" title="Change permissions" aria-haspopup="menu" aria-expanded="false"><span class="icon-slot" data-icon="shield"></span><span class="control-label">Ask for approval</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
@@ -272,6 +274,7 @@
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Computer Use</h2>
+        <button type="button" class="summary-row" id="summaryComputer">Computer use<span class="icon-slot" data-icon="chevronRight"></span></button>
         <button type="button" class="summary-row" id="summaryBrowser">打开浏览器与标注<span class="icon-slot" data-icon="chevronRight"></span></button>
       </section>
       <section class="summary-section">

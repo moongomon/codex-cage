@@ -1,0 +1,39 @@
+.computer-dialog{margin:auto;width:min(540px,94vw);max-height:85dvh;overflow:auto;padding:22px;border:1px solid var(--border);border-radius:20px;background:var(--app-main);color:var(--app-text)}
+.computer-dialog::backdrop{background:#0006}
+.computer-dialog h2{font-size:18px;font-weight:600}
+.computer-dialog>.computer-bar{margin-bottom:20px}
+.computer-panel,.computer-list,.computer-card,.computer-pair{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;overflow-wrap:anywhere}
+.computer-panel{padding-block:8px;font-size:13px;line-height:1.6;width:100%}
+.computer-bar,.computer-tools,#computerSelection:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.computer-bar>:first-child,.computer-card>.computer-bar>bdi:first-of-type{margin-inline-end:auto}
+.computer-bar bdi{min-width:0;overflow-wrap:anywhere}
+.computer-card{padding:16px;border-radius:16px;border:1px solid var(--border);background:color-mix(in srgb,var(--app-text) 2%,transparent)}
+.computer-card>.computer-bar:first-child{display:grid;grid-template-columns:26px minmax(0,1fr) auto;font-weight:550;font-size:14px}
+.computer-icon{display:grid;place-items:center}
+.computer-icon svg{width:20px;height:20px}
+.computer-badge,.computer-panel p,.computer-panel details{font-size:12px;color:var(--muted)}
+.computer-badge[data-online=true]{color:light-dark(#157350,#77d9ac)}
+.computer-tools input,.computer-tools select,.computer-panel button,.computer-dialog button{max-width:100%;min-height:32px;border-radius:9px;border:1px solid var(--border);padding:5px 10px;background:var(--app-main);color:var(--app-text);font:inherit}
+.computer-tools select,.computer-tools input{min-width:0}
+.computer-panel button:hover:not(:disabled){background:var(--surface-hover)}
+.computer-panel button:disabled{opacity:.48}
+.computer-panel .computer-danger,.computer-panel .computer-error{color:var(--app-danger)}
+.computer-panel summary{cursor:pointer}
+.computer-empty,.computer-pair{padding:18px;border:1px dashed var(--border);border-radius:14px}
+.computer-pair code{user-select:all;font:14px/1.5 var(--mono)}
+.computer-panel time{font-variant-numeric:tabular-nums}
+.computer-pair:empty,.computer-error:empty{display:none}
+.computer-panel img{width:100%;height:auto;border-radius:8px}
+#computerSelection{margin:8px 12px;overflow-wrap:anywhere}
+#computerSelection bdi{min-width:0}
+#computerButton{flex:none}
+@media(max-width:520px){.computer-dialog{padding:14px}.computer-card{padding:12px}.computer-panel button,.computer-tools select{min-height:38px}}
+/* Keep long model and permission labels inside their flex slots. */
+.composer-left:has(#computerButton) :is(.model-trigger,.approval-control){max-width:100%}
+.composer-left:has(#computerButton) .approval-control .control-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.composer-left:has(#computerButton) #modelLabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.computer-surface{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.computer-surface>span:first-child{background:var(--surface-hover);border-radius:6px;padding:2px 7px;margin-inline-end:4px}
+.computer-panel figure{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:8px;max-width:100%;min-width:0;margin:0;overflow:auto}
+.computer-panel figure.expanded img{width:auto;max-width:none}
+.computer-panel figure button{position:sticky;left:0}

@@ -18,6 +18,14 @@ class Accounts(unittest.TestCase):
                            'CAGE_HOME':'/fixture/user','CAGE_WORKSPACE':'/fixture/project','CAGE_BROWSER':'/fixture/chromium'}))
         self.rows=[{'id': 'default','name': 'Default','secret': 'a'*64},{'id': 'work','name': 'Work','secret': 'b'*64,'port': 4002}]
 
+    def test_computer_policy_lives_on_the_hub(self):
+        for setting in ('on', 'off'):
+            self.base['services'][PRIMARY]['environment']['CAGE_COMPUTER'] = setting
+            services = build(self.base, self.rows)['services']
+            self.assertEqual(services[accounts.HUB]['environment']['CAGE_COMPUTER'], setting)
+            for worker in (PRIMARY, 'worker-work'):
+                self.assertNotIn('conversation-index', [m['source'] for m in services[worker]['volumes']])
+
     def test_protection_requirement_is_shared_by_the_gateway_and_workers(self):
         for route in ('chatgpt','api','unknown'):
             self.base['services'][PRIMARY]['environment']['CAGE_REDACTION']=route

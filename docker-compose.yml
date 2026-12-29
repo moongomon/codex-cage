@@ -4,6 +4,7 @@ services:
     image: ${CAGE_IMAGE:-local/codex-cage:latest}
     restart: unless-stopped
     environment:
+      CAGE_COMPUTER: "${CAGE_COMPUTER:-on}"
       CAGE_REDACTION: "${CAGE_REDACTION:-}"
       CAGE_REDACTION_MODELS: "${CAGE_REDACTION_MODELS:-/opt/cage-redact/models}"
       TZ: ${TZ:-UTC}

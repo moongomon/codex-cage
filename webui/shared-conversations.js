@@ -858,8 +858,9 @@ export class Conversations {
     validate();
     if(p.verify){await p.verify();validate()}
     const history=context(snapshot,true);
+    const desktop=p.automatic&&this.computer?.freeze(source.id,id);
     const {thread:created}=await this.call(target,'thread/start',{cwd:thread.cwd,model,
-      sessionStartSource:'startup',dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
+      sessionStartSource:'startup',...(desktop?{cageComputerTransfer:true}:{}),dynamicTools:historyTools.map(t=>({type:'function',...t})),approvalPolicy,approvalsReviewer,permissions});
     if(!created?.id || created.cwd!==thread.cwd) throw Error('目标账号无法打开原工作目录。');
     return this.exclusive(created.id,async()=>{
       await this.idle(source,id);
@@ -900,6 +901,7 @@ export class Conversations {
         const result=await this.call(target,'turn/start',payload);
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.transaction(()=>this.auto.confirm(id,created.id,target.id,result.turn))();
+        if(desktop)this.computer.transfer(desktop,target.id,created.id,result.turn.id);
         if(payload.cageSupervisor){
           // A lost binding receipt is safe to reconcile on the next tick.
           // It must never roll back or repeat an accepted user turn.

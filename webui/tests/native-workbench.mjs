@@ -15,7 +15,7 @@ const root=mkdtempSync(join(tmpdir(),'native-workbench-')),cwd=join(root,'fixtur
 const key=randomUUID(),authorization='Basic '+Buffer.from('codex:'+key).toString('base64');
 const profilesMode=process.argv.includes('--profiles');
 const calls=[],events=[],requests=[],pending=new Map();
-let memoryCall;
+let memoryCall,computerStep;
 let seq=0,ws,app,hold,launchTerminal=false;
 const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   if(new URL(req.url).pathname!=='/v1/responses'||req.method!=='POST')return new Response('unknown',{status:404});
@@ -24,6 +24,7 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const id='resp_'+calls.length;
   const text=body.text?.format?.schema?.properties?.indices?JSON.stringify({indices:[0,1,4,5]}):
     body.text?.format?.schema?.properties?.title?JSON.stringify({title:'Shared fixture title'}):body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
+  if(computerStep)memoryCall??=computerStep(body);
   const executing=launchTerminal||memoryCall;
   const action=memoryCall||{name:'exec_command',arguments:JSON.stringify({cmd:'sleep 25',yield_time_ms:100,login:false})};
   memoryCall=null;
@@ -120,6 +121,7 @@ async function stop(child){
 async function profilesTest(){
   if(!Bun.which('bwrap'))throw Error('The two-worker fixture requires bubblewrap on Linux');
   const children=[],password=randomUUID();
+  file(join(root,'hosts'),'127.0.0.1 localhost account-hub\n');
   cpSync(join(import.meta.dir,'../public'),join(root,'public'),{recursive:true});
   async function launch(extra,profiles){
     const port=await openPort();
@@ -129,6 +131,7 @@ async function profilesTest(){
     const artifact=join(root,'worker-'+port+'.txt');
     file(artifact,extra.CODEX_HOME?.split('/').at(-1)||'hub');
     const child=spawn('bwrap',['--die-with-parent','--ro-bind','/','/',
+      '--ro-bind',join(root,'hosts'),'/etc/hosts',
       '--ro-bind',join(import.meta.dir,'..'),'/app','--bind',join(root,'public'),'/app/public','--bind',root,home,
       '--tmpfs','/tmp','--ro-bind',artifact,'/tmp/worker-output.txt','--dev','/dev','--proc','/proc','--chdir','/app',
       '--',process.execPath,'server.ts'],{
@@ -203,6 +206,37 @@ async function profilesTest(){
     await memory(profiles[1],{action:'delete',id,version});
     assert.deepEqual(await memory(profiles[0],{action:'list'}),[]);
     console.log('PASS memory recall on all four turns and shared deletion');
+    // Use the actual gateway and authenticated worker HTTP transports. No
+    // browser or account worker owns the pairing, even for private projects.
+    const request=async(path,data,secret=password)=>{
+      const r=await fetch(url+path,{method:'POST',headers:{authorization:'Bearer '+secret,
+        'x-cage-ui':'computer','content-type':'application/json'},body:JSON.stringify(data)});
+      assert.equal(r.status,200,path);
+      const reply=await r.json();
+      assert(!reply.error,reply.error);
+      return reply;
+    };
+    const ui=data=>request('/api/computer',data);
+    const {code}=await ui({action:'pair'});
+    const {id:device,credential}=await request('/computer/agent',{action:'pair',name:'Fixture'},code);
+    const {connection}=await request('/computer/agent',{action:'connect'},credential);
+    const poll=()=>request('/computer/agent',{action:'poll',connection},credential);
+    for(const {id:owner} of profiles){
+      const send=async(method,params)=>(await request('/_profiles/'+owner+'/api/rpc',{id:1,method,params})).result;
+      const {ticket:cageComputerTicket}=await ui({action:'prepare',id:device,revision:0,owner});
+      const {thread}=await send('thread/start',{cwd:'/home/dev/fixture',cageComputerTicket});
+      assert.equal((await poll()).owner,owner);
+      memoryCall={name:'cage_computer_observe',arguments:'{}'};
+      await send('turn/start',{threadId:thread.id,cageComputerTicket,input:[{type:'text',text:'Show the fixture',text_elements:[]}]});
+      const {job}=await until(async()=>{const p=await poll();return p.job&&p},'workstation tool delivery',8000);
+      assert.equal(job.kind,'observe');
+      await ui({action:'stop',id:device});
+      assert.equal((await poll()).session,null);
+      assert.equal((await ui({action:'list'})).devices.length,1);
+      await until(()=>JSON.stringify(calls.at(-1).input.at(-1)).includes('Computer unavailable'),'local rejection');
+    }
+    console.log('PASS both native workers used one hub pairing and stopped without a picture');
+
   }finally{await Promise.all(children.map(stop))}
 }
 async function extractTest(){
@@ -692,6 +726,140 @@ for await(const line of createInterface({input:process.stdin})){
   await event('warning',p=>p.message==='Unknown request declined');
   console.log('PASS synthetic startup replay over WS and SSE, reroute event and unknown request refusal');
 }
+async function computerTest(){
+  const url='http://'+new URL(ws.url).host;
+  const post=async (body,secret)=>{
+    const r=await fetch(url+(secret?'/computer/agent':'/api/computer'),{method:'POST',
+      headers:{'content-type':'application/json',...(secret?{authorization:'Bearer '+secret}:{authorization,'x-cage-ui':'computer'})},
+      body:JSON.stringify(body)});
+    assert.equal(r.status,200,body.action);
+    return r.json();
+  };
+  for(const headers of [{},{authorization},{'x-cage-ui':'computer'},
+      {authorization,'x-cage-ui':'computer',origin:'https://other.invalid'}]){
+    const denied=await fetch(url+'/api/computer',{method:'POST',headers:{...headers,'content-type':'application/json'},
+      body:JSON.stringify({action:'pair'})});
+    assert.equal(denied.status,403);
+    assert.equal(denied.headers.get('cache-control'),'no-store');
+  }
+  const {code}=await post({action:'pair'});
+  const {id,credential}=await post({action:'pair',name:'Test device'},code);
+  const {connection}=await post({action:'connect'},credential);
+  const agent=p=>post({...p,connection},credential);
+  const {ticket:cageComputerTicket}=await post({action:'prepare',id,revision:0,owner:'default'});
+  const {thread:{id:threadId}}=await rpc('thread/start',{cwd,cageComputerTicket});
+  memoryCall={name:'cage_computer_observe',arguments:'{}'};
+  const {turn}=await rpc('turn/start',{threadId,cageComputerTicket,input:[{type:'text',text:'Observe',text_elements:[]}]});
+  const {session,generation,job}=await until(async()=>{
+    const q=await agent({action:'poll'});
+    if(q.job)return q;
+    if(calls.length>1)throw Error('Unexpected tool reply '+JSON.stringify(calls.at(-1).input.at(-1)).slice(0,300));
+  },'native observe',8000);
+  assert.equal(job.kind,'observe');
+  assert(calls[0].tools.some(t=>t.name==='cage_computer_observe'));
+  assert(JSON.stringify(calls[0].input).includes('remote computer'));
+  await agent({action:'claim',session,generation,job:job.id});
+  const image='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAUH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AjgDcUwAAAAAB/9k=';
+  await agent({action:'result',session,generation,job:job.id,image,ok:true});
+  await event('turn/completed',p=>p.turn.id===turn.id);
+  assert.equal(calls.length,2);
+  assert(JSON.stringify(calls[1].input).includes('data:image/'), 'native model received image');
+  const {devices}=await post({action:'list'});
+  assert.equal(devices[0].busy,false);
+  const {thread}=await rpc('thread/read',{threadId,includeTurns:true});
+  const hasImage=JSON.stringify(thread).includes('data:image/');
+  assert(!hasImage&&!JSON.stringify(events).includes('data:image/'));
+  console.log('PASS native observation, model image, release and filtered web history');
+  memoryCall={name:'cage_computer_observe',arguments:'{}'};
+  const next=await rpc('turn/start',{threadId,input:[{type:'text',text:'Next',text_elements:[]}]});
+  await event('turn/completed',p=>p.turn.id===next.turn.id);
+  assert.equal((await agent({action:'poll'})).session,null);
+  assert(JSON.stringify(calls.at(-1).input.at(-1)).includes('Computer not available'));
+  console.log('PASS later turn cannot observe');
+  // Exercise the real Python transport and consent state machine. The desktop
+  // and all approvals belong exclusively to this loopback fixture.
+  const client=Bun.spawn(['python3','-B','-c',`
+import json, sys, threading, time
+from helper import Session, Transport
+from test_desktop import Board, A, B
+from desktop import Desktop
+import desktop
+url, credential, image = json.load(sys.stdin)
+assert url.startswith("http://127.0.0.1:")
+board = Board()
+editor = Desktop(board)
+desktop.encode = lambda pixels: image
+client = Session(Transport(url), credential, editor, threading.Event(), True)
+client.connect()
+print("connected", flush=True)
+end = time.monotonic()+15
+actions = []
+while time.monotonic()<end:
+    client.poll()
+    if client.session and not client.target:
+        client.select(editor.choose(None))
+        board.front = B
+        client.select(editor.choose(client.target))
+        board.front = A
+    if client.job:
+        actions.append(client.job["kind"])
+        client.approve(client.job["id"],editor.activity())
+    if actions and not client.session: break
+    time.sleep(.035)
+assert actions == ["observe","click","observe","key","observe","type","observe","click","observe"], actions
+assert board.inputs == [(2,"click",(-7,85)),(2,"key","ctrl+f"),(2,"type","fixture-entry"),(1,"click",(-32,80))],board.inputs
+assert board.front == A
+client.close()
+`],{cwd:join(import.meta.dir,'../../computer'),stdin:Buffer.from(JSON.stringify([url,credential,image])),
+    stdout:'pipe',stderr:'inherit',env:{PATH:process.env.PATH,HOME:root}});
+  try{
+    const ready=await client.stdout.getReader().read();
+    assert.equal(Buffer.from(ready.value||[]).toString().trim(),'connected');
+    await post({action:'policy',id,revision:0,mode:'control'});
+    const binding=await post({action:'prepare',id,revision:1,owner:'default'});
+    const {thread:target}=await rpc('thread/start',{cwd,cageComputerTicket:binding.ticket});
+    const offset=calls.length;
+    memoryCall={name:'cage_computer_observe',arguments:'{}'};
+    computerStep=body=>{
+      const step=calls.length-offset;
+      const actions={2:['click',{x:25,y:5}],4:['key',{key:'ctrl+f'}],
+        6:['type',{text:'fixture-entry'}],8:['click',{x:0,y:0}]};
+      if(actions[step]){
+        const result=body.input.at(-1);
+        const payload=result.output.find(item=>item.type==='input_text');
+        const {frame,width,height,surface,windows}=JSON.parse(payload.text);
+        assert.deepEqual([width,height,surface],[32,32,'Desktop']);
+        assert.deepEqual(windows.map(w=>[w.left,w.right,w.active]),[[0,32,step===2],[16,32,step!==2]]);
+        const [kind,args]=actions[step];
+        return {name:'cage_computer_'+kind,arguments:JSON.stringify({frame,...args})};
+      }
+      if(step<10)return {name:'cage_computer_observe',arguments:'{}'};
+    };
+    const response=await rpc('turn/start',{threadId:target.id,cageComputerTicket:binding.ticket,
+      input:[{type:'text',text:'Test edit',text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===response.turn.id);
+    assert.equal(await client.exited,0);
+    assert.equal((await post({action:'list'})).devices.find(d=>d.id===id).online,false);
+    assert.equal(calls.length-offset,10);
+    assert(JSON.stringify(calls.at(-1).input.at(-1)).includes('data:image/'));
+    const record=await rpc('thread/read',{threadId:target.id,includeTurns:true});
+    for(const secret of ['fixture-entry','ctrl+f','data:image/']){
+      assert(!JSON.stringify(record).includes(secret));
+      assert(!JSON.stringify(events).includes(secret));
+    }
+    console.log('PASS Codex → hub → Python helper → two simulated apps, four inputs and five observations');
+  }finally{computerStep=null;client.kill()}
+  ws.terminate();await stop(app);
+  await startWorker();
+  const resumed=await rpc('thread/resume',{threadId,cwd});
+  assert(!JSON.stringify(resumed.thread).includes('data:image/'));
+  memoryCall={name:'cage_computer_observe',arguments:'{}'};
+  const again=await rpc('turn/start',{threadId,input:[{type:'text',text:'After restart',text_elements:[]}]});
+  await event('turn/completed',p=>p.turn.id===again.turn.id);
+  assert(JSON.stringify(calls.at(-1).input.at(-1)).includes('Computer not available'));
+  console.log('PASS resume after restart cannot observe or return native images to browser');
+
+}
 async function goalLimitsTest(){
   for(const turns of [1,2,3]){
     const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
@@ -731,7 +899,8 @@ async function goalLimitsTest(){
 }
 try{
   await start();
-  if(process.argv.includes('--retitle'))await retitleTest();
+  if(process.argv.includes('--computer'))await computerTest();
+  else if(process.argv.includes('--retitle'))await retitleTest();
   else if(process.argv.includes('--extract'))await extractTest();
   else if(process.argv.includes('--goal-limits'))await goalLimitsTest();
   else if(process.argv.includes('--empty')){
