@@ -46,3 +46,13 @@ test('diagnostic history and repository prefixes',()=>{
   expect(branchPrefix('主题/')).toBe('主题/');
   expect(()=>branchPrefix('../')).toThrow(/分支前缀/);
 });
+
+test('plugin lists expose only bounded, filtered summaries and never load remote icon metadata',()=>{
+  const plugins=['Useful summary','token=private','x'.repeat(450),null].map(shortDescription=>({
+    interface:{shortDescription,longDescription:'hidden',composerIconUrl:'https://example.org/private'}
+  }));
+  const result=pluginView({marketplaces:[{plugins}]});
+  const summaries=result.marketplaces[0].plugins.map(p=>p.description);
+  expect(summaries).toEqual(['Useful summary','已隐藏可能含凭据的内容','x'.repeat(400),'']);
+  expect(JSON.stringify(result)).not.toMatch(/private|hidden|example\.org/);
+});

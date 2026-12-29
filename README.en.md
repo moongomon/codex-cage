@@ -14,6 +14,8 @@ Left-click **New chat** in the sidebar to open a blank chat in a new tab for the
 
 When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.
 
+In Settings, open **Plugins**, **Skills**, **App center** or **Connections**. Filter plugins by name, description or marketplace. Expand Details to check the source, install policy and declared tools. Filter skills by status, open SKILL.md with **View document** or use the switch to enable or disable a skill. The app list shows enablement, callability and access separately.
+
 In the permissions menu, enable **Only this conversation**, then choose a Codex mode or an allowed workstation permission profile. The browser saves the override per working account and chat. Clear it to inherit the account default. Check permissions again when switching accounts. **Settings → Keyboard shortcuts** supports 16 actions. Clear a key to unbind it or restore the defaults.
 
 Retry or remove a failed attachment individually. Sending and queueing wait until every upload is resolved. After reloading, select unfinished files again. For static PNG and JPEG images over 2048 pixels on the long edge, the browser uses a proportionally resized copy only if it saves bytes. Switch back to the original in the same draft. Each uploaded version is limited to 25 MiB. Text-only models receive file paths. Image-capable models can also receive Codex image inputs, subject to privacy masking.

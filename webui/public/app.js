@@ -506,7 +506,7 @@ const settingsPageAliases={general:'general-settings',account:'profile',keyboard
 const settingsPages={
   schedules:{title:'定时任务'},'general-settings':{title:'General'},redaction:{title:'Privacy masking'},appearance:{title:'Appearance'},
   agent:{title:'Configuration'},'config-sources':{title:'配置来源与限制'},profile:{title:'Profile'},'keyboard-shortcuts':{title:'Keyboard shortcuts'},
-  'apps-settings':{title:'应用中心'},'plugins-settings':{title:'Plugins'},'skills-settings':{title:'Skills'},'browser-use':{title:'Browser'},
+  'apps-settings':{title:'App center'},'plugins-settings':{title:'Plugins'},'skills-settings':{title:'Skills'},'browser-use':{title:'Browser'},
   'computer-use':{title:'Computer use'},connections:{title:'Connections'},'cloud-settings':{title:'Cloud preferences'},
   'cloud-environments':{title:'运行环境'},'code-review':{title:'Code review'},'git-settings':{title:'Git'},
   'hooks-settings':{title:'Hooks'},experimental:{title:'实验功能'},diagnostics:{title:'诊断中心'},worktrees:{title:'Worktrees'},'data-controls':{title:'Archived chats'}

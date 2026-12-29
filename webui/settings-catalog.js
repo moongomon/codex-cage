@@ -71,7 +71,7 @@ export function pluginView(result){
       hooks:(p.hooks||[]).map(h=>word(h.eventName)),scheduledTasks:p.scheduledTasks?.length??0}};
   }
   return {marketplaces:result.marketplaces.map(m=>({name:m.name,path:m.path,
-    plugins:m.plugins.map(p=>({name:p.name,id:p.id,version:p.version??p.localVersion,availability:p.availability,installed:p.installed,enabled:p.enabled,
+    plugins:m.plugins.map(p=>({name:p.name,id:p.id,description:diagnosticText(p.interface?.shortDescription),version:p.version??p.localVersion,availability:p.availability,installed:p.installed,enabled:p.enabled,
       source:word(p.source?.type),installPolicy:p.installPolicy,installPolicySource:p.installPolicySource,authPolicy:p.authPolicy}))})),
     marketplaceLoadErrors:(result.marketplaceLoadErrors||[]).map(()=>({message:'有插件市场未能加载，请稍后重试。'}))};
 }

@@ -47,6 +47,7 @@ await withPanel((method,params)=>{
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
   assert.equal(await page.inputValue('#effortSelect'),'medium');
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
   await page.click('#accountButton');
   const settings=key=>page.click('[data-settings-page="'+key+'"]');
   await settings('skills-settings');await click('查看文档');
@@ -57,10 +58,13 @@ await withPanel((method,params)=>{
   expectRequests(calls,'host/skill',[{path:skill.path,content:'修改后正文',version:'v1'}],'save');
   await click('查看文档');
   await page.waitForFunction(()=>document.querySelector('.extension-list textarea')?.value==='修改后正文');
-  await click('停用');
+  const toggle=page.getByRole('switch',{name:'example',exact:true});
+  assert(await toggle.isChecked());
+  await toggle.click();
   await page.locator('.extension-list textarea').waitFor({state:'detached'});
   expectRequests(calls,'skills/config/write',[{path:skill.path,enabled:false}]);
-  await page.getByRole('button',{name:'启用',exact:true}).waitFor();
+  await page.locator('.extension-list [role=switch][aria-checked=false]').waitFor();
+  assert(!await toggle.isChecked());
   assert.equal(skill.enabled,false);
   await settings('connections');await click('OAuth 授权');
   await page.locator('a[href="https://example.org/oauth"]').waitFor();

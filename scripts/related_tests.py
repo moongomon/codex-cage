@@ -144,6 +144,7 @@ EXTRA = {
     "extensions": "extensions",
     "mcp-workbench": "extensions",
     "extension-catalog": "extensions",
+    "extension-view": "extensions",
     "text-files": "extensions files session",
     "git-tools": "git",
     "git-panel": "git",

@@ -136,7 +136,7 @@ fault('early startup notices, socket loss and late stream results remain scoped 
 });
 
 import {extensionCatalog,appInfo} from '../../extension-catalog.js';
-import {pageMerge,pluginBlocked,parseReference,reference} from '../../public/extension-catalog.js';
+import {filterSkills,pageMerge,pluginBlocked,parseReference,reference} from '../../public/extension-catalog.js';
 generated('application pages merge duplicate updates with last value and stable order',fc.array(fc.integer({min:0,max:20}),{maxLength:150}),ids=>{
   const rows=ids.map((n,index)=>appInfo({id:String(n),name:String(index),installUrl:'secret'}));
   const merged=pageMerge(rows.slice(0,5),rows.slice(5),r=>r.id);
@@ -242,3 +242,37 @@ rules('feature switch graph: stale versions, lost commit acknowledgement, refres
     }
   }
 ));
+
+// Nine filter/search states. Changing either independent control never resets
+// the other. No pagination or network state participates in this local view.
+rules('skill filter graph: state and query, 54 edges and 324 adjacent pairs',()=>traverse(
+  0,[0,1,2,3,4,5,6,7,8],['all','enabled','disabled','clear','match','miss'],(trace,edge)=>{
+    const rows=[{name:'one',enabled:true},{name:'two',enabled:false,description:'Alpha'},{name:'three',enabled:true,pluginId:'ALPHA'}];
+    const expected=[['one','two','three'],['two','three'],[],['one','three'],['three'],[],['two'],['two'],[]];
+    let filter='all',query='',state=0;
+    for(const action of trace){
+      const from=state;
+      if(['all','enabled','disabled'].includes(action)){
+        filter=action;
+        state={all:0,enabled:3,disabled:6}[filter]+from%3;
+      }else{
+        query={clear:'',match:'  alpha ',miss:'absent'}[action];
+        state=from-from%3+{clear:0,match:1,miss:2}[action];
+      }
+      check.deepEqual(filterSkills(rows,filter,query).map(x=>x.name),expected[state]);
+      edge({from,action,to:state});
+    }
+  },{pairs:true}
+));
+generated('skill filters partition search results without changing names, order or source',fc.array(fc.record({
+  name:fc.string(),enabled:fc.boolean(),description:fc.option(fc.string()),pluginId:fc.option(fc.string())
+})),rows=>{
+  const original=rows.map(row=>Object.assign(Object.create(Object.getPrototypeOf(row)),row));
+  for(const query of ['','a','0','系统','  ']){
+    const all=filterSkills(rows,'all',query);
+    check.deepEqual(filterSkills(rows,'enabled',query),all.filter(r=>r.enabled));
+    check.deepEqual(filterSkills(rows,'disabled',query),all.filter(r=>!r.enabled));
+    if(!query.trim())check.deepEqual(all,original);
+  }
+  check.deepEqual(rows,original);
+});

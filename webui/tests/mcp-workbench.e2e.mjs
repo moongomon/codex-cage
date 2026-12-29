@@ -28,6 +28,7 @@ await withPanel(async(method,p,thread,send)=>{
   const pageFor=key=>page.click('[data-settings-page="'+key+'"]');
   const box=page.locator('#settingsPlaceholderRows');
   const click=name=>box.getByText(name,{exact:true}).first().click();
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
   await page.click('#accountButton');await pageFor('skills-settings');
   await click('额外技能目录');
   await box.getByLabel('绝对目录路径').fill('/workspace/demo');

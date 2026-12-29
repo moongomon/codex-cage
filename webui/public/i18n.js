@@ -343,6 +343,7 @@ Object.assign(ZH_CN, {
   "Archived": "已归档",
   "Archived chats": "已归档的对话",
   "Plugins": "插件",
+  "App center": "应用中心",
   "Skills": "技能",
   "Connections": "连接",
   "Cloud preferences": "云端偏好设置",
