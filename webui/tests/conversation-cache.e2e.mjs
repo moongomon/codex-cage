@@ -143,6 +143,149 @@ async function scenario(run,expected=[]){
 }
 
 try{
+  await scenario(async({page,open,live,hold,row,history,calls,settled,fixture})=>{
+    await open();await live('Waypoint 119');
+    await history.locator('.load-older').click();
+    await live('Earlier waypoint');
+    await history.evaluate(root=>{root.scrollTop=105});
+    await page.fill('#prompt','Only on this trail');
+    await settled();
+    const first=calls.length;
+    await row('trail').click();await settled();
+    assert.equal(calls.slice(first).filter(c=>c.method==='cage/read').length,0);
+    assert.equal(await history.evaluate(root=>root.scrollTop),105);
+    await row('lake').click();await live('Lake answer');
+    const read=hold('cage/read');
+    await row('trail').click();await read.first();
+    await settled();
+    assert.equal(await history.locator('.history-preview,.conversation-loading').count(),0);
+    assert.equal(await history.locator('.activity-item').count(),1);
+    assert.equal(await history.evaluate(root=>root.scrollTop),105);
+    assert(await history.evaluate(root=>[...root.children].every(n=>n.inert||n.classList.contains('preview-status'))));
+    await history.evaluate(root=>{root.scrollTop=333;window.savedNode=root.querySelector('.activity-item')});
+    await settled();
+    read.release();await live('Earlier waypoint');
+    assert(await page.evaluate(()=>window.savedNode.isConnected));
+    assert.equal(await history.evaluate(root=>root.scrollTop),333);
+    await row('lake').click();await live('Lake answer');
+    const second=hold('cage/read');
+    await row('trail').click();await second.first();
+    await history.evaluate(root=>{root.scrollTop=493});
+    await settled();
+    second.detach();
+    await row('lake').click();await live('Lake answer');
+    await row('trail').click();
+    await settled();
+    assert.equal(await history.evaluate(root=>root.scrollTop),493);
+    fixture.turns.push(reply('tail','New reply'));
+    second.release();await live('New reply');
+    assert.equal(await history.evaluate(root=>root.scrollTop),493);
+    assert.equal(await history.getByText('Earlier waypoint',{exact:true}).count(),1);
+    assert.equal(await page.inputValue('#prompt'),'Only on this trail');
+    const latest=page.locator('#backToLatest');
+    assert.equal(await latest.innerText(),'View new messages');
+    await page.evaluate(()=>window.__codexWebuiI18n.setPreference('zh-CN'));
+    await settled();
+    assert.equal(await latest.innerText(),'查看新消息');
+    await latest.click();await settled();
+    assert(await latest.isHidden());
+    await history.evaluate(root=>{root.scrollTop=145});
+    await settled();
+    assert.equal(await latest.innerText(),'回到最新');
+    console.log('PASS returning to expanded history restores reading during a slow refresh, including new replies');
+  });
+
+  await scenario(async({page,open,live,hold,row,history,settled})=>{
+    await open();await live('Waypoint 119');
+    await history.locator('.load-older').click();await live('Earlier waypoint');
+    await history.evaluate(root=>{root.scrollTop=125});
+    await settled();
+    await row('lake').click();await live('Lake answer');
+    const failure=hold('thread/turns/list');
+    await row('trail').click();await failure.first();
+    failure.release('Temporary network failure');
+    const retry=history.locator('.history-load-error button');
+    await retry.waitFor();
+    assert(await history.evaluate(root=>{
+      const action=root.querySelector('.history-load-error button').getBoundingClientRect();
+      const rect=root.getBoundingClientRect();
+      return action.top>=rect.top&&action.bottom<=rect.bottom&&root.scrollTop===125;
+    }));
+    assert.equal(await history.getByText('Earlier waypoint',{exact:true}).count(),1);
+    await retry.click();await live('Earlier waypoint');
+    assert.equal(await history.evaluate(root=>root.scrollTop),125);
+    assert.equal(await retry.count(),0);
+    assert.equal(await page.inputValue('#prompt'),'');
+    console.log('PASS interrupted restoration of earlier pages retains the reading position and visible retry');
+  });
+
+  await scenario(async({page,open,live,hold,row,history,settled,message})=>{
+    await open();await live('Waypoint 119');
+    await history.locator('.load-older').click();await live('Earlier waypoint');
+    await history.evaluate(root=>{root.scrollTop=145});
+    await settled();
+    await row('lake').click();await live('Lake answer');
+    const older=hold('thread/turns/list');
+    await row('trail').click();await older.first();
+    await page.fill('#prompt','During restoration');
+    await page.press('#prompt','Enter');
+    await message('Message received').waitFor();
+    await page.fill('#prompt','Next draft');
+    older.release();await live('Earlier waypoint');
+    assert.equal(await message('During restoration').count(),1);
+    assert.equal(await message('Message received').count(),1);
+    assert.equal(await history.evaluate(root=>root.scrollTop),145);
+    assert.equal(await page.inputValue('#prompt'),'Next draft');
+    console.log('PASS a confirmed send while an older page is pending survives restoration exactly once');
+  },[['alpha','turn/start','trail','During restoration']]);
+
+  await scenario(async({page,open,live,hold,row,history,calls,settled})=>{
+    await open();await live('Waypoint 119');
+    await row('lake').click();await live('Lake answer');
+    const first=calls.length;
+    const a=hold('cage/read');
+    await row('trail').click();await a.first();
+    const b=hold('cage/read');
+    await row('lake').click();await b.first();
+    for(const id of ['trail','lake','trail','trail'])await row(id).click();
+    await settled();
+    assert.deepEqual(calls.slice(first).filter(c=>c.method==='cage/read').map(c=>c.params.threadId),['trail','lake']);
+    assert.equal(await history.locator('.preview-status').count(),0);
+    await history.locator('.preview-status').waitFor();
+    assert.equal(await history.locator('.preview-status').innerText(),'Checking for updates…');
+    await page.fill('#prompt','Retained');
+    a.release();await live('Waypoint 119');
+    b.release('No access');await settled();
+    assert.equal(await history.locator('.preview-status,.history-load-error').count(),0);
+    assert.equal(await page.inputValue('#prompt'),'Retained');
+    assert.equal(new URL(page.url()).searchParams.get('thread'),'trail');
+    assert.equal(await history.getByText('Waypoint 119',{exact:true}).count(),1);
+    console.log('PASS rapid navigation coalesces only matching reads and ignores a late denial from another chat');
+  });
+
+  await scenario(async({page,open,live,row,history,settled})=>{
+    await page.addInitScript(()=>{
+      const write=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(...args){
+        if(this===localStorage)throw new DOMException('Full','QuotaExceededError');
+        return write.apply(this,args);
+      };
+    });
+    await open();await live('Waypoint 119');
+    // A late record grows the page without changing the scroll container.
+    await history.evaluate(root=>{
+      const footer=root.querySelector('.user-message-records');
+      const badge=document.createElement('span');badge.style.height='60px';
+      footer.append(badge);
+    });
+    await settled();
+    assert(await history.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<=2));
+    await row('lake').click();await live('Lake answer');
+    await row('trail').click();await live('Waypoint 119');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('cage:last')),null);
+    console.log('PASS storage write failures do not block history and late records keep the tail in view');
+  });
+
   for(const outcome of ['confirm','deny','switch','handoff','newer','unversioned']){
     await scenario(async({page,open,hold,live,history,calls,settled,row,fixture})=>{
       if(outcome==='unversioned')fixture.topic={...topic,updatedAt:undefined};
@@ -607,6 +750,32 @@ try{
     console.log('PASS rapid shared switches preserve the draft selection and reading position while quota and permissions follow the viewer');
   });
 
+  await scenario(async({page,fixture,open,live})=>{
+    await open();
+    await live('Waypoint 119');
+    await page.fill('#prompt','Only for the original workspace');
+    await page.evaluate(()=>{window.originalDocument=document});
+    async function choose(){
+      await page.click('#switchAccount');
+      await page.locator('.account-switcher section').filter({hasText:'Beta'}).getByRole('button',{name:'Switch',exact:true}).click();
+    }
+    fixture.offline=true;
+    await choose();
+    await page.locator('.account-switcher[open]').waitFor({state:'hidden'});
+    assert.equal(new URL(page.url()).searchParams.get('account'),'alpha');
+    assert.equal(await page.inputValue('#prompt'),'Only for the original workspace');
+    assert(await page.evaluate(()=>window.originalDocument===document));
+    assert.deepEqual(await page.evaluate(()=>[sessionStorage.getItem('cage:tab'),localStorage.getItem('cage:last')]),['alpha','alpha']);
+    fixture.offline=false;
+    fixture.revision='replacement';
+    await choose();
+    await page.waitForURL(url=>url.searchParams.get('account')==='beta');
+    await live('Waypoint 119');
+    assert.equal(await page.evaluate(()=>window.originalDocument===document),false);
+    assert.equal(await page.inputValue('#prompt'),'');
+    console.log('PASS failed switch leaves the original tab usable and a replaced worker requires fresh authorization without a draft transfer');
+  });
+
   await scenario(async({page,hold,row,history,open,live,preview,fixture,settled,calls})=>{
     await open('alpha','lake');
     await live('Lake answer');
@@ -758,7 +927,7 @@ try{
       await page.fill('#prompt','Typing before startup');
       await page.press('#prompt','Home');
       await page.press('#prompt','ArrowRight');
-      assert(await history.locator('.preview-status').isVisible());
+      await history.locator('.preview-status').waitFor({state:'visible'});
     }finally{gate.resolve()}
     await live('Waypoint 119');
     await page.keyboard.insertText('!');

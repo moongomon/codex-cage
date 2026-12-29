@@ -1,3 +1,4 @@
+import {ProjectionCache} from './projection-cache.js';
 import {withPrior,extractionUnknown} from './thread-extract.js';
 import {isSupervisorMessage} from './public/message-source.js';
 import {AutoContinue} from './auto-continue.js';
@@ -194,6 +195,7 @@ export class Conversations {
   constructor(profiles, call, filename) {
     this.profiles = profiles;
     this.call = call;
+    this.projections=new ProjectionCache();
     this.locks = new Set();
     this.searches = new Map();
     this.db = new Database(filename, {create:true});
@@ -465,17 +467,27 @@ export class Conversations {
   }
   // Keep raw tool output for at most one page. The complete text projection
   // is still required for comparison with a saved handoff revision.
-  async preview(profile,source,id,budget,signal){
-    let readState;
+  async preview(profile,source,id,budget,signal,reuse=false){
+    let readState,version,accepted;
+    const current=()=>this.profiles.get(profile.id)===profile&&this.source(profile,source.id)===source;
     const metadata=async()=>{
-      if(this.source(profile,source.id)!==source)throw Error(stale);
-      const result=await this.call(source,'thread/read',{threadId:id,includeTurns:false},signal);
-      const {thread}=result;
+      if(!current())throw Error(stale);
+      const result=await this.call(source,'thread/read',{threadId:id,includeTurns:false,
+        ...(reuse?{cageProjection:true}:{})},signal);
+      const {thread,cageProjectionRevision:revision}=result;
       readState=result.readState;
-      if(thread.id!==id||!shareable(thread)||this.source(profile,source.id)!==source)throw Error(stale);
+      if(thread.id!==id||!shareable(thread)||!current())throw Error(stale);
+      version=reuse&&typeof revision==='string'&&revision&&['idle','notLoaded'].includes(thread.status?.type)
+        ?JSON.stringify([profile.id,source.id,id,thread.cwd,thread.updatedAt,thread.status.type,revision]):null;
       return thread;
     };
     const thread=await metadata(),visible=[],display=[],seen=new Set(),ids=new Set();
+    const key=version;
+    const hit=key&&this.projections.get(key,profile,source);
+    if(hit){
+      budget.left=hit.left;
+      return {thread,readState,visible:hit.visible,display:hit.display};
+    }
     let cursor;
     do{
       if(signal?.aborted||this.source(profile,source.id)!==source)throw Error(stale);
@@ -485,6 +497,7 @@ export class Conversations {
       for(const turn of page.data){
         if(ids.has(turn.id))throw Error(stale);
         ids.add(turn.id);
+        if(!accepted&&turn.items?.some(item=>item.type==='userMessage'))accepted={id:turn.id};
       }
       const text=transcript(page.data,source.id);
       visible.push(...text);
@@ -495,7 +508,10 @@ export class Conversations {
     }while(cursor);
     const latest=await metadata();
     if(thread.cwd!==latest.cwd||thread.updatedAt!==latest.updatedAt)throw Error(stale);
-    return {thread:latest,visible,display,readState};
+    if(key!==version)throw Error('会话记录已更新，请重新读取。');
+    if(key&&display.length>20&&current())
+      this.projections.put(key,profile,source,{visible,display,left:budget.left});
+    return {thread:latest,visible,display,readState,accepted};
   }
 
   async restoreActivities(profile,link,prior,budget,retry,paged=false,window=null){
@@ -659,10 +675,12 @@ export class Conversations {
     if(windowed&&loadPrior===true)return this.priorPage(profile,source,id,priorSkip);
     const budget={left:2_000_000,handoff};
     const preview=paged&&source.id!==profile.id
-      ?await this.preview(profile,source,id,includeActivity===true?budget:null):null;
+      ?await this.preview(profile,source,id,includeActivity===true?budget:null,undefined,
+        windowed&&writerBefore===undefined&&!this.previous(id,'head')?.pending):null;
     const {thread:t,readState}=preview||await this.call(source,'thread/read',paged
       ?{threadId:id,cageRecent:true}:{threadId:id,includeTurns:true});
     if(paged&&this.successor(id))throw Error(stale);
+    if(this.profiles.get(profile.id)!==profile)throw profilesChanged();
     if(t.id!==id || (source.id!==profile.id && !shareable(t))) throw Error('此会话不在共享工作区。');
     this.recoverFork(source,t);
     // A short tail after an account switch used to trigger a replay of
@@ -682,7 +700,9 @@ export class Conversations {
     }
     const prior=link&&(!deferred||preview)?this.snapshot(link):[];
     if(link?.pending===1){
-      const accepted=t.turns.find(turn=>turn.items?.some(item=>item.type==='userMessage'));
+      // Foreign metadata has no turns. Only an actual native user item
+      // observed on the fresh target proves an uncertain delivery.
+      const accepted=preview?preview.accepted:t.turns.find(turn=>turn.items?.some(item=>item.type==='userMessage'));
       if(accepted)this.db.transaction(()=>this.auto.confirm(link.source,id,source.id,accepted))();
     }
     if(link&&this.auto.pendingBinding(id)){

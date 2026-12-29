@@ -124,7 +124,29 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
       if(!id||node.dataset.id===id||node.dataset.preview===id)node.remove();
     }
   }
+  let noticeTimer,noticeFrame;
+  function stopSyncNotice(){
+    cancelAnimationFrame(noticeFrame);
+    clearTimeout(noticeTimer);
+    root.querySelector('.preview-status')?.remove();
+  }
+  function waitForSync(panel,memoryMs){
+    if(memoryMs!==undefined){paint=memoryMs;syncMs=null}
+    stopSyncNotice();
+    // Rendering an expanded window can occupy the main thread for
+    // several frames. Count only time spent waiting with content visible.
+    noticeFrame=requestAnimationFrame(()=>{
+      noticeTimer=setTimeout(()=>{
+        if(!panel.isConnected||root.querySelector('.history-load-error'))return;
+        const notice=document.createElement('div');
+        notice.className='preview-status';notice.role='status';
+        notice.textContent=t(memoryMs===undefined?'Cached conversation. Syncing…':'Checking for updates…');
+        panel.prepend(notice);
+      },memoryMs===undefined?500:750);
+    });
+  }
   function cancel(){
+    stopSyncNotice();
     generation++;requested=null;shown=null;
     root.querySelector('.history-preview')?.remove();
   }
@@ -182,16 +204,14 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
     if(requested===id&&(!owner||owner===shown?.cageOwner)&&shown&&(!head||head===shown.id))return;
     cancel();requested=id;
     const epoch=generation;
-    started=performance.now();
+    started=performance.now();paint=null;syncMs=null;
     owner??=policy.viewer;
     if(owner!==policy.viewer&&!policy.group.includes(owner))return;
     const row=snapshot&&policy.shared(snapshot)?snapshot:await cache?.getThread(key(owner,id));
     if(generation!==epoch||!policy.allowed(row)||rootOf(row)!==id||
       owner!==row.cageOwner||(head&&head!==row.id)||!Array.isArray(row.turns))return;
-    const panel=document.createElement('div'),notice=document.createElement('div');
+    const panel=document.createElement('div');
     panel.className='history-preview';
-    notice.className='preview-status';notice.role='status';notice.textContent=t('Cached conversation. Syncing…');
-    panel.append(notice);
     for(const turn of row.turns){
       if(!Array.isArray(turn?.items))return;
       for(const item of turn.items){
@@ -214,14 +234,14 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
         panel.append(article);
       }
     }
-    if(panel.children.length<2)return;
+    if(!panel.children.length)return;
     const failure=root.querySelector('.history-load-error');
     if(failure){
-      notice.remove();
       failure.firstChild.textContent=t('Sync failed. Showing cached messages.');
     }
     shown=row;root.replaceChildren(panel);
     if(failure)root.append(failure);
+    else waitForSync(panel);
     if(top===undefined)viewport.latest();
     else viewport.restore(top);
     restoredTop=top===undefined?undefined:root.scrollTop;
@@ -263,7 +283,7 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
     if(restart)connect();
     await stats();
   }
-  return {warm,append,accept,show,save,anchor,restore,cancel,clear,stats,sharedSnapshot,
+  return {warm,append,accept,show,save,anchor,restore,cancel,clear,stats,sharedSnapshot,waitForSync,stopSyncNotice,
     close(){discard(null);cache?.close();cache=null},
     synced(ms){syncMs=ms},
     bind(options){open=options.open;invalidate=options.invalidate},

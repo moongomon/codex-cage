@@ -392,3 +392,53 @@ test('a legacy prefix after gateway rollback must match already displayed handof
   previous[4]={id:'other'};
   await expect(olderPage(rpc,thread)).rejects.toThrow(/变化/);
 });
+
+test('reopening foreign history revalidates the writer, skips stable pages and rejects a mid-scan rewrite',async()=>{
+  const {service,b,params,calls,rows}=fixture();
+  const worker=service.call;
+  let version='one',rotate=false;
+  service.call=async(source,method,p)=>{
+    const result=await worker(source,method,p);
+    if(p.cageProjection){
+      result.thread.status={type:'idle'};
+      result.cageProjectionRevision=version;
+    }
+    if(method==='thread/turns/list'&&rotate){rotate=false;version='different'}
+    return result;
+  };
+  const read=async()=>(await service.read(b,{...params,cageWindow:true})).thread;
+  try{
+    const first=await read();
+    expect(first.turns).toHaveLength(20);
+    calls.length=0;
+    const second=await read();
+    expect(second).toEqual(first);
+    expect(calls.map(c=>c.method)).toEqual(['thread/read']);
+    calls.length=0;
+    rows[0].items[0].content[0].text='changed behind the same listing timestamp';
+    version='two';rotate=true;
+    await expect(read()).rejects.toThrow(/已更新/);
+    const after=await read();
+    expect(after.cageDigest).not.toBe(first.cageDigest);
+    expect(after.turns).toEqual(first.turns);
+    expect(calls.filter(c=>c.limit)).toHaveLength(6);
+    service.profiles.delete('a');
+    await expect(read()).rejects.toThrow(/未启用共享/);
+  }finally{service.db.close()}
+});
+
+test('only a native user turn on the new writer confirms an uncertain handoff during a foreign read',async()=>{
+  const {service,b,params,rows}=fixture();
+  const prior=transcript(rows.slice(0,1),'b');
+  service.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,1)').run('old','src','old','b','a','test',JSON.stringify(prior));
+  const pending=()=>service.successor('old').pending;
+  try{
+    const prompt=rows[0].items[0];
+    for(const row of rows)row.items=row.items.filter(item=>item.type!=='userMessage');
+    await service.read(b,{...params,cageWindow:true});
+    expect(pending()).toBe(1);
+    rows[0].items.unshift(prompt);
+    await service.read(b,{...params,cageWindow:true});
+    expect(pending()).toBe(0);
+  }finally{service.db.close()}
+});

@@ -191,6 +191,8 @@ EXTRA = {
     "thread-history": "history",
     "new-chat": "history drafts git accounts",
     "history-preview": "history drafts",
+    "recent-history": "history",
+    "projection-cache": "history bridge",
     "message-markdown": "history session",
     "sync-composer": "history drafts models",
     "composer-action": "drafts working queue",

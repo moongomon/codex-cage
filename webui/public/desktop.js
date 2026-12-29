@@ -84,7 +84,7 @@ export function threadActions({rpc,threadAction,archiveRestored,archiveChanged:o
     for(const profile of accounts.profiles.filter(p=>p.shared)){
       for(const id of JSON.parse(localStorage.getItem(preferenceKey('cage-pins',profile.id))||'[]'))pins.add(id);
     }
-    localStorage.setItem(pinKey,JSON.stringify([...pins]));
+    try{localStorage.setItem(pinKey,JSON.stringify([...pins]))}catch{/* Retry migration on next load. */}
   }
   const dialog=document.createElement('dialog');dialog.className='cage-menu';
   document.body.append(dialog);

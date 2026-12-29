@@ -1,3 +1,4 @@
+import {RecentHistory,PendingReads,appendedTurns} from './recent-history.js';
 import {installComputer} from './computer.js';
 import {isSupervisorMessage,markSupervisor} from './message-source.js';
 import {compactionUsage} from './compaction-usage.js';
@@ -158,6 +159,7 @@ function refreshDiagnostics(){
 }
 let turnNotices=new TurnNotices();
 function bridgeDisconnected(){
+  pendingReads.clear();
   // Re-read only an interrupted opening after the new bridge has listed
   // the thread. Keep its draft, pending send and generation intact.
   if(opening?.request)opening.initial=true;
@@ -207,6 +209,9 @@ function bindSocket(ws){
   ws.onerror=fallback;ws.onclose=fallback;
 }
 function rpc(method,params={},signal){
+  if(['turn/start','turn/steer','turn/interrupt','thread/revert','thread/delete','thread/archive',
+    'host/edit','host/thread/project','thread/compact/start','host/queue'].includes(method)&&
+    !(method==='host/queue'&&(!params.action||params.action==='list')))pendingReads.clear();
   const id=state.rpcId++;
   if(state.transport==='sse')return postBridge('/api/rpc',{id,method,params},signal).then(message=>{if(message.type!=='rpc/result')throw createBridgeError(message.error||'Codex bridge request failed',message.code);return message.result});
   if(state.ws?.readyState===WebSocket.OPEN){try{state.ws.send(JSON.stringify({type:'rpc',id,method,params}));return new Promise((resolve,reject)=>{
@@ -1142,6 +1147,7 @@ function updatePreviousDraft(){
   };
 }
 function startNewTask(replace=false,background=false){
+  saveReadingPosition();
   preview.cancel();loadingReadingId=null;
   if(!background){
     activePane?.close();
@@ -1288,8 +1294,15 @@ function viewingThread(thread){
 function displayedReply(thread){
   return thread.turns?.findLast(turn=>turn.status==='completed'&&turn.items?.some(item=>item.type==='agentMessage'))?.id.replace(/^shared-/,'')||'';
 }
+function showReplyHint(show){
+  const button=$('#backToLatest');
+  if(show===button.hasAttribute('data-new-reply'))return;
+  button.toggleAttribute('data-new-reply',show);
+  button.querySelector('[data-i18n-ui]').textContent=show?'View new messages':'Back to latest';
+}
 function noteReply(thread,turn){
   if(!thread||turn?.status!=='completed'||!turn.id)return;
+  if(thread.id===state.active?.id&&!loadingReadingId&&!conversationViewport.following)showReplyHint(true);
   const reply={id:turn.id.replace(/^shared-/,''),at:turn.completedAt};
   if(reading.observe(thread,reply,{live:true,viewing:viewingThread(thread)}))renderThreads();
 }
@@ -1393,6 +1406,12 @@ function renderThreadRow(thread,q){
     }
   }
   row.append(remove);syncThreadWorkingRow(row,thread.status);const open=async()=>{
+    // Explicit reload, search, edit and retry still enter openThread.
+    if(!q&&!activePane&&state.active?.id===thread.id&&historyKey(state.active)===historyKey(thread)&&
+       !$('#conversation .history-load-error')&&(!opening||opening.request)){
+      setMobileSidebarOpen(false);
+      return;
+    }
     const generation=searchGeneration;
     if(!await openThread(thread.id,thread)||!q||generation!==searchGeneration)return;
     if($('#threadSearch').value&&$('#threadSearch').value.trim().toLowerCase()!==q)return;
@@ -1411,6 +1430,7 @@ function fetchOlder(thread){
     thread.turns=older.concat(thread.turns);
     state.turnWindow={...state.turnWindow,threadId:thread.id,start:visible+older.length};
     renderSharedHistory(thread);
+    rememberHistory(thread);
     return true;
   }).finally(()=>pendingOlder.delete(thread));
   pendingOlder.set(thread,request);
@@ -1508,31 +1528,58 @@ async function subscribeToLoadedThread(thread) {
   }
 }
 // Keep only confirmed reads, scoped to the viewer and writer.
-const recentThreads=new Map();
-const historyKey=thread=>preferenceKey(JSON.stringify([thread.cageOwner||'',thread.id]));
-let cachedUnits=0;
+const recentThreads=new RecentHistory(),pendingReads=new PendingReads();
+const historyKey=thread=>preferenceKey(JSON.stringify([thread.cageOwner||'',thread.cageRoot||thread.id,thread.id,
+  thread.cwd,!!thread.cageShared]));
 function historyPreview(thread){
   const cached=recentThreads.get(historyKey(thread));
-  return cached?{...thread,turns:JSON.parse(cached)}:null;
+  return cached?{...thread,turns:JSON.parse(cached.data)}:null;
 }
 function forgetHistory(thread){
-  const key=historyKey(thread);
-  cachedUnits-=recentThreads.get(key)?.length||0;
-  recentThreads.delete(key);
+  pendingReads.clear();
+  recentThreads.delete(historyKey(thread));
 }
 function rememberHistory(thread){
-  forgetHistory(thread);
-  if(hasEarlier(thread)||!thread.turns?.length)return;
-  const data=JSON.stringify(thread.turns);
-  // Bound both the number of conversations and UTF-16 storage.
-  if(data.length>8_000_000)return;
-  while(recentThreads.size>=12||cachedUnits+data.length>16_000_000){
-    const oldest=recentThreads.keys().next().value;
-    cachedUnits-=recentThreads.get(oldest).length;
-    recentThreads.delete(oldest);
+  recentThreads.save(historyKey(thread),thread.turns,hasEarlier(thread));
+}
+function saveReadingPosition(){
+  if(!state.active)return;
+  // Readers can scroll a confirmed memory snapshot while its refresh waits.
+  if((opening||loadingReadingId)&&!$('#conversation > [data-waiting-for-history]'))return;
+  const saved=recentThreads.get(historyKey(state.active));
+  if(!saved)return;
+  const root=$('#conversation'),start=state.turnWindow?.start||0;
+  const bottom=root.scrollHeight-root.clientHeight-root.scrollTop<=2;
+  const turns=state.active.turns||[];
+  // Request an expanded foreign window in the same read. The server
+  // resolves this turn ID against the freshly verified writer revision.
+  const writerFrom=foreignThread(state.active)
+    ?turns[Math.max(start,state.active.cagePriorTurns||0)]?.id:undefined;
+  saved.view={top:root.scrollTop,bottom,point:bottom?null:readingAnchor(),firstTurn:turns[start]?.id,
+    writerFrom,visibleTurns:turns.length-start};
+}
+function readWindow(id,owner,cageRecent,summary,from,share){
+  const load=()=>sharedMode?readSharedHistory(id,owner,cageRecent,undefined,from)
+    :rpc('thread/read',{threadId:id,includeTurns:true,cageRecent});
+  if(!share||!summary||!cageRecent)return load();
+  const key=JSON.stringify([historyKey(summary),id,owner,from,summary.updatedAt,summary.recencyAt,
+    summary.cageLastReply?.id,summary.status]);
+  return pendingReads.read(key,load,summary.id);
+}
+function readingAnchor(){
+  const root=$('#conversation'),top=root.getBoundingClientRect().top;
+  for(const node of root.children){
+    const key=node.dataset.promptTurn?'promptTurn':'turnId';
+    if(!node.dataset[key])continue;
+    const rect=node.getBoundingClientRect();
+    if(rect.bottom>top)return {key,id:node.dataset[key],offset:rect.top-top};
   }
-  recentThreads.set(historyKey(thread),data);
-  cachedUnits+=data.length;
+}
+function restoreReadingPosition(point,top){
+  const root=$('#conversation');
+  const node=point&&[...root.children].find(el=>el.dataset[point.key]===point.id);
+  conversationViewport.restore(node?root.scrollTop+node.getBoundingClientRect().top-
+    root.getBoundingClientRect().top-point.offset:top);
 }
 function showThreadLoading(){
   const placeholder=skeleton(t('Loading conversation…'),'conversation');
@@ -1544,10 +1591,10 @@ function showThreadReadError(cached,onRetry){
   const notice=document.createElement('div');
   notice.className='list-state history-load-error';notice.setAttribute('role','alert');
   const retry=createControl('button');
-  retry.type='button';retry.className='cage-action';retry.textContent='重新读取';
+  retry.type='button';retry.className='cage-action';retry.textContent=t('Read again');
   retry.onclick=()=>{notice.remove();onRetry()};
-  if(cached)$('#conversation .preview-status')?.remove();
-  notice.append(cached?t('Sync failed. Showing cached messages.'):'没有读到会话记录，请检查工作站连接。',retry);
+  preview.stopSyncNotice?.();
+  notice.append(cached?t('Sync failed. Showing cached messages.'):t('Could not load the conversation. Check your workstation connection.'),retry);
   if(cached)$('#conversation').append(notice);
   else $('#conversation').replaceChildren(notice);
 }
@@ -1560,14 +1607,22 @@ function threadHead({turns,olderCursor,visitedCursors,cageWriterCursor,cagePrior
 async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,background=false,ownerHint){
   if(!background){activePane?.close();setMobileSidebarOpen(false)}
   const listedSummary=state.threads.find(x=>x.id===id||x.cageRoot===id),summary=listedSummary||fallbackSummary,deferTransition=Boolean(fallbackSummary&&!listedSummary);
-  const cached=listedSummary&&recentThreads.get(historyKey(listedSummary));
+  if(!deferTransition)saveReadingPosition();
+  const cached=cageRecent&&listedSummary&&recentThreads.get(historyKey(listedSummary));
+  const saved=cached?.view;
+  let clipped=false;
   const continuing=!deferTransition&&opening?.id===(summary?.cageRoot||id);
   const view=continuing?opening.view:switcher?.takeView(id);
   const switching=continuing&&opening.switching;
   const requestedOwner=addressThread()===id?new URL(location.href).searchParams.get('threadOwner'):null;
   const owner=summary?.cageOwner||ownerHint||requestedOwner||view?.owner||preferences.getItem('owner:'+id)||accounts?.current.id;
-  const ticket=preview.begin();
+  const ticket=preview.begin(),readStart=performance.now();
+  // Start the server check before rendering a dense cached window.
+  const writerFrom=switching?view?.writerFrom:saved?.writerFrom;
+  const warm=cached&&!continuing&&!replace&&!background
+    ?readWindow(id,owner,cageRecent,listedSummary,writerFrom,true):null;
   if(!deferTransition){
+    showReplyHint(false);
     if(cached)preview.cancel();
     resetActiveThreadSync();
     if(!continuing){
@@ -1577,16 +1632,21 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     rememberActiveThread(summary||{id,cageOwner:owner},replace);
     if(!summary)state.active=null;
     if(summary){
-      state.active=cached?{...summary,turns:JSON.parse(cached)}:summary;
+      state.active=cached?{...threadHead(summary),turns:JSON.parse(cached.data)}:summary;
       state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();
       resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader(switching);renderThreads();
       if(cached){
-        renderThread(state.active);
+        const start=saved?.firstTurn?state.active.turns.findIndex(turn=>turn.id===saved.firstTurn):-1;
+        clipped=!!saved?.firstTurn&&start<0;
+        if(start>=0)state.turnWindow={threadId:state.active.id,start};
+        renderThread(state.active,0,cached.earlier);
         for(const item of $('#conversation').children){
           item.inert=true;
           item.dataset.waitingForHistory='';
         }
-        scrollOpenedThreadToBottom();
+        if(saved&&!saved.bottom)restoreReadingPosition(saved.point,saved.top);
+        else scrollOpenedThreadToBottom();
+        preview.waitForSync?.($('#conversation'),performance.now()-readStart);
       }
     }
     if(!cached){
@@ -1603,53 +1663,68 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
   }
   const request=Symbol();
   if(!deferTransition)opening.request=request;
-  const openingGeneration=composerDraftId,readStart=performance.now();
+  const openingGeneration=composerDraftId;
   try{
-    let result;
+    let result,thread,keepView,resume;
     let ahead=continuing&&background&&cageRecent&&listedSummary&&!opening.writes&&opening.ahead;
     if(ahead&&ahead.owner!==owner)ahead=null;
+    let prefetch=warm;
+    let share=!deferTransition&&!switching&&!replace&&!background&&!opening?.writes;
     while(true){
       const revision=opening?.writes;
-      result=ahead?await ahead.request:sharedMode
-        ?await readSharedHistory(id,owner,cageRecent,undefined,switching?view?.writerFrom:undefined)
-        :await rpc('thread/read',{threadId:id,includeTurns:true,cageRecent});
+      result=ahead?await ahead.request:prefetch?await prefetch:await readWindow(id,owner,cageRecent,listedSummary,
+        writerFrom,share);
+      prefetch=null;share=false;
       if(openingGeneration!==composerDraftId||(!deferTransition&&opening?.request!==request))return false;
       // The list may have found a new writer, or a send may have overtaken
       // the snapshot. Only repeat the read, never the send.
       const head=result.thread;
       const superseded=ahead&&(head.id!==listedSummary.id||head.cageOwner!==owner||
         head.cwd!==listedSummary.cwd||(head.updatedAt??0)<listedSummary.updatedAt);
-      if(deferTransition||(!superseded&&revision===opening.writes))break;
       ahead=null;
+      if(!deferTransition&&(superseded||revision!==opening.writes))continue;
+      thread={...threadHead(summary||{}),...result.thread};
+      if(!events.visible(thread))return false;
+
+      // A native writer pages differently from the shared projection. Only
+      // fetch earlier pages if the reader was actually looking above the tail.
+      keepView=cached&&historyKey(thread)===historyKey(summary);
+      resume=switching?view:keepView?saved:null;
+      if(resume?.firstTurn&&thread.turns?.length&&thread.id===summary?.id){
+        const target=opening;
+        // A new reply can move the first visible turn to the previous page.
+        // Only fresh cursors are allowed to retrieve it. Bound work on edits.
+        const goal=resume.visibleTurns+(resume.bottom?0:1);
+        while(hasEarlier(thread)&&thread.turns.length<goal&&
+            !thread.turns.some(turn=>turn.id===resume.firstTurn)){
+          let page;
+          try{page=await olderPage(rpc,thread)}catch(error){
+            if(keepView||accessDenied(error)||bridgeErrorCode(error)==='shared_profiles_changed')throw error;
+            break;
+          }
+          if(opening!==target||target.request!==request)return false;
+          if(revision!==target.writes||!page.older.length)break;
+          Object.assign(thread,page.changes);
+          thread.turns=page.older.concat(thread.turns);
+        }
+        if(opening!==target||target.request!==request)return false;
+      }
+      // A confirmed send can also overtake a later page. Commit the
+      // window only if the whole read still belongs to this revision.
+      if(deferTransition||revision===opening.writes)break;
     }
     if(sharedMode){
       rememberHint('owner:'+result.thread.id,result.thread.cageOwner);
       rememberHint('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
     }
-    const thread={...threadHead(summary||{}),...result.thread};
-    if(!events.visible(thread))return false;
-
-    // A native writer pages differently from the shared projection. Only
-    // fetch earlier pages if the reader was actually looking above the tail.
-    if(switching&&view?.firstTurn&&thread.id===summary?.id){
-      const target=opening;
-      while(hasEarlier(thread)&&thread.turns.length<view.visibleTurns&&
-          !thread.turns.some(turn=>turn.id===view.firstTurn)){
-        let page;
-        try{page=await olderPage(rpc,thread)}catch{break}
-        if(opening!==target||target.request!==request)return false;
-        if(!page.older.length)break;
-        Object.assign(thread,page.changes);
-        thread.turns=page.older.concat(thread.turns);
-      }
-      if(opening!==target||target.request!==request)return false;
-    }
     const anchor=preview.anchor();
     preview.cancel();
     preview.save(thread,ticket);
-    const keepView=cached&&thread.id===id&&historyKey(thread)===historyKey(summary);
-    const position=keepView&&!conversationViewport.following?$('#conversation').scrollTop:null;
+    const previous=keepView?state.active?.turns:null;
+    const position=keepView&&clipped&&!saved.bottom?saved.top:
+      keepView&&!conversationViewport.following?$('#conversation').scrollTop:null;
     const windowStart=keepView?state.turnWindow?.start:undefined;
+    const point=position!==null?(clipped?saved.point:readingAnchor()):null;
     rememberHistory(thread);
     const transition=deferTransition||draftKey!==threadDraftKey(thread);
     resetActiveThreadSync();
@@ -1683,12 +1758,23 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     syncComposerSubmitState();
     finishThreadOpening();
     $('#composer').inert=false;
-    renderHeader(switching);renderThreads();
-    if(!keepView||cached!==recentThreads.get(historyKey(thread))){
+    renderHeader(switching||!!summary&&!deferTransition&&summary.cwd===thread.cwd&&
+      !!summary.projectless===!!thread.projectless);renderThreads();
+    const same=keepView&&previous?.length===thread.turns?.length&&cached.data===recentThreads.get(historyKey(thread))?.data;
+    const added=keepView&&!same&&previous&&appendedTurns(previous,thread.turns||[]);
+    if(same||added){
+      const root=$('#conversation');
+      if(added)for(const turn of added)renderTurn(turn,root);
+      // The old pager was inert. Bind only the newly verified cursor.
+      root.querySelector('.load-older')?.remove();
+      const page=createTurnWindow(thread.turns,DEFAULT_TURN_PAGE_SIZE,windowStart);
+      state.turnWindow={...page,threadId:thread.id};
+      renderHistoryPager(root,thread,page);
+    }else{
       setActiveTurnId('');state.turnWindow=null;clearConversationRuntime();state.changes.clear();
       resetReviewState();closeComposerAutocomplete();
       if(thread.turns?.length){
-        const first=switching&&view?.firstTurn?thread.turns.findIndex(turn=>turn.id===view.firstTurn):-1;
+        const first=resume?.firstTurn?thread.turns.findIndex(turn=>turn.id===resume.firstTurn):-1;
         const start=first>=0?first:hasEarlier(thread)?undefined:view&&!view.bottom?view.windowStart:position!==null?windowStart:undefined;
         if(Number.isSafeInteger(start))state.turnWindow={threadId:thread.id,start};
         renderThread(thread);
@@ -1705,21 +1791,25 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     }
     if(anchor)preview.restore(anchor,state.items);
     else if(view&&!view.bottom)conversationViewport.restore(view.top);
-    else if(position!==null)conversationViewport.restore(position);
+    else if(position!==null)restoreReadingPosition(point,position);
     else scrollOpenedThreadToBottom();
-    // Keep the immediate reconciliation poll, but don't replay the exact
-    // settled snapshot we just rendered. A changed turn still wins.
+    // A settled memory hit needs only the regular poll. Changed turns still win.
     if(!foreignThread(thread)&&currentTurn?.status==='completed'&&thread.status?.type!=='active')
       activeThreadSyncSignature=JSON.stringify(currentTurn);
     preview.synced(performance.now()-readStart);
     const displayed=displayedReply(thread);
+    if(previous&&displayed&&!conversationViewport.following&&displayed!==displayedReply({turns:previous})&&
+       !previous.some(turn=>turn.id.replace(/^shared-/,'')===displayed&&turn.status==='completed'))showReplyHint(true);
     if(displayed&&!thread.cageLastReply)reading.observe(thread,{id:displayed});
     if(!activePane&&document.visibilityState==='visible'&&reading.read(thread,true,displayed))renderThreads();
-    refreshAttention();scheduleActiveThreadSync(0);void subscribeToLoadedThread(thread);return true}
+    refreshAttention();
+    scheduleActiveThreadSync(same&&thread.status?.type!=='active'?ACTIVE_THREAD_SYNC_IDLE_MS:0);
+    void subscribeToLoadedThread(thread);return true}
   catch(error){
     if(openingGeneration!==composerDraftId||(!deferTransition&&opening?.request!==request))return false;
     if(deferTransition){toast(error?.message||'Could not load side task');return false}
     if(summary&&state.active?.id!==summary.id&&state.active?.cageRoot!==(summary.cageRoot||summary.id))return false;
+    if(profilesChanged(error))return false;
     const denied=accessDenied(error);
     if(denied)dropDeniedHistory(id,summary);
     showThreadReadError(!denied&&(cached||preview.visible),()=>openThread(id,fallbackSummary,true,true,false,owner));
@@ -1802,6 +1892,7 @@ function restoreHistoryPrefix(restored){
   const nextStart=start?anchor:partial?Math.min(anchor,Math.max(0,thread.turns.length-DEFAULT_TURN_PAGE_SIZE)):0;
   const page=createTurnWindow(thread.turns,DEFAULT_TURN_PAGE_SIZE,nextStart);
   state.turnWindow={...page,threadId:thread.id};
+  rememberHistory(thread);
   prependTurns(root,prefix.slice(page.start));
   renderHistoryPager(root,thread,page);
   if(following)scrollOpenedThreadToBottom();
@@ -1819,11 +1910,11 @@ function prependTurns(root,turns){
   block.replaceWith(...block.childNodes);
   updateQuestionJump();
 }
-function renderHistoryPager(root,thread,page){
-  if(page.hiddenCount||hasEarlier(thread)){
+function renderHistoryPager(root,thread,page,earlier=hasEarlier(thread)){
+  if(page.hiddenCount||earlier){
     const more=createControl('button');
     more.className='load-older';more.type='button';
-    more.replaceChildren(t('Load earlier messages'),hasEarlier(thread)?'':ui` (${page.hiddenCount})`);
+    more.replaceChildren(t('Load earlier messages'),earlier?'':ui` (${page.hiddenCount})`);
     more.onclick=async()=>{
       if(page.hiddenCount)return renderThread(thread,DEFAULT_TURN_PAGE_SIZE);
       more.disabled=true;
@@ -1834,7 +1925,7 @@ function renderHistoryPager(root,thread,page){
     root.prepend(more);
   }
 }
-function renderThread(thread,loadMore=0){
+function renderThread(thread,loadMore=0,earlier=hasEarlier(thread)){
   const root=$('#conversation'),oldTop=root.scrollTop,oldHeight=root.scrollHeight;
   const keepPosition=loadMore||!conversationViewport.following;
   const turns=thread.turns||[];
@@ -1853,7 +1944,7 @@ function renderThread(thread,loadMore=0){
     syncTurnWorkingIndicator();
     if(!root.children.length)showEmpty();
   }
-  renderHistoryPager(root,thread,page);
+  renderHistoryPager(root,thread,page,earlier);
   if(keepPosition)conversationViewport.restore(oldTop+(loadMore?root.scrollHeight-oldHeight:0));
   else scrollOpenedThreadToBottom();
 }
@@ -2253,6 +2344,9 @@ function updateCatalog(detail){
   $('#settingsPlaceholderRows .extension-list')?.dispatchEvent(new CustomEvent('catalog-update',{detail}));
 }
 function onNotification(method,p){
+  if(p?.threadId&&/^(turn|item|thread)\//.test(method))pendingReads.invalidate(p.threadId);
+  if(opening&&p?.threadId&&p.threadId===state.active?.id&&!foreignThread(state.active)&&
+     (method==='turn/completed'||method==='turn/started'))opening.writes++;
   if(method==='host/cagePlugins/reviewed')return maybeNotifyTaskCompleted(p);
   if(method==='host/cagePlugins/changed'){void plugins.refresh(true);return}
   if(['thread/queue/changed','host/voice','host/files','host/migration','remoteControl/status/changed'].includes(method))return liveEvent(method,p);
@@ -3716,8 +3810,11 @@ async function runActiveThreadSync(){
           if(state.turnWindow?.start>=thread.turns.length)state.turnWindow=null;
           state.active=thread;
           preview.save(thread,ticket);
+          rememberHistory(thread);
           renderSharedHistory(thread);
           renderThread(thread);
+          if(!conversationViewport.following&&displayedReply(thread)&&displayedReply(thread)!==displayedReply(active))
+            showReplyHint(true);
           readVisibleReply();
         }
         if(current())state.active.cageWasRunning=thread.status.type==='active';
@@ -3730,7 +3827,9 @@ async function runActiveThreadSync(){
     nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;
     if(signature===activeThreadSyncSignature)return;
     activeThreadSyncSignature=signature;
+    const before=displayedReply(state.active);
     syncTurnSnapshot(turn,threadId);
+    if(!conversationViewport.following&&displayedReply(state.active)!==before)showReplyHint(true);
     readVisibleReply();
     if(turn.status!=='inProgress'){rememberHistory(state.active);preview.save(state.active,ticket)}
     if(turn.restartInterrupted||turn.staleLive){
@@ -3752,6 +3851,12 @@ async function runActiveThreadSync(){
 }
 function resizePrompt(persist=true){if(persist)saveDraft();const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
 const conversationViewport=globalThis.__cageEarlyHistory?.viewport||conversationScroll($('#conversation'),$('#backToLatest'));
+// Plugin records can arrive after a confirmed render and grow turns above
+// the last reply. Only readers already following the tail should move.
+new MutationObserver(records=>{
+  if(conversationViewport.following&&records.some(r=>r.target.classList?.contains('user-message-records')))
+    conversationViewport.update();
+}).observe($('#conversation'),{childList:true,subtree:true});
 function scrollBottom(){conversationViewport.update()}
 function scrollOpenedThreadToBottom(){conversationViewport.latest()}
 function escapeHtml(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4182,6 +4287,7 @@ function refreshLocalizedRuntime(){
 i18n.subscribe(refreshLocalizedRuntime);
 i18n.subscribe(renderAccountUsage);
 function readVisibleReply(){
+  if(conversationViewport.following)showReplyHint(false);
   const thread=state.active;
   if(thread&&viewingThread(thread)&&reading.read(thread,false,displayedReply(thread)))renderThreads();
 }
@@ -4264,7 +4370,7 @@ const previewOptions={
     else location.assign(threadAddress(location.href,{id,cageOwner:owner}));
   },
   invalidate(id){
-    recentThreads.clear();cachedUnits=0;
+    recentThreads.clear();pendingReads.clear();
     if(!id){location.reload();return}
     const matches=row=>row.id===id||row.cageRoot===id;
     const removed=state.threads.filter(matches);
@@ -4279,11 +4385,11 @@ const previewOptions={
 };
 let preview=globalThis.__cageEarlyHistory?.attach(previewOptions,renderThreads)||createHistoryPreview(previewOptions);
 async function clearHistoryCache(){
-  recentThreads.clear();cachedUnits=0;
+  recentThreads.clear();pendingReads.clear();
   await preview.clear();
 }
 $('#clearConversationCache').onclick=async()=>{
-  recentThreads.clear();cachedUnits=0;
+  recentThreads.clear();pendingReads.clear();
   await preview.clear(true);
 };
 async function boot(){
@@ -4362,7 +4468,7 @@ function switchWorker({config,bridge,summary,view,previous,newProject}){
   workspaceContextRequestGate.next();workspaceReads.clear();
   pendingThreadSubscriptions.clear();sidebarActiveTurns.clear();turnNotices=new TurnNotices();
   latestPlans.clear();interruptReceipts.clear();interruptedNotices.clear();
-  recentThreads.clear();cachedUnits=0;
+  recentThreads.clear();pendingReads.clear();
   sideFilesController?.abort();sideFilesRoot=null;
   setSidePanelOpen(false);setSidePanelView('launcher');$('#utilityTab').hidden=true;
   setBottomPanelOpen(false);bottomPanelLastView=null;

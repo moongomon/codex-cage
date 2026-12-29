@@ -52,7 +52,7 @@ async function loadApp(multiAccount,remoteProjects,scope){
     // Reloading an older tab must not replace the last deliberate choice.
     if(!profiles.some(row=>row.id===localStorage.getItem('cage:last')) ||
        (explicit && performance.getEntriesByType?.('navigation')?.[0]?.type==='navigate'))
-      localStorage.setItem('cage:last',current.id);
+      try{localStorage.setItem('cage:last',current.id)}catch{/* The URL still binds this tab. */}
     url.searchParams.set('account',current.id);
     history.replaceState(history.state,'',url);
     globalThis.__cageAccounts={profiles,current,revision,authScope:scope};

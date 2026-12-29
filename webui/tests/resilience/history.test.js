@@ -1022,3 +1022,95 @@ fault('new chat graph: interrupted account navigation leaves no stale project on
     }
   },{pairs:true});
 });
+
+import {RecentHistory,PendingReads,appendedTurns} from '../../public/recent-history.js';
+import {projectionRevision,ProjectionCache} from '../../projection-cache.js';
+
+generated('warm history retains only bounded complete display entries and never paging authority',
+  fc.array(fc.tuple(fc.integer({min:0,max:12}),fc.integer({min:0,max:90}),fc.boolean()),{minLength:1,maxLength:80}),ops=>{
+    const recent=new RecentHistory(4,850,500);
+    for(const [id,n,earlier] of ops){
+      const turns=Array.from({length:n},(_,i)=>({id:i}));
+      recent.save(id,turns,earlier);
+      const item=recent.get(id);
+      if(!n)check.equal(item,undefined);
+      else{
+        const trimmed=JSON.stringify(turns).length>500;
+        check.deepEqual(JSON.parse(item.data),trimmed?turns.slice(-20):turns);
+        check.equal(item.earlier,trimmed||earlier);
+        check.deepEqual(Object.keys(item).sort(),['data','earlier']);
+      }
+      check.ok(recent.units<=850&&recent.entries.size<=4);
+      check.equal(recent.units,[...recent.entries.values()].reduce((n,r)=>n+r.data.length,0));
+    }
+    recent.clear();
+    check.equal(recent.units,0);
+    check.equal(recent.entries.size,0);
+  });
+
+rules('warm history keeps a prefix only on a strict append',()=>{
+  const a={id:'a',text:'before'},b={id:'b'};
+  for(const next of [[],[a],[b],[b,a],[{...a,text:'after'},b]])check.equal(appendedTurns([a],next),null);
+  check.deepEqual(appendedTurns([a],[a,b]),[b]);
+});
+
+// A settled or invalidated read has no reuse authority. An old completion
+// cannot retire a new request. Writes and reconnects both revoke sharing.
+rules('pending history graph: read sharing, settlement, deadlines and invalidation',
+  ()=>traverse('empty',['empty','pending'],['open','expire','write','disconnect','success','failure'],async(trace,step)=>{
+    const reads=new PendingReads(),waiters=[];
+    const load=()=>{const d=Promise.withResolvers();waiters.push(d);return d.promise};
+    let active=null,state='empty',time=0;
+    for(const action of trace){
+      const from=state,old=active;
+      if(action==='open'||action==='expire'){
+        if(action==='expire')time+=3000;
+        active=reads.read('a',load,'thread',time);
+        if(from==='pending'&&action==='open')check.equal(active,old);
+        else check.notEqual(active,old);
+        state='pending';
+      }else{
+        if(action==='success'&&active){waiters.at(-1).resolve('ok');check.equal(await active,'ok')}
+        if(action==='failure'&&active){waiters.at(-1).reject(Error('lost'));await check.rejects(active,/lost/)}
+        if(action==='write'||action==='disconnect')reads.clear();
+        active=null;state='empty';
+      }
+      check.equal(reads.requests.size,state==='pending'?1:0);
+      step({action,from,to:state});
+    }
+    for(const d of waiters)d.resolve('retired');
+    if(active)await active;
+  },{pairs:true}));
+
+fault('late history replies cannot retire replacement reads or merge account identities',async()=>{
+  const reads=new PendingReads(),a=Promise.withResolvers(),b=Promise.withResolvers();
+  const old=reads.read('a',()=>a.promise,'thread',0);
+  const fresh=reads.read('a',()=>b.promise,'thread',3000);
+  reads.invalidate('unrelated');
+  a.resolve('old');check.equal(await old,'old');
+  check.equal(reads.read('a',check.fail,'thread',3010),fresh);
+  check.equal(await reads.read('b',async()=>'other','thread',3010),'other');
+  b.resolve('latest');check.equal(await fresh,'latest');
+  check.equal(reads.requests.size,0);
+});
+
+fault('worker restart, rollout replacement, active writer and missing storage invalidate a projection',()=>temporary(async dir=>{
+  const path=dir+'/example',thread={id:'t',path,status:{type:'notLoaded'}};
+  const version=()=>projectionRevision(dir,thread,'epoch');
+  check.equal(version(),undefined);
+  writeFileSync(path,'first');
+  const before=version();
+  check.ok(before);
+  check.notEqual(projectionRevision(dir,thread,'other'),before);
+  writeFileSync(path,'second');
+  check.notEqual(version(),before);
+  thread.status.type='active';
+  check.equal(version(),undefined);
+  const cache=new ProjectionCache(),viewer={},writer={};
+  for(let i=0;i<70;i++)cache.put(i,viewer,writer,{text:'x'.repeat(200)});
+  check.equal(cache.entries.size,16);
+  check.equal(cache.get(0,viewer,writer),undefined);
+  check.equal(cache.get(69,viewer,writer).text.length,200);
+  check.equal(cache.get(69,viewer,{}),undefined);
+  check.equal(cache.get(68,{},writer),undefined);
+}));

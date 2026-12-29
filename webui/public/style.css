@@ -1273,6 +1273,7 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
   .composer-left:has(+.composer-right #enqueue:not([hidden])) .model-trigger .chevron{display:none}
 }
 
+.conversation .history-load-error:not(:only-child){position:sticky;bottom:0;z-index:2;padding:8px 12px;background:var(--bg)}
 .history-load-error{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
 #composer[inert]{opacity:.6}
 .tool-field:not([hidden]){display:flex;flex-direction:column;gap:5px;min-width:0}
@@ -1552,7 +1553,7 @@ data.ui-value,time.ui-value{font-weight:550;font-variant-numeric:tabular-nums}
 #conversationCacheStats{display:flex;flex-wrap:wrap;gap:4px 16px;font-variant-numeric:tabular-nums;margin-top:8px}
 .history-cache-settings .cage-action{flex-shrink:0}
 .thread-item[data-preview]{opacity:.78}
-.history-preview .preview-status{position:sticky;top:0;z-index:1;text-align:center;font-size:12px;padding:6px;background:var(--bg);color:var(--muted)}
+.conversation .preview-status{position:sticky;top:0;z-index:1;width:fit-content;max-width:100%;margin:0 auto -24px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:12px;font-size:12px;padding:0 10px;background:var(--bg);color:var(--muted);pointer-events:none}
 .history-preview .preview-table{overflow-x:auto}
 .history-preview .user-bubble{white-space:pre-wrap;overflow-wrap:anywhere}
 .history-preview .assistant-turn{display:block}

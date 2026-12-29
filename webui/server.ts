@@ -1,3 +1,4 @@
+import {projectionRevision} from './projection-cache.js';
 import {supervisorId} from './public/message-source.js';
 import {GoalLimits} from './goal-limits.js';
 import {Redaction,ProviderTurns} from './redaction.js';
@@ -208,11 +209,13 @@ const accountLoader = createAccountIdentityLoader(async (refresh) => {
   return resolveAccountIdentity(account);
 });
 
+let projectionEpoch="";
 function startCodex() {
   if (shuttingDown) return;
   if (codex && codex.exitCode === null) return;
   syncProtection();
   serverStartedAt = Date.now();
+  projectionEpoch=crypto.randomUUID();
   const stationConfig="mcp_servers.cage_station={command="+JSON.stringify(process.execPath)+",args="+JSON.stringify([join(appRoot,"station-stdio.js"),station?.socket])+"}";
   const child = spawn("codex", [...localOnlyFlags,...plugins.nativeFlags(),...redaction.gate?.flags??[],"-c",stationConfig,"app-server", "--stdio", "-c", "features.default_mode_request_user_input=true"], {
     cwd: defaultCwd,
@@ -901,6 +904,8 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket, internal
         : ['plugin/installed','plugin/list','plugin/read'].includes(message.method)?pluginView(await request(message.method,params))
         : message.method==='thread/prepareApprovedPlan'?await request(message.method,{threadId:params.threadId,markdown:params.markdown})
         : message.method==='host/aside'?await temporary.change(params)
+        : message.method==='thread/read'&&params.cageProjection===true
+          ? await request('thread/read',{threadId:params.threadId,includeTurns:false})
         : message.method==='thread/read'&&params.cageRecent===true ? await recentThread(request,params.threadId)
         : legacyMethods.includes(message.method) ? await plugins.legacy(message.method,params)
         : message.method === 'host/thread/import' ? await importThread(params.threadId,codexSessionsRoot,request,turnQueue)
@@ -932,6 +937,9 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket, internal
         ? await readLiveThread(params.threadId)
         : goalLimits&&message.method.startsWith('thread/goal/')?await goalLimits.rpc(message.method,params)
         : await request(message.method, ['turn/start','turn/steer'].includes(message.method)?{...params,cageCapture:true}:params);
+      if(worker&&message.method==='thread/read'&&params.cageProjection===true&&!redaction.route&&
+         !params.includeTurns&&result.thread?.id===params.threadId)
+        result.cageProjectionRevision=projectionRevision(codexSessionsRoot,result.thread,projectionEpoch);
       if(message.method==='host/queue'&&params.action==='list'&&supervisor?.active?.(params.threadId))
         result.supervised=true;
       if (message.method === "model/list") await addModelLimits(result.data, resolve(codexSessionsRoot, "../models_cache.json"));
