@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "retitle": "thread-sidebar server-security shared-conversations",
     "supervisor": "supervisor auto-continue",
     "redaction": "redaction",
     "rooms": "rooms rooms-project rooms-patches",
@@ -24,7 +25,7 @@ UNITS = {
     "goals": "goals auto-continue server-security shared-conversations",
     "working": "turn-clock working-indicator live-session-service i18n",
     "accounts": "auto-continue account-enrollment account-sort native-remote account-hub account-health quota-history profile-security profile-service station-account station-mcp",
-    "history": "protocol-ui thread-import shared-conversations shared-activity history-mcp history-reader turn-working",
+    "history": "thread-sidebar protocol-ui thread-import shared-conversations shared-activity history-mcp history-reader turn-working",
     "queue": "native-records turn-queue turn-working",
     "drafts": "turn-working",
     "files": "delivery-archive file-streams file-search file-service folders image-service",
@@ -39,13 +40,14 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "retitle": "retitle thread-sidebar",
     "supervisor": "supervisor",
     "redaction": "redaction",
     "rooms": "rooms rooms-native rooms-config-refresh",
     "memory": "memory-learning memory-center cage-plugins memory-plugin",
     "models": "model-options model-send annotations",
     "bridge": "migration protocol-ui history-reader",
-    "ui": "usability panel-resize controls dialog-loading ui-pages",
+    "ui": "usability panel-resize controls dialog-loading ui-pages thread-sidebar",
     "auth": "usability",
     "browser": "browser-tools",
     "session": "conversation-controls command-tools realtime session-tools",
@@ -56,7 +58,7 @@ BROWSERS = {
     "goals": "goals",
     "working": "working-indicator",
     "accounts": "auto-continue native-remote enroll",
-    "history": "history-drafts questions conversation-cache cache-storage",
+    "history": "thread-sidebar history-drafts questions conversation-cache cache-storage",
     "drafts": "attachments history-drafts file-download composer-submit-state",
     "queue": "native-records history-drafts questions",
     "files": "file-streams file-download history-drafts image-gestures",
@@ -191,12 +193,15 @@ EXTRA = {
     "drafts": "drafts",
     "attachments": "drafts",
     "attachment-uploads": "drafts",
+    "thread-sidebar": "history",
+    "thread-manager": "history",
     "shortcuts": "session",
     "compaction-usage": "session working",
     "goal-limits": "goals",
     "conversation-scroll": "drafts history",
     "folder-service": "files git",
     "thread-import": "history",
+    "thread-retitle": "retitle",
     "thread-projects": "history files",
     "preview": "browser files",
     "project-service": "git",
@@ -236,6 +241,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "retitle": ("retitle", "renamed(row,name)", "applythreadsummaries", "thread/name/updated"),
     "redaction": ("redaction", "sendraw", "respond(message", "optimisticuser", "claimoptimisticuser"),
     "rooms": ("activepane", "conversationpane", "restorepane"),
     "memory": ("plugins.nativeturn", "cageplugins", "memorythreads", "pluginguard", "remembercommand", "/remember", "host/memory", "memorycenter", "memory-center", "memory center"),
@@ -340,6 +346,10 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path in ("webui/server.ts", "webui/thread-titles.js", "webui/public/thread-manager.js",
+                    "webui/public/thread-sidebar.js", "webui/public/thread-sidebar.css",
+                    "webui/shared-conversations.js", "webui/temporary-threads.js", "webui/server-security.js"):
+            scopes.add("retitle")
         if path.startswith(("webui/plugins/supervisor/", "webui/tests/supervisor", "webui/tests/resilience/supervisor")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
             "webui/public/browser-plugins.js", "webui/server.ts", "webui/temporary-threads.js",
@@ -442,7 +452,7 @@ def plan(paths, scopes, level="related", *, ci=False):
                 scopes.update(("goals", "supervisor"))
             elif feature == "attachments":
                 scopes.add("drafts")
-            elif feature == "conversation-cache":
+            elif feature in ("conversation-cache", "thread-sidebar"):
                 scopes.add("history")
             elif feature in UNITS:
                 scopes.add(feature)
@@ -536,6 +546,7 @@ def plan(paths, scopes, level="related", *, ci=False):
     if "drafts" in scopes:
         resilience.add("./tests/resilience/attachments.test.js")
     if "history" in scopes:
+        resilience.add("./tests/resilience/thread-sidebar.test.js")
         resilience.add("./tests/resilience/conversation-cache.test.js")
     if "rooms" in scopes:
         resilience.update(("./tests/resilience/rooms-config.test.js", "./tests/resilience/rooms-uncertain.test.js"))

@@ -76,7 +76,7 @@ export function userQuestions(questions,submit){
   return card;
 }
 
-export function threadActions({rpc,threadAction,turnActions,state,mark,unread,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
+export function threadActions({rpc,threadAction,archiveRestored,archiveChanged:onArchive,turnActions,state,mark,unread,group,changeProject,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask,titleOf}){
   const pinKey=accounts?.current.shared?'cage:shared-pins':preferenceKey('cage-pins');
   const pins=new Set(JSON.parse(localStorage.getItem(pinKey)||'[]'));
   if(accounts?.current.shared && !localStorage.getItem(pinKey)){
@@ -109,7 +109,7 @@ export function threadActions({rpc,threadAction,turnActions,state,mark,unread,gr
     catch(error){pending.textContent=error.message;pending.className='tool-error';return}
     if(ticket!==viewVersion||!dialog.open)return;
     const items=[...previous,...result.data.map(thread=>button(ui`恢复 ${titleOf(thread)}`,async()=>{
-      await threadAction(thread,'thread/unarchive');close();await refreshThreadList();
+      await threadAction(thread,'thread/unarchive');close();archiveRestored?.(thread);await refreshThreadList();
     }))];
     const top=pending.parentElement.scrollTop;
     show(items.length?'已归档':'没有已归档的会话',result.nextCursor?[...items,button('更多',()=>archived(result.nextCursor,items))]:items,true);
@@ -133,7 +133,7 @@ export function threadActions({rpc,threadAction,turnActions,state,mark,unread,gr
   }
   async function archive(thread){
     await threadAction(thread,'thread/archive');
-    close();removeThread(thread);
+    close();removeThread(thread);onArchive?.(thread);
     if(state.active?.id===thread.id)startNewTask(true);
     await refreshThreadList();
   }

@@ -20,6 +20,7 @@ import {modelPreferences} from './model-params.js';
 import {openModelOptions} from './model-options.js';
 import {side,recap,temporaryChat} from './aside.js';
 import {showRecords} from './thread-records.js';
+import {threadManager} from './thread-manager.js';
 import {threadGroups} from './thread-groups.js';
 import {browserReading,readingPrefix} from './browser-reading.js';
 import {threadEvents} from './thread-events.js';
@@ -1133,10 +1134,13 @@ async function useSelectedFolder(){
 }
 $('#folderDialog').addEventListener('close',()=>clearTimeout(folderTimer));
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
-function titleOf(thread){return attachmentSummary(thread.name||thread.preview||t('Untitled task')).replace(/\s+/g,' ').trim().slice(0,110)}
+function titleOf(thread,{fullName=false}={}){
+  const text=attachmentSummary(thread.name||thread.preview||t('Untitled task')).replace(/\s+/g,' ').trim();
+  return fullName&&thread.name?text:text.slice(0,110);
+}
 function shortPath(path=''){const home=state.config.home;return home&&path.startsWith(home)?'~'+path.slice(home.length):path}
-function sidebarProjectKey(thread={}){return thread.projectless||!thread.cwd?'__tasks__':String(thread.cwd).replace(/\/+$/,'')}
-function sidebarProjectName(key){if(key==='__tasks__')return'Tasks';if(key===state.config.home)return'Home';return key.split('/').filter(Boolean).at(-1)||key}
+function sidebarProjectKey(thread={}){return thread.projectless||!thread.cwd?'__tasks__':(String(thread.cwd).replace(/\/+$/,'')||'/')}
+function sidebarProjectName(key){if(key==='__tasks__')return'Tasks';if(key===state.config.home)return'Home';return key.split(/[\\/]/).filter(Boolean).at(-1)||key}
 function currentSidebarProjectKey(){if(state.projectless)return'__tasks__';return String(state.active?.cwd||state.workspaceContext?.cwd||$('#projectPath').textContent||'').replace(/^~/,state.config.home).replace(/\/+$/,'')}
 function saveSidebarProjectExpansion(){preferences.setItem(SIDEBAR_PROJECT_EXPANSION_KEY,JSON.stringify(sidebarProjectExpansion))}
 function removeThread(thread){
@@ -1147,29 +1151,29 @@ function removeThread(thread){
   state.threads=state.threads.filter(item=>item.id!==thread.id);
   renderThreads();
 }
-function threadAction(thread,method,params={}){
+function threadAction(thread,method,params={},signal){
   const threadId=thread.id;
   return foreignThread(thread)
-    ?rpc('cage/action',{owner:thread.cageOwner,threadId,method,...params})
-    :rpc(method,{threadId,...params});
+    ?rpc('cage/action',{owner:thread.cageOwner,threadId,method,...params},signal)
+    :rpc(method,{threadId,...params},signal);
 }
 async function deleteThread(thread){
   if(!thread?.id)return;
   const title=titleOf(thread);
   if(!confirm(t('Delete “{title}”? This permanently deletes the thread and its descendants.',{title})))return;
   try{
-    await threadAction(thread,'thread/delete');
+    await threadAction(thread,'thread/delete',{},AbortSignal.timeout?.(30000));
     const wasActive=state.active?.id===thread.id;
     drafts.write(threadDraftKey(thread),null);
     removeThread(thread);
     await refreshThreadList();
     if(wasActive&&state.active?.id===thread.id)startNewTask(true,true);else renderThreads();
-    toast(t('Thread deleted'));
+    toast(t('Thread deleted'));return true;
   }catch(error){console.error('Could not delete thread',error);toast(uiList([t('Could not delete thread'),error.message]))}
 }
 function syncThreadWorkingRow(row,status){
   // Cached sidebar entries only have a title until the live list arrives.
-  if(!row||row.hasAttribute('data-preview'))return;
+  if(!row||row.hasAttribute('data-preview')||row.classList.contains('thread-archived'))return;
   const waiting=status?.activeFlags?.some(flag=>flag==='waitingOnApproval'||flag==='waitingOnUserInput');
   const working=status?.type==='active'&&!waiting;
   row.querySelector('.thread-working-spinner').hidden=!working;
@@ -1232,94 +1236,116 @@ function noteReply(thread,turn){
   if(reading.observe(thread,reply,{live:true,viewing:viewingThread(thread)}))renderThreads();
 }
 const events=threadEvents({state,foreign:foreignThread,refresh:refreshThreadsSoon,remove:removeThread,
-  leave:()=>{saveDraft();startNewTask(true,true)},archiveChanged:()=>actions.archiveChanged()});
+  leave:()=>{saveDraft();startNewTask(true,true)},archiveChanged:()=>{actions.archiveChanged();sidebar.invalidate()}});
 const grouping=threadGroups({
   key:preferenceKey('thread-groups',sharedMode?'shared-workspace':accounts?.current.id),
   render:renderThreads,title:titleOf,threads:()=>state.threads,toast
 });
-const actions=threadActions({rpc,threadAction,turnActions,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask:replace=>startNewTask(replace,true),titleOf});
+const actions=threadActions({rpc,threadAction,archiveRestored:thread=>sidebar.archiveRestored(thread),archiveChanged:thread=>sidebar.archived(thread),turnActions,state,unread:reading.unread,mark:thread=>{reading.toggle(thread);renderThreads()},group:grouping.open,changeProject:openFolderPicker,removeThread,renderThreads,renderHeader,refreshThreadList,openThread,startNewTask:replace=>startNewTask(replace,true),titleOf});
 let searchGeneration=0;
 $('#threadSearch').addEventListener('input',()=>{searchGeneration++;$('#threadHits')?.remove()});
+const sidebar=threadManager({
+  list:$('#threadList'),i18n,scope:preferenceKey('thread-sidebar',sharedMode?'shared-workspace':accounts?.current.id),
+  shared:sharedMode,state,groups:grouping.store,pins:actions.pins,current:currentSidebarProjectKey,
+  project:sidebarProjectKey,projectName:sidebarProjectName,shortPath,titleOf,
+  expansion:sidebarProjectExpansion,saveExpansion:saveSidebarProjectExpansion,renderRow:renderThreadRow,
+  render:renderThreads,reading,activeRows:all=>(all?state.threads:historyPages.rows(state.threads)).filter(events.visible),
+  historyControls:(list,search)=>historyPages.controls(list,()=>state.threads,search),
+  renamed(row,name){
+    for(const thread of [...state.threads,state.active]){
+      if(thread?.id===row.id&&thread.cageOwner===row.cageOwner&&
+         (thread.name||null)===(row.name||null))thread.name=name;
+    }
+    if(state.active?.id===row.id)$('#threadTitle').textContent=titleOf(state.active);
+    renderThreads();
+  },
+  perform:(thread,method)=>threadAction(thread,method,{},AbortSignal.timeout?.(30000)),rpc,removed(thread){
+    if(state.active?.id===thread.id){saveDraft();startNewTask(true,true)}
+    removeThread(thread);
+  },
+  restored(thread){
+    if(!foreignThread(thread))events.notify('thread/unarchived',{threadId:thread.id});
+  },
+  purge:deleteThread,refresh:refreshThreadList,toast
+});
 function renderThreads(){
-  const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;list.innerHTML='';
-  for(const thread of historyPages.rows(state.threads).filter(events.visible)){const key=grouping.store.group(thread)?.id||sidebarProjectKey(thread),group=groups.get(key)||{key,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
-  const currentKey=currentSidebarProjectKey(),ordered=[...groups.values()].sort((a,b)=>grouping.store.rank(a.key)-grouping.store.rank(b.key)||(a.key===currentKey?-1:b.key===currentKey?1:b.recency-a.recency));
-  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey||!!grouping.store.name(group.key)),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=createControl('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=grouping.store.name(group.key)||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(grouping.store.name(group.key)||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.inert=!expanded;threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.inert=!next;threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads.sort((a,b)=>Number(actions.pins.has(b.cageRoot||b.id))-Number(actions.pins.has(a.cageRoot||a.id))||grouping.store.position(a)-grouping.store.position(b))){const row=document.createElement('div');row.className='thread-item'+(!activePane&&state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;
-      if(reading.unread(thread)){
-        row.classList.add('thread-unread');
-        row.setAttribute('aria-description',t('Unread'));
-      }
-      row.title=[titleOf(thread),shortPath(thread.cwd),thread.gitInfo?.branch,thread.searchSnippet].filter(Boolean).join(' — ');const name=createControl('button');name.type='button';if(!activePane&&state.active?.id===thread.id)name.setAttribute('aria-current','page');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const remove=createControl('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=createControl('button');
-    more.type='button';more.className='thread-delete thread-options';more.innerHTML=codexIcon('ellipsis');more.setAttribute('aria-label','会话选项 '+titleOf(thread));more.title='会话选项';
-    more.onclick=e=>{e.stopPropagation();actions.menu(thread)};
-    row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
-    if(actions.pins.has(thread.cageRoot||thread.id))name.insertAdjacentHTML('afterbegin',codexIcon('pin','inline-mark'));
-    row.append(spinner,name);
-    const writer=threadWriter(thread);
-    if(writer){
-      const badge=uiValue(writer);
-      badge.classList.add('thread-writer');
-      badge.title=t('Last worked on by {account}',{account:writer});
-      meta.append(badge);
-    }
-    const updated=threadUpdatedAt(thread);
-    if(updated){
-      const time=uiValue(updated.date,updated.label);
-      time.title=t('Last updated {time}',{time:updated.date.toLocaleString()});
-      time.setAttribute('aria-label',time.title);
-      meta.append(time);
-    }
-    if(meta.childElementCount){
-      meta.id='thread-meta-'+thread.id;
-      name.setAttribute('aria-describedby',meta.id);
-      row.append(meta);
-    }
-    row.append(more);
-    const target=threadWriterProfile(thread);
-    if(target){
-      const visit=createControl('button');
-      visit.type='button';
-      visit.className='thread-open-writer';
-      visit.title=t('Open as target user. Left-click for a new tab, right-click for this tab.');
-      visit.setAttribute('aria-label',t('Open as target user'));
-      visit.setAttribute('aria-describedby',meta.id);
-      visit.innerHTML=codexIcon('userArrowRight');
-      visit.onclick=event=>{
-        event.stopPropagation();
-        switcher.openWriterTab(target,thread);
-      };
-      visit.oncontextmenu=event=>{
+  sidebar.draw($('#threadSearch').value.trim().toLowerCase(),()=>preview.append(state.threads));
+}
+function renderThreadRow(thread,q){
+  const row=document.createElement('div');row.className='thread-item'+(!activePane&&state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;
+  if(reading.unread(thread)){
+    row.classList.add('thread-unread');
+    row.setAttribute('aria-description',t('Unread'));
+  }
+  row.title=[titleOf(thread),shortPath(thread.cwd),thread.gitInfo?.branch,thread.searchSnippet].filter(Boolean).join(' — ');const name=createControl('button');name.type='button';if(!activePane&&state.active?.id===thread.id)name.setAttribute('aria-current','page');name.className='thread-name';name.textContent=titleOf(thread,{fullName:true});const meta=document.createElement('span');meta.className='thread-meta';const remove=createControl('button');remove.type='button';remove.className='thread-delete';remove.title=t('Move to trash');remove.setAttribute('aria-label',t('Move “{title}” to trash',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();void sidebar.trash(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');const more=createControl('button');
+  more.type='button';more.className='thread-delete thread-options';more.innerHTML=codexIcon('ellipsis');more.setAttribute('aria-label',t('Chat options for “{title}”',{title:titleOf(thread)}));more.title=t('Chat options');
+  more.onclick=e=>{e.stopPropagation();actions.menu(thread)};
+  row.oncontextmenu=e=>{e.preventDefault();actions.menu(thread)};
+  if(actions.pins.has(thread.cageRoot||thread.id))name.insertAdjacentHTML('afterbegin',codexIcon('pin','inline-mark'));
+  row.append(spinner,name);
+  const writer=threadWriter(thread);
+  if(writer){
+    const badge=uiValue(writer);
+    badge.classList.add('thread-writer');
+    badge.title=t('Last worked on by {account}',{account:writer});
+    meta.append(badge);
+  }
+  const updated=threadUpdatedAt(thread);
+  if(updated){
+    const time=uiValue(updated.date,updated.label);
+    time.title=t('Last updated {time}',{time:updated.date.toLocaleString()});
+    time.setAttribute('aria-label',time.title);
+    meta.append(time);
+  }
+  if(meta.childElementCount){
+    meta.id='thread-meta-'+thread.id;
+    name.setAttribute('aria-describedby',meta.id);
+    row.append(meta);
+  }
+  row.append(more);
+  const target=threadWriterProfile(thread);
+  if(target){
+    const visit=createControl('button');
+    visit.type='button';
+    visit.className='thread-open-writer';
+    visit.title=t('Open as target user. Left-click for a new tab, right-click for this tab.');
+    visit.setAttribute('aria-label',t('Open as target user'));
+    visit.setAttribute('aria-describedby',meta.id);
+    visit.innerHTML=codexIcon('userArrowRight');
+    visit.onclick=event=>{
+      event.stopPropagation();
+      switcher.openWriterTab(target,thread);
+    };
+    visit.oncontextmenu=event=>{
+      event.preventDefault();
+      event.stopPropagation();
+      if(target.id===accounts.current.id)void open();
+      else switcher.openAsWriter(target,thread);
+    };
+    row.append(visit);
+    if(thread.cageShared&&accounts.current.shared){
+      const best=createControl('button');
+      best.type='button';
+      best.className='thread-open-quota';
+      best.title=t('Open as the user with the most quota. Left-click for a new tab, right-click for this tab.');
+      best.setAttribute('aria-label',t('Open as the user with the most quota'));
+      best.setAttribute('aria-describedby',meta.id);
+      best.innerHTML=codexIcon('userZap');
+      best.onclick=best.oncontextmenu=event=>{
         event.preventDefault();
         event.stopPropagation();
-        if(target.id===accounts.current.id)void open();
-        else switcher.openAsWriter(target,thread);
+        void switcher.openHighestQuota(thread,event.type==='click',open);
       };
-      row.append(visit);
-      if(thread.cageShared&&accounts.current.shared){
-        const best=createControl('button');
-        best.type='button';
-        best.className='thread-open-quota';
-        best.title=t('Open as the user with the most quota. Left-click for a new tab, right-click for this tab.');
-        best.setAttribute('aria-label',t('Open as the user with the most quota'));
-        best.setAttribute('aria-describedby',meta.id);
-        best.innerHTML=codexIcon('userZap');
-        best.onclick=best.oncontextmenu=event=>{
-          event.preventDefault();
-          event.stopPropagation();
-          void switcher.openHighestQuota(thread,event.type==='click',open);
-        };
-        row.append(best);
-      }
+      row.append(best);
     }
-    row.append(remove);syncThreadWorkingRow(row,thread.status);const open=async()=>{
-      const generation=searchGeneration;
-      if(!await openThread(thread.id,thread)||!q||generation!==searchGeneration)return;
-      if($('#threadSearch').value&&$('#threadSearch').value.trim().toLowerCase()!==q)return;
-      await locateMatches(state.active,q);
-    };row.onclick=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
-  if(!q)preview.append(state.threads);
-  historyPages.controls(list,()=>state.threads);
-  if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
+  }
+  row.append(remove);syncThreadWorkingRow(row,thread.status);const open=async()=>{
+    const generation=searchGeneration;
+    if(!await openThread(thread.id,thread)||!q||generation!==searchGeneration)return;
+    if($('#threadSearch').value&&$('#threadSearch').value.trim().toLowerCase()!==q)return;
+    await locateMatches(state.active,q);
+  };row.onclick=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete,.thread-open-writer,.thread-open-quota'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};
+  return row;
 }
 const pendingOlder=new WeakMap();
 function fetchOlder(thread){
@@ -2324,7 +2350,7 @@ const shortcuts={
   fork:['从这里新开对话',()=>conversationAction(actions.fork)],
   rename:['重命名当前会话',()=>conversationAction(actions.rename)],
   archive:['归档当前会话',()=>conversationAction(thread=>confirm('归档「'+titleOf(thread)+'」？')&&actions.archive(thread))],
-  delete:['删除当前会话',()=>conversationAction(deleteThread)],
+  delete:[t('Move to trash'),()=>conversationAction(sidebar.trash)],
   permissions:['选择权限模式',openPermissionMenu],
   theme:['主题和字号',()=>openSettings('appearance')],
   export:['导出对话',()=>withConversation(exportConversation)],
@@ -3137,7 +3163,10 @@ function applyThreadSummaries(threads){threads=threads.filter(events.visible);
     const viewing=viewingThread(thread)&&displayedReply(state.active)===thread.cageLastReply?.id;
     reading.observe(thread,thread.cageLastReply,{viewing});
   }
-  const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus,cwd}=state.active;Object.assign(state.active,summary,{turns});if(cwd!==summary.cwd&&summary.cwd)renderHeader();
+  const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus,cwd,name}=state.active;
+    Object.assign(state.active,summary,{turns});
+    if(cwd!==summary.cwd&&summary.cwd)renderHeader();
+    else if(name!==state.active.name)$('#threadTitle').textContent=titleOf(state.active);
     if(foreignThread(summary)&&previousStatus?.type==='active')state.active.cageWasRunning=true;
     if(previousStatus?.type==='notLoaded')void subscribeToLoadedThread(summary);if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
 function scheduleThreadListRefresh(delay=THREAD_LIST_POLL_MS){clearTimeout(threadListTimer);threadListTimer=setTimeout(refreshThreadList,document.visibilityState==='hidden'?Math.max(delay,8000):delay)}

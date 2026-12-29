@@ -75,6 +75,7 @@ await withPanel((method,params)=>{
   await page.locator('#settingsDialog [aria-label=对话字号]').selectOption('20');
   await section('keyboard-shortcuts');
   assert(await page.isVisible('#shortcutOptions input:first-of-type >> nth=0'));
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
   await section('skills-settings');
   await page.getByRole('button',{name:'新建技能'}).click();
   await page.fill('.extension-list textarea','还没有保存的修改');
@@ -199,7 +200,14 @@ await withPanel((method,params,thread)=>{
   }
 },async(page,calls)=>{
   await page.fill('#prompt','unsent');
-  await page.locator('[aria-label^="会话选项"]').first().click();
+  const options=page.locator('.thread-item[data-id="one"] .thread-options');
+  for(const [locale,label,title] of [['en','Chat options for “Demo”','Chat options'],['zh-CN','会话选项 “Demo”','会话选项']]){
+    await page.selectOption('#languageSelect',locale,{force:true});
+    await options.waitFor({state:'attached'});
+    assert.equal(await options.getAttribute('aria-label'),label);
+    assert.equal(await options.getAttribute('title'),title);
+  }
+  await options.click();
   await page.getByRole('button',{name:'更换项目'}).click();
   await page.fill('#folderPathInput',moved);
   await page.click('#folderGo');

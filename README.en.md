@@ -20,6 +20,12 @@ In the permissions menu, enable **Only this conversation**, then choose a Codex 
 
 Retry or remove a failed attachment individually. Sending and queueing wait until every upload is resolved. After reloading, select unfinished files again. For static PNG and JPEG images over 2048 pixels on the long edge, the browser uses a proportionally resized copy only if it saves bytes. Switch back to the original in the same draft. Each uploaded version is limited to 25 MiB. Text-only models receive file paths. Image-capable models can also receive Codex image inputs, subject to privacy masking.
 
+In the mobile sidebar, chat titles use the full row and wrap as needed. Action buttons are grouped on the right below the title.
+
+With **Manual order** selected, six-dot handles stay visible on desktop and mobile. Drag the handle to the left of a movable chat or to the right of a movable group to reorder it. You can also focus the handle and press the up or down arrow key. Chats stay within their group and pinned or unpinned section.
+
+Use **Chat view** to choose a workspace view, workspace tree or single list, then select a sort order and archive filter. **Manage chats** searches loaded chats and supports bulk archive, restore, group moves and read or unread status. Running chats are excluded. Moving a chat to Trash archives it. Only the trash label lives in this browser. You can still restore from Archived sessions after clearing browser data. Trash never empties automatically. Permanent deletion requires individual confirmation in Trash. The related chat count covers loaded records only.
+
 Use `/goal` to set an objective. Alongside the native Codex token budget, compatible workers can limit active time (1 to 10080 minutes) and new turns (1 to 256). Leave either field blank for no limit. Pausing freezes the timer. Resuming and automatic account switches preserve the remaining allowance. The worker requests a pause using native events and periodic checks. The current turn can finish and delayed events may cause an overrun. After `/compact`, the before and after context token counts appear only when the worker supplies matching compaction and usage events for that turn.
 
 Select the microphone or `/voice` to append speech to your draft without sending it. Sending text, restoring a draft, or switching chats stops dictation and discards late results.
@@ -27,6 +33,8 @@ Select the microphone or `/voice` to append speech to your draft without sending
 When the button says **Start local dictation**, the browser records audio and the [Cage host](ops/dictation/README.en.md) transcribes it. Allow microphone access, speak, then pause for about 1.5 seconds or select the microphone again. Each recording lasts up to 60 seconds. Select the microphone during transcription to discard the result. The host does not save recordings or fall back to an external service. Sites without local dictation use browser recognition, which may require an online service.
 
 After the first text message is accepted in a new web chat, the workstation uses the same account and selected model to generate a short title in a read-only temporary thread. This uses one additional model request. Manual names take precedence. If generation fails, the message preview stays visible.
+
+In the sidebar, open **Manage chats**, select idle, unarchived chats and choose **Regenerate titles**. Each chat’s workstation uses one model request in a temporary read-only chat to suggest a title from user text and final replies in up to eight recent local turns. Compare each suggestion with the original, uncheck any you want to keep as they are, then choose **Apply titles**. Closing the preview leaves titles untouched. **Stop generating** skips chats that have yet to start. If a save is unconfirmed, refresh and check the list before retrying.
 
 Side task starts and results appear in the main conversation’s activity. Completion alerts follow the main turn, so a child can finish while the main turn keeps working. You can still check each child’s status and pending approvals.
 

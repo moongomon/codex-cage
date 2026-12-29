@@ -21,7 +21,7 @@ export function groupStore(storage,key){
     install(next);
   }
   try{reload()}catch{/* Malformed storage must not stop the rest of the sidebar. */}
-  function change(action,{id,name,threadId,delta}={}){
+  function change(action,{id,name,threadId,threadIds,delta}={}){
     reload();
     const next=groups.map(g=>({...g,ids:g.ids.slice()}));
     const group=next.find(g=>g.id===id);
@@ -34,10 +34,13 @@ export function groupStore(storage,key){
       id='group:'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
       next.push({id,name,ids:[]});
     }else if(action==='move'){
-      if(typeof threadId!=='string'||!threadId||(!group&&id!==null))throw Error('无效的会话或分组');
-      if(members.get(threadId)?.group.id===id)return;
-      for(const g of next)g.ids=g.ids.filter(t=>t!==threadId);
-      group?.ids.push(threadId);
+      const ids=threadIds??[threadId];
+      if(!Array.isArray(ids)||ids.some(t=>typeof t!=='string'||!t)||(!group&&id!==null))throw Error('无效的会话或分组');
+      // Install the whole batch in one write, preserving existing destinations.
+      const moving=new Set(ids.filter(t=>(members.get(t)?.group.id??null)!==id));
+      if(!moving.size)return;
+      for(const g of next)g.ids=g.ids.filter(t=>!moving.has(t));
+      group?.ids.push(...moving);
     }else if(!group)throw Error('分组已变化，请重新打开');
     else if(action==='remove')next.splice(next.indexOf(group),1);
     else if(action==='rename')group.name=name;

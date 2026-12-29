@@ -42,7 +42,9 @@ export function nativeShape(method,p){
     only(p,'threadId lastTurnId beforeTurnId deferGoalContinuation cwd model serviceTier config permissions approvalPolicy approvalsReviewer sandbox sessionStartSource ephemeral dynamicTools baseInstructions developerInstructions personality excludeTurns persistExtendedHistory experimentalRawEvents experimentalPredictionMode');
     if(method!=='thread/fork')requireSafe(!['lastTurnId','beforeTurnId','deferGoalContinuation'].some(k=>Object.hasOwn(p,k)));
     if(p.config!=null){
-      only(p.config,'model_context_window project_doc_max_bytes web_search features.multi_agent features.shell_tool features.skills features.hooks features.apps mcp_servers');
+      only(p.config,'model_context_window project_doc_max_bytes web_search features.multi_agent features.shell_tool features.skills features.hooks features.apps features.view_image features.image_generation mcp_servers');
+      for(const key of ['features.view_image','features.image_generation'])
+        if(Object.hasOwn(p.config,key))requireSafe(p.config[key]===false);
       if(p.config.mcp_servers!=null){
         requireSafe(object(p.config.mcp_servers));
         for(const server of Object.values(p.config.mcp_servers)){

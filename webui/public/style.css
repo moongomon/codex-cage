@@ -1181,12 +1181,14 @@ dialog.account-switcher{width:min(440px,94vw);max-width:94vw;max-height:82dvh;fo
 [data-composer-control="dictation"][aria-pressed="true"]{
   background:light-dark(#ffe1e1,#642626);color:light-dark(#9b1717,#ffcaca)
 }
+.mobile-device .sidebar-project-threads.expanded{max-height:none}
+.mobile-device .thread-item{display:flex;flex-wrap:wrap;justify-content:flex-end;height:auto;padding-block:5px;gap:2px 4px}
+.mobile-device .thread-name{flex:0 0 100%;height:auto;min-height:26px;white-space:normal;overflow-wrap:anywhere}
+.mobile-device .thread-meta{flex:0 0 100%}
+.mobile-device .thread-working-spinner{top:12px}
+.mobile-device :is(.thread-delete,.thread-open-writer,.thread-open-quota){opacity:1;flex-basis:36px;height:36px;width:36px}
 @media(pointer:coarse),(max-width:640px){
-  .thread-item,.sidebar-project-row,.sidebar-row{height:42px}
-  .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*54px)}
-  .thread-item:has(.thread-meta){height:54px;grid-template-rows:30px 18px}
-  .thread-item:has(.thread-meta) :is(.thread-delete,.thread-open-writer,.thread-open-quota){height:30px}
-  :is(.thread-delete,.thread-open-writer,.thread-open-quota){opacity:1;flex-basis:36px;height:36px;width:36px}
+  .sidebar-project-row,.sidebar-row{height:42px}
   .sidebar-project-chevron{opacity:1}
   .cage-menu .cage-action,.tool-row .cage-action,.tool-stack :is(select,input:not([type=checkbox])){min-height:36px}
   .tool-stack :is(input,select,textarea),#browserUrl,#threadSearch,#settingsSearch,#folderPathInput,#prompt{font-size:16px}

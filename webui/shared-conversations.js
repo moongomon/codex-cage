@@ -1044,6 +1044,30 @@ export class Conversations {
       else if(method==='cage/compose')result=await this.compose(profile,params);
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/action')result=await this.action(profile,params);
+      else if(method==='host/thread/retitle'){
+        if(typeof tid!=='string'||!tid||params.prior!==undefined||this.profiles.get(profile.id)!==profile)throw Error(stale);
+        const run=async()=>{
+          const source=params.owner&&params.owner!==profile.id?this.source(profile,params.owner):profile;
+          const {thread}=await this.call(source,'thread/read',{threadId:tid,includeTurns:false});
+          if(thread.id!==tid||source!==profile&&!shareable(thread)||this.successor(tid))throw Error(stale);
+          this.recoverFork(source,thread);
+          const link=this.previous(tid,'head');
+          const check=()=>{
+            if(this.profiles.get(profile.id)!==profile||this.profiles.get(source.id)!==source||
+               link&&(link.pending||link.next!==source.id))throw Error(stale);
+            if(link)this.checkContributors(profile,link);
+          };
+          check();
+          if((thread.name||link?.title||null)!==params.expectedName)return {reason:'changed'};
+          const {action,name,revision}=params;
+          const reply=await this.call(source,method,{threadId:tid,action,name,revision,expectedName:thread.name||null});
+          check();
+          if(this.successor(tid))throw Error(stale);
+          return reply;
+        };
+        // A read-only suggestion must not block normal messages or a manual rename.
+        result=params.action==='preview'?await run():await this.exclusive(tid,run);
+      }
       else if(method==='cage/project'){
         if(!tid||!sharedDirectory(params.cwd))throw Error('请选择共享工作区中的项目。');
         result=await this.exclusive(tid,async()=>{

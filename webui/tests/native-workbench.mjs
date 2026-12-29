@@ -512,6 +512,46 @@ async function memoryKeysTest(){
   await remove(first);
   console.log('PASS Codex reuses one memory per key through changed selection and ranking');
 }
+async function retitleTest(){
+  const create=async text=>{
+    const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
+    const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text,text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id&&p.turn.status==='completed');
+    await rpc('thread/name/set',{threadId,name:'Original'});
+    return threadId;
+  };
+  const other=await create('unselected topic'),threadId=await create('first topic');
+  const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text:'latest revision',text_elements:[]}]});
+  await event('turn/completed',p=>p.turn.id===turn.id&&p.turn.status==='completed');
+  const read=async id=>(await rpc('thread/read',{threadId:id,includeTurns:true})).thread;
+  const ids=async()=>(await rpc('thread/list',{limit:50})).data.map(t=>t.id).sort();
+  const before=await read(threadId),rows=await ids(),offset=calls.length;
+  const params={threadId,expectedName:'Original'};
+  const proposal=await rpc('host/thread/retitle',{...params,action:'preview'});
+  assert.equal(proposal.name,'Shared fixture title',JSON.stringify(proposal));
+  assert.equal(calls.length,offset+1);
+  const input=JSON.stringify(calls.at(-1).input);
+  // Native read-only sessions still advertise patch and tool discovery.
+  assert((calls.at(-1).tools||[]).every(tool=>['apply_patch','tool_search'].includes(tool.name||tool.type)));
+  assert.match(input,/first topic/);
+  assert.match(input,/latest revision/);
+  assert.doesNotMatch(input,/unselected topic/);
+  assert.equal((await read(threadId)).name,'Original');
+  const apply=()=>rpc('host/thread/retitle',{...params,...proposal,action:'apply'});
+  assert.equal((await apply()).name,proposal.name);
+  ws.terminate();
+  await stop(app);
+  await startWorker();
+  assert.equal((await apply()).reason,'changed');
+  const saved=await read(threadId);
+  assert.equal(saved.name,proposal.name);
+  assert.equal((await read(other)).name,'Original');
+  assert.equal(saved.cwd,before.cwd);
+  assert.deepEqual(saved.turns.map(t=>t.items),before.turns.map(t=>t.items));
+  assert.deepEqual(await ids(),rows);
+  assert.equal(calls.length,offset+1);
+  console.log('PASS title preview and explicit rename survive native restart with identical conversation history');
+}
 async function editRestartTest(){
   const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
   const run=(method,params={})=>rpc(method,{threadId,...params});
@@ -654,7 +694,8 @@ async function goalLimitsTest(){
 }
 try{
   await start();
-  if(process.argv.includes('--goal-limits'))await goalLimitsTest();
+  if(process.argv.includes('--retitle'))await retitleTest();
+  else if(process.argv.includes('--goal-limits'))await goalLimitsTest();
   else if(process.argv.includes('--empty')){
     const catalog=await rpc('host/cagePlugins',{apiVersion:1,action:'catalog'});
     assert.deepEqual(catalog.entries,[]);

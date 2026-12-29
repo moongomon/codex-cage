@@ -140,7 +140,8 @@ export function threadHistory({rpc,shared,apply,render,toast}){
     const q=search.query.toLowerCase();
     return mergeThreads(search.rows,current.filter(t=>matchesThread(t,q)));
   }
-  function controls(list,current){
+  function controls(list,current,includeSearch=true){
+    const visibleSearch=includeSearch&&search;
     function add(label,action){
       const item=action?createControl('button'):document.createElement('div');
       if(action){item.type='button';item.onclick=event=>{event.stopPropagation();action()}}
@@ -149,10 +150,10 @@ export function threadHistory({rpc,shared,apply,render,toast}){
       else item.append(skeleton(label,'inline'));
       list.append(item);
     }
-    if(search?.busy)add('正在搜索正文…');
-    else if(search?.error)add('正文搜索失败，点击重试',()=>lookup(search));
-    else if(search?.cursor)add(search.unavailable.length?'部分账号离线，重试搜索':'更多搜索结果',()=>lookup(search));
-    if(cursor)add(loading?'正在加载…':unavailable.length?'部分账号离线，重试加载':search?'加载更早的项目和分支':'加载更早的会话',
+    if(visibleSearch?.busy)add('正在搜索正文…');
+    else if(visibleSearch?.error)add('正文搜索失败，点击重试',()=>lookup(search));
+    else if(visibleSearch?.cursor)add(search.unavailable.length?'部分账号离线，重试搜索':'更多搜索结果',()=>lookup(search));
+    if(cursor)add(loading?'正在加载…':unavailable.length?'部分账号离线，重试加载':visibleSearch?'加载更早的项目和分支':'加载更早的会话',
       loading?null:()=>more(current));
   }
   function remove(thread){

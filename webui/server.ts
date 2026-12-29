@@ -15,6 +15,7 @@ import {safeNotification,StartupWarnings} from './public/protocol-ui.js';
 import {pluginView} from './settings-catalog.js';
 import {StationAccount,subscriptionEnd} from './station-account.js';
 import {workspaceConfig} from "./workspace-config.js";
+import {retitle} from './thread-retitle.js';
 import {ThreadTitles,generateTitle} from './thread-titles.js';
 import {TemporaryThreads} from './temporary-threads.js';
 import {stationService} from "./station-mcp.js";
@@ -600,7 +601,10 @@ function handleCodex(message: any) {
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
       recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
     }
-    if (message.method === "turn/started") turnQueue.started(message.params);
+    if (message.method === "turn/started") {
+      titles.cancelEdit(message.params.threadId);
+      turnQueue.started(message.params);
+    }
     if (message.method === "item/started" || message.method === "item/completed") {
       turnQueue.accepted(message.params);
     }
@@ -705,6 +709,14 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
       const autoTitle=message.method==='thread/start'&&params.cageAutoTitle===true;
       if(editStorage.busy.has(params.threadId)&&!['thread/read','thread/turns/list','thread/items/list','thread/queue/list'].includes(message.method))
         throw Error('消息正在重发，请稍后操作。');
+      if(message.method==='host/thread/retitle'){
+        const generation=pluginThreads.generation;
+        const current=()=>connected&&!shuttingDown&&!switchingProvider&&pluginThreads.generation===generation&&!editStorage.busy.has(params.threadId);
+        const result=await titles.edit(params.threadId,(signal:AbortSignal)=>retitle(params,{
+          request,current,signal,generate:(source:string,model:string)=>generateTitle(temporary,source,model,signal,true)
+        }));
+        return {type:'rpc/result',id,result};
+      }
       const stationActivity=message.method==='thread/list'&&params.cageStationActivity===true;
       if(stationActivity)delete params.cageStationActivity;
       if(autoTitle)delete params.cageAutoTitle;

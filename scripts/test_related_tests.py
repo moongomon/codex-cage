@@ -34,6 +34,14 @@ class Selection(unittest.TestCase):
             matched = {j["name"] for j in jobs if "redaction." in json.dumps(j["commands"])}
             self.assertEqual(matched, {"unit", "resilience", "browser-ui"})
 
+    def test_retitle_selection(self):
+        for path in ("public/thread-retitle.js", "thread-retitle.js", "public/thread-manager.js",
+                     "thread-titles.js", "shared-conversations.js", "temporary-threads.js"):
+            plan = selector.plan(["webui/" + path], [], ci=True)
+            args = [arg for _, cmd in plan for arg in cmd]
+            self.assertEqual(args.count("./tests/resilience/retitle.test.js"), 1)
+            self.assertEqual(args.count("tests/retitle.e2e.mjs"), 1)
+
     def test_shared_history_windows(self):
         for path in ("shared-conversations.js", "public/history-reader.js", "public/command-tools.js"):
             plan = selector.plan(["webui/" + path], [], ci=True)
