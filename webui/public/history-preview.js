@@ -170,15 +170,22 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
     // A change of visibility or an empty result overwrites the same record.
     void cache.putThread(key(data.cageOwner,rootOf(data)),data,ticket);
   }
-  async function show(id,owner,head){
-    if(!cache||!id)return;
+  let restoredTop;
+  // A shared switch can show the same text immediately, even when IndexedDB
+  // is unavailable. Apply the new viewer's policy before displaying it.
+  function sharedSnapshot(thread){
+    if(!thread||!policy.shared(thread))return null;
+    return textPreview(thread,policy)||shown;
+  }
+  async function show(id,owner,head,top,snapshot){
+    if(!id||(!cache&&!snapshot))return;
     if(requested===id&&(!owner||owner===shown?.cageOwner)&&shown&&(!head||head===shown.id))return;
     cancel();requested=id;
     const epoch=generation;
     started=performance.now();
     owner??=policy.viewer;
     if(owner!==policy.viewer&&!policy.group.includes(owner))return;
-    const row=await cache.getThread(key(owner,id));
+    const row=snapshot&&policy.shared(snapshot)?snapshot:await cache?.getThread(key(owner,id));
     if(generation!==epoch||!policy.allowed(row)||rootOf(row)!==id||
       owner!==row.cageOwner||(head&&head!==row.id)||!Array.isArray(row.turns))return;
     const panel=document.createElement('div'),notice=document.createElement('div');
@@ -215,11 +222,13 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
     }
     shown=row;root.replaceChildren(panel);
     if(failure)root.append(failure);
-    viewport.latest();
+    if(top===undefined)viewport.latest();
+    else viewport.restore(top);
+    restoredTop=top===undefined?undefined:root.scrollTop;
     paint=performance.now()-started;
   }
   function anchor(){
-    if(!shown||viewport.following)return null;
+    if(!shown||viewport.following||root.scrollTop===restoredTop)return null;
     const top=root.getBoundingClientRect().top;
     const node=[...root.querySelectorAll('[data-preview-item]')].find(n=>n.getBoundingClientRect().bottom>top);
     return {id:node?.dataset.previewItem,offset:node?.getBoundingClientRect().top-top,scroll:root.scrollTop};
@@ -254,7 +263,8 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
     if(restart)connect();
     await stats();
   }
-  return {warm,append,accept,show,save,anchor,restore,cancel,clear,stats,
+  return {warm,append,accept,show,save,anchor,restore,cancel,clear,stats,sharedSnapshot,
+    close(){discard(null);cache?.close();cache=null},
     synced(ms){syncMs=ms},
     bind(options){open=options.open;invalidate=options.invalidate},
     get visible(){return Boolean(shown)},get waiting(){return Boolean(requested)},

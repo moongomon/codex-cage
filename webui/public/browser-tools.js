@@ -130,5 +130,12 @@ export function browserTools({state,navigate,update,reset,status,draft,desktop,t
   $('previewCompare').querySelector('[data-clear]').onclick=()=>{
     previous=null;compare.textContent='保存基准图';$('previewCompare').close();
   };
-  return {save,terminal};
+  function resetWorker(){
+    previous=null;compare.textContent='保存基准图';
+    ports.clear();dev.length=1;
+    const old=entries.splice(0);
+    selectTab(add());
+    for(const {frame} of old)frame.remove();
+  }
+  return {save,terminal,resetWorker};
 }

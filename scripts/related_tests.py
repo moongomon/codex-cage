@@ -169,6 +169,7 @@ EXTRA = {
     "remote-hosts": "accounts",
     "account-routing": "accounts history tasks",
     "account-switcher": "accounts history",
+    "shared-switch": "accounts history bridge",
     "account-quota": "accounts rooms",
     "auto-continue": "accounts history goals",
     "quota-events": "accounts goals rooms",

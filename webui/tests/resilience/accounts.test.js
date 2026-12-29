@@ -262,3 +262,128 @@ generated('reordering mixed legacy and new accounts leaves permission defaults b
     const actual=new Map(directory(rows.reverse()).map(p=>[p.id,p.defaultPermission]));
     flags.forEach(([,fresh],i)=>check.equal(actual.get('user-'+i),fresh?'full-access':undefined));
   });
+
+import {prepareBridge,readingPosition,rememberSwitch,sharedGroup,sharedRows,switchTarget} from '../../public/shared-switch.js';
+import {storage} from './support.js';
+
+const sharedPair=[{id:'east',shared:true},{id:'west',shared:true}];
+rules('only a live, unchanged workspace and two distinct shared members may reuse a page',()=>{
+  const current=sharedPair[0],group=sharedGroup(sharedPair);
+  const directory={current,group,revision:'v1',authScope:'session'};
+  for(const [source,target,revision,authenticated,cacheScope,multiAccount,id] of matrix(
+    [true,false,undefined],[true,false,undefined],['v1','v2','unavailable',null],[true,false],
+    ['session','replacement'],[true,false],['west','east','missing'])){
+    const profiles=[{id:'west',shared:target},{id:'east',shared:source}];
+    const allowed=source===true&&target===true&&revision==='v1'&&authenticated&&
+      cacheScope==='session'&&multiAccount&&id==='west';
+    const auth={authenticated,cacheScope,multiAccount,passwordRequired:true};
+    check.equal(switchTarget(directory,id,profiles,revision,auth),allowed?profiles[0]:undefined);
+  }
+  const auth={multiAccount:true,authenticated:true,cacheScope:'session'};
+  check.equal(switchTarget(directory,'west',[...sharedPair,{id:'other',shared:true}],'v1',auth),undefined);
+  for(const revision of ['unavailable',null,'']){
+    check.equal(switchTarget({...directory,revision},'west',sharedPair,revision,auth),undefined);
+  }
+  check.equal(switchTarget(directory,'west',sharedPair,'v1',{...auth,authenticated:false}),undefined);
+});
+
+generated('shared sidebar preserves order without carrying private rows, tools or native receipts',
+  fc.array(fc.record({cageShared:fc.boolean(),cageOwner:fc.constantFrom('east','west','unknown'),
+    cwd:fc.constantFrom('/workspace','/home/dev/test','/workspace/../private','/workspace2','/tmp'),
+    ephemeral:fc.boolean(),name:fc.string()}),{maxLength:200}),rows=>{
+    const input=rows.map((row,i)=>({...row,id:String(i),turns:[{secret:i}],readState:{firstUnread:i},
+      gitInfo:{branch:'main',private:true},canAcceptDirectInput:true}));
+    const expected=input.filter(row=>row.cageShared&&!row.ephemeral&&row.cageOwner!=='unknown'&&
+      ['/workspace','/home/dev/test'].includes(row.cwd)).map(row=>[row.id,row.name]);
+    const projected=sharedRows(input,sharedPair);
+    check.deepEqual(projected.map(row=>[row.id,row.name]),expected);
+    check.deepEqual(sharedRows(projected,sharedPair),projected);
+    for(const row of projected){
+      check.deepEqual(row.gitInfo,{branch:'main'});
+      for(const field of ['turns','readState','canAcceptDirectInput'])check.ok(!Object.hasOwn(row,field));
+    }
+  });
+
+rules('shared switch graph: write failures roll back, retries and reloads preserve the committed account',()=>traverse(
+  'east',['east','west'],['switch','tab','last','history','reload'],(trace,edge)=>{
+    const tab=storage(),local=storage();
+    let state='east',url='east';
+    tab.setItem('cage:tab',state);local.setItem('cage:last',state);
+    for(const action of trace){
+      const from=state,next=from==='east'?'west':'east';
+      const fail=()=>{throw Error('out of storage')};
+      const write=(store,stage)=>action===stage?{...store,setItem:fail}:store;
+      const save=()=>rememberSwitch(next,next,write(tab,'tab'),write(local,'last'),
+        {pushState:action==='history'?fail:(_,__,href)=>{url=href}});
+      if(action==='switch'){save();state=next}
+      else if(action!=='reload')check.throws(save,/out of storage/);
+      check.equal(tab.getItem('cage:tab'),state);
+      check.equal(local.getItem('cage:last'),state);
+      check.equal(url,state);
+      edge({from,action,to:state});
+    }
+  },{pairs:true}
+));
+
+fault('shared switch cancellation never opens a transport or leaves partially initialized preferences',async()=>{
+  await check.rejects(prepareBridge('east',AbortSignal.abort(),1),/unavailable/);
+  const tab=storage(),local=storage();
+  check.throws(()=>rememberSwitch('west','destination',tab,local,{pushState(){throw Error('denied')}}),/denied/);
+  check.equal(tab.getItem('cage:tab'),null);
+  check.equal(local.getItem('cage:last'),null);
+});
+
+generated('a switch chain keeps the visible writer turn through native and shared views',
+  fc.array(fc.constantFrom('east','west','north'),{minLength:1,maxLength:40}),path=>{
+    const view={owner:'east',windowStart:1,top:148,bottom:false};
+    let from='east',pending;
+    for(const to of path){
+      if(to===from)continue;
+      const thread=pending?{}:{turns:[{id:'a'},{id:'b'},{id:'c'}]};
+      pending=readingPosition(view,thread,from,to,pending);
+      check.equal(pending.firstTurn,to==='east'?'b':'shared-b');
+      check.equal(pending.writerFrom,to==='east'?undefined:'shared-b');
+      check.equal(pending.visibleTurns,2);
+      check.equal(pending.top,148);
+      from=to;
+    }
+  });
+
+fault('discarding a ready switch opens no fallback, a failed socket can retry via events or cancel',async()=>{
+  for(const action of ['discard','fallback','cancel','offline']){
+    const opened=[],controller=new AbortController();
+    class Channel{
+      constructor(path){this.path=path;opened.push(this)}
+      close(){this.closed=true;this.onclose?.()}
+      ready(){this.onmessage?.({data:JSON.stringify({type:'bridge/status',status:'connected'})})}
+    }
+    const pending=prepareBridge('west',controller.signal,5000,{
+      location:{protocol:'https:',host:'example.test'},WebSocket:Channel,EventSource:Channel
+    });
+    const [socket]=opened;
+    check.equal(socket.path,'wss://example.test/_profiles/west/ws');
+    if(action==='discard'){
+      socket.ready();
+      const {source}=await pending;
+      source.close();
+      check.equal(opened.length,1);
+    }else{
+      socket.onerror();
+      const events=opened[1];
+      check.equal(events.path,'/_profiles/west/api/events');
+      if(action==='fallback'){
+        events.ready();
+        const {transport,source}=await pending;
+        check.equal(transport,'sse');
+        check.equal(source,events);
+        source.close();
+      }else{
+        if(action==='cancel')controller.abort();
+        else events.onerror();
+        await check.rejects(pending,/unavailable/);
+      }
+      check.equal(opened.length,2);
+    }
+    check.ok(opened.every(channel=>channel.closed));
+  }
+});

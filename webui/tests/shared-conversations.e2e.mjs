@@ -71,10 +71,12 @@ try {
   const address=()=>new URL(page.url()).searchParams;
   assert.equal(address().get('thread'),before);
   assert.equal(address().get('account'),'default');
+  await page.evaluate(()=>{window.beforeSwitch=document});
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL(url=>url.searchParams.get('account')==='work'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
+  assert(await page.evaluate(()=>window.beforeSwitch===document),'Shared switch reloaded the page');
   assert((await page.innerText('#conversation')).includes(sample));
   assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),before);
   await verifyCommand();
@@ -154,10 +156,12 @@ try {
   const text=await page.innerText('#conversation');
   assert(text.includes(sample)&&text.includes('second question'));
   await verifyInjections(2);
+  await page.evaluate(()=>{window.beforeSwitch=document});
   await page.click('#switchAccount');
   await page.getByRole('button',{name:'切换',exact:true}).click();
   await page.waitForURL(url=>url.searchParams.get('account')==='default'&&url.searchParams.get('thread')===before);
   await wait(()=>window.__codexWebuiDebug?.state.active?.cageDigest);
+  assert(await page.evaluate(()=>window.beforeSwitch===document),'Shared return reloaded the page');
   await verifyWriter(0,'default');
   await verifyWriter(1,'work');
   console.log('PASS identical /tmp paths read from the original workers after handoff');

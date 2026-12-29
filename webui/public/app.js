@@ -47,6 +47,7 @@ import {attachmentCard,uploadCard,attachmentSummary,attachedText,splitAttachment
 import {conversationScroll} from './conversation-scroll.js';
 import {remoteHost,sharedDirectory,accounts,accountPath,preferenceKey,browserAddress,threadAddress,threadWriterProfile,threadWriter} from './account-routing.js';
 import {installAutoContinue} from './auto-continue.js';
+import {readingPosition,sharedRows} from './shared-switch.js';
 import {installAccountSwitcher,showUsage} from './account-switcher.js';
 import {installPanelResize} from './panel-resize.js';
 import {threadActions,userQuestions,renderIntegration,renderProject,renderSchedules} from './desktop.js';
@@ -63,11 +64,20 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import {tabPreferences,openNewChatTab} from './new-chat.js';
 const preferences=tabPreferences();
+// These are hints for the next visit. The URL and live worker remain
+// authoritative if the browser is out of space.
+function rememberHint(key,value){
+  try{
+    if(value==null)preferences.removeItem(key);
+    else preferences.setItem(key,value);
+  }catch{toast(t('Reading progress could not be saved in this browser.'))}
+}
 function preferredPermissionMode(){
   const saved=preferences.getItem('codex-webui-permission-mode');
   return saved??(accounts?.current.defaultPermission==='full-access'?'full-access':'default');
 }
-const workingClock=turnClock(preferences);
+let workingClock=turnClock(preferences);
+let workerEpoch=0;
 const apiFetch=(path,options)=>fetch(typeof path==='string'?accountPath(path):path,options);
 globalThis.__renderAssistantMarkdown = renderAssistantMarkdown;
 const $ = (s) => document.querySelector(s);
@@ -128,7 +138,14 @@ const WS_CONNECT_TIMEOUT_MS=5000;
 function transportSwitchError(){const error=new Error('Bridge transport changed');error.silentTransportSwitch=true;return error}
 function clearWsFallbackTimer(){clearTimeout(state.wsFallbackTimer);state.wsFallbackTimer=null}
 function rejectWebSocketPending(){for(const pending of state.pending.values())pending.reject(transportSwitchError());state.pending.clear()}
-async function postBridge(path,payload,signal){const response=await apiFetch(path,{signal,method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),cache:'no-store'}),data=await historyPages.response(response,payload).catch(()=>({}));if(!response.ok)throw createBridgeError(data.error||'Codex bridge request failed',data.code);return data}
+async function postBridge(path,payload,signal){
+  const epoch=workerEpoch;
+  const response=await apiFetch(path,{signal,method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),cache:'no-store'});
+  const data=await historyPages.response(response,payload).catch(()=>({}));
+  if(epoch!==workerEpoch)throw transportSwitchError();
+  if(!response.ok)throw createBridgeError(data.error||'Codex bridge request failed',data.code);
+  return data;
+}
 let queueEpoch=0,queueRevision=-1;
 function resetQueueView(){
   queueEpoch++;
@@ -139,7 +156,7 @@ function resetQueueView(){
 function refreshDiagnostics(){
   $('#settingsPlaceholderRows .extension-list')?.dispatchEvent(new Event('refresh-diagnostics'));
 }
-const turnNotices=new TurnNotices();
+let turnNotices=new TurnNotices();
 function bridgeDisconnected(){
   // Re-read only an interrupted opening after the new bridge has listed
   // the thread. Keep its draft, pending send and generation intact.
@@ -161,8 +178,11 @@ function bridgeDisconnected(){
 function connectSse(){
   if(state.events)return;
   state.transport='sse';bridgeDisconnected();
-  const events=new EventSource(accountPath('/api/events'));state.events=events;
-  events.onmessage=event=>{try{handle(JSON.parse(event.data))}catch{}};
+  bindEvents(new EventSource(accountPath('/api/events')));
+}
+function bindEvents(events){
+  state.events=events;
+  events.onmessage=event=>{if(state.events!==events)return;try{handle(JSON.parse(event.data))}catch{}};
   events.onerror=()=>{if(state.events===events)bridgeDisconnected()};
 }
 function fallbackToSse(ws){
@@ -176,9 +196,12 @@ function connect(){
   const proto=location.protocol==='https:'?'wss:':'ws:';
   let ws;
   try{ws=new WebSocket(`${proto}//${location.host}${accountPath('/ws')}`)}catch{fallbackToSse();return}
+  bindSocket(ws);
+  state.wsFallbackTimer=setTimeout(()=>fallbackToSse(ws),WS_CONNECT_TIMEOUT_MS);
+}
+function bindSocket(ws){
   state.transport='ws';state.ws=ws;
   const fallback=()=>fallbackToSse(ws);
-  state.wsFallbackTimer=setTimeout(fallback,WS_CONNECT_TIMEOUT_MS);
   ws.onopen=()=>{if(state.ws===ws)setStatus('connecting','Connecting to Codex')};
   ws.onmessage=(event)=>{if(state.ws!==ws)return;try{const message=JSON.parse(event.data);clearWsFallbackTimer();handle(message)}catch{fallback()}};
   ws.onerror=fallback;ws.onclose=fallback;
@@ -341,13 +364,12 @@ function acceptFirstPage(page,ticket){
   preview.accept(page.data.filter(events.visible),ticket);
   historyPages.accept(page,state.threads);
 }
-function readSharedHistory(threadId,owner,cageRecent,signal){
-  return rpc('cage/read',{cageRecent,cageWindow:true,includeActivity:true,threadId,owner},signal);
+function readSharedHistory(threadId,owner,cageRecent,signal,writerFrom){
+  return rpc('cage/read',{cageRecent,cageWindow:true,includeActivity:true,threadId,owner,writerFrom},signal);
 }
-async function loadInitial(refreshAccount=false){
+function loadWorkerOptions(refreshAccount){
   loadAccount(refreshAccount);
-  const load=++initialLoad,ticket=preview.begin(),permissions=permissionProfileRequestGate.next();
-  initialListing=true;
+  const load=++initialLoad,permissions=permissionProfileRequestGate.next();
   // The composer still needs verified settings. Reading history does not.
   void Promise.all([rpc('model/list',{limit:200}),rpc('permissionProfile/list',{cwd:permissionProfileCwd(),limit:100}).catch(()=>({data:[]}))])
     .then(([models,profiles])=>{
@@ -359,6 +381,11 @@ async function loadInitial(refreshAccount=false){
       if(permissionProfileRequestGate.isCurrent(permissions))setPermissionProfiles(profiles.data||[]);
       initialOptions=true;
     }).catch(e=>{if(load===initialLoad&&!e.silentTransportSwitch)toast(e.message)});
+  return load;
+}
+async function loadInitial(refreshAccount=false){
+  const load=loadWorkerOptions(refreshAccount),ticket=preview.begin();
+  initialListing=true;
   const generation=composerDraftId;
   function resume(final){
     if(generation!==composerDraftId||(state.active&&!opening?.initial)||location.hash==='#choose-project')return;
@@ -614,6 +641,10 @@ function allowSettingsChange(){
 }
 function closeSettings(){if(!allowSettingsChange())return;if(settingsRoutePage()){if(typeof history.state?.codexSettingsReturnPath==='string'){history.back();return}history.replaceState({},'','/'+location.search);hideSettings();return}hideSettings()}
 $('#closeSettingsNav').onclick=closeSettings;$('#settingsMobileBack').onclick=showSettingsMobileNavigation;for(const button of document.querySelectorAll('.settings-page .settings-mobile-back'))button.onclick=showSettingsMobileNavigation;$('#settingsSearch').oninput=event=>filterSettingsNavigation(event.currentTarget.value);$('#clearSettingsSearch').onclick=clearSettingsSearch;$('#settingsSearch').onkeydown=event=>{if(event.key==='Escape'&&event.currentTarget.value){event.preventDefault();clearSettingsSearch()}};addEventListener('resize',syncSettingsResponsiveLayout);addEventListener('popstate',()=>{
+  if(accounts&&new URL(location.href).searchParams.get('account')!==accounts.current.id){
+    // The history entry belongs to another worker. Never open it over this bridge.
+    location.reload();return;
+  }
   if($('#settingsDialog').open&&!allowSettingsChange()){
     const page=$('[data-settings-page].active')?.dataset.settingsPage||'general-settings';
     history.pushState({codexWebuiSettings:true,codexSettingsReturnPath:location.pathname+location.search},'','/settings/'+page+location.search);
@@ -658,7 +689,7 @@ function configuredRpc(method,params,consume=true){
 function selectedModel(){return state.models.find(x=>x.model===state.selectedModel)}
 function renderModels(){
   const saved=preferences.getItem('codex-webui-model'),selection=selectModelState(state.models,saved);state.selectedModel=selection.model;
-  if(!saved&&selection.model)preferences.setItem('codex-webui-model',selection.model);
+  if(!saved&&selection.model)rememberHint('codex-webui-model',selection.model);
   updateEfforts(selection.effort);syncModelLabel();renderModelMenuMain();
 }
 function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;preferences.setItem('codex-webui-model',model);updateEfforts(previous);syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
@@ -667,7 +698,7 @@ function updateEfforts(preferred){
   const model=selectedModel(),effort=$('#effortSelect');effort.innerHTML='';
   const supported=model?.supportedReasoningEfforts||[{reasoningEffort:'medium'}],values=supported.map(item=>item.reasoningEffort).filter(Boolean),saved=preferences.getItem(`codex-webui-effort:${state.selectedModel}`),selected=[saved,preferences.getItem('codex-webui-effort:last'),preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
   for(const value of values.length?values:['medium']){const option=document.createElement('option');option.value=value;option.textContent=value;option.selected=value===selected;effort.append(option)}
-  if(!saved && state.selectedModel && supported.length)preferences.setItem(`codex-webui-effort:${state.selectedModel}`,effort.value);
+  if(!saved && state.selectedModel && supported.length)rememberHint(`codex-webui-effort:${state.selectedModel}`,effort.value);
   $('#effortLabel').textContent=reasoningLabel(effort.value);
 }
 function contextUsageValue(tokenUsage){const contextWindow=tokenUsage?.modelContextWindow,totalTokens=tokenUsage?.last?.totalTokens;if(!Number.isFinite(contextWindow)||contextWindow<=0||!Number.isFinite(totalTokens)||totalTokens<0)return null;const usedTokens=Math.min(totalTokens,contextWindow),percent=usedTokens/contextWindow*100;return Number.isFinite(percent)?{percent,usedTokens,contextWindow,remainingTokens:Math.max(contextWindow-usedTokens,0)}:null}
@@ -1018,7 +1049,7 @@ function readWorkspace(path){
       .then(response=>{
         if(!response.ok)throw Error('Workspace context unavailable');
         return response.json();
-      }).finally(()=>workspaceReads.delete(path));
+      }).finally(()=>{if(workspaceReads.get(path)===request)workspaceReads.delete(path)});
     workspaceReads.set(path,request);
   }
   return workspaceReads.get(path);
@@ -1034,8 +1065,8 @@ async function syncWorkspaceContext(path){
 }
 function syncProjectControl(){const button=$('#composerProjectButton'),label=$('#composerProjectLabel');button.hidden=Boolean(state.active);label.textContent=state.projectless?'Tasks':($('#projectName').textContent||'Project')}
 function refreshComposerPlaceholder(){const followUpType=state.active?(state.active.source==='cloud'?'cloud':'local'):undefined;$('#prompt').placeholder=t(resolveComposerPlaceholder({followUpType,composerMode:state.composerMode,cloudStartingState:state.cloudStartingState,isBackgroundSubagentsPanelVisible:state.backgroundAgentsVisible,isGoalModeActive:state.goalMode,isPlanModeActive:state.planMode,placeholderText:state.placeholderText,isHome:!state.active}))}
-function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;preferences.setItem('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();renderSideFiles()}
-function setProjectless(){workspaceContextRequestGate.next();state.projectless=true;state.workspaceContext=null;$('#projectPath').textContent='~';$('#projectName').textContent=t('Tasks');preferences.setItem('codex-webui-project','~');syncProjectControl();if(!state.active){$('#threadPath').textContent='';showEmpty()}if(!$('#summaryPanel').hidden)syncSummaryPanel();if(state.connected)loadPermissionProfiles();renderSideFiles()}
+function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;rememberHint('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();renderSideFiles()}
+function setProjectless(){workspaceContextRequestGate.next();state.projectless=true;state.workspaceContext=null;$('#projectPath').textContent='~';$('#projectName').textContent=t('Tasks');rememberHint('codex-webui-project','~');syncProjectControl();if(!state.active){$('#threadPath').textContent='';showEmpty()}if(!$('#summaryPanel').hidden)syncSummaryPanel();if(state.connected)loadPermissionProfiles();renderSideFiles()}
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
 function clearConversationRuntime(){compactions.reset();$('#threadHits')?.remove();for(const animation of state.motion.values())animation?.destroy?.();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();$('#jumpQuestion').hidden=true;renderSideTasks()}
 // Track the requested destination even while a slow read is in flight.
@@ -1047,8 +1078,7 @@ function rememberActiveThread(thread,replace=false){
   const id=thread?.cageRoot||thread?.id;
   selectedThreadId=id||null;
   renderSummaryThreadId($('#summaryThreadId'),thread);
-  if(id)preferences.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));
-  else preferences.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+  rememberHint(ACTIVE_THREAD_STORAGE_KEY,id?String(id):null);
   const url=threadAddress(location.href,thread);
   if(url.href===location.href)return;
   if(replace||settingsRoutePage()||id===addressThread())history.replaceState(history.state,'',url);
@@ -1453,18 +1483,19 @@ const pendingThreadSubscriptions = new Set();
 async function subscribeToLoadedThread(thread) {
   if (foreignThread(thread) || !thread?.id || !['idle', 'active'].includes(thread.status?.type)
       || pendingThreadSubscriptions.has(thread.id)) return;
+  const epoch=workerEpoch;
   pendingThreadSubscriptions.add(thread.id);
   try {
     // Subscribe to the existing server-side thread so pending desktop
     // approval requests reach the browser without starting a second writer.
     await rpc('thread/resume', {threadId: thread.id, excludeTurns: true});
   } catch (error) {
-    console.warn('Could not subscribe to the loaded Codex thread', error.message);
+    if(epoch===workerEpoch)console.warn('Could not subscribe to the loaded Codex thread', error.message);
   } finally {
-    pendingThreadSubscriptions.delete(thread.id);
+    if(epoch===workerEpoch)pendingThreadSubscriptions.delete(thread.id);
   }
 }
-// One RPC destination per tab. Keep only confirmed reads, never drafts or DOM.
+// Keep only confirmed reads, scoped to the viewer and writer.
 const recentThreads=new Map();
 const historyKey=thread=>preferenceKey(JSON.stringify([thread.cageOwner||'',thread.id]));
 let cachedUnits=0;
@@ -1520,6 +1551,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
   const cached=listedSummary&&recentThreads.get(historyKey(listedSummary));
   const continuing=!deferTransition&&opening?.id===(summary?.cageRoot||id);
   const view=continuing?opening.view:switcher?.takeView(id);
+  const switching=continuing&&opening.switching;
   const requestedOwner=addressThread()===id?new URL(location.href).searchParams.get('threadOwner'):null;
   const owner=summary?.cageOwner||ownerHint||requestedOwner||view?.owner||preferences.getItem('owner:'+id)||accounts?.current.id;
   const ticket=preview.begin();
@@ -1535,7 +1567,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     if(summary){
       state.active=cached?{...summary,turns:JSON.parse(cached)}:summary;
       state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();
-      resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader();renderThreads();
+      resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader(switching);renderThreads();
       if(cached){
         renderThread(state.active);
         for(const item of $('#conversation').children){
@@ -1546,7 +1578,9 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
       }
     }
     if(!cached){
-      void preview.show(summary?.cageRoot||id,owner,summary?.id);
+      void preview.show(summary?.cageRoot||id,owner,summary?.id,
+        switching&&view&&!view.bottom?view.top:undefined,switching?opening.snapshot:null);
+      if(switching)opening.snapshot=null;
       if(!preview.visible)showThreadLoading();
     }
     if(continuing){
@@ -1565,7 +1599,7 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     while(true){
       const revision=opening?.writes;
       result=ahead?await ahead.request:sharedMode
-        ?await readSharedHistory(id,owner,cageRecent)
+        ?await readSharedHistory(id,owner,cageRecent,undefined,switching?view?.writerFrom:undefined)
         :await rpc('thread/read',{threadId:id,includeTurns:true,cageRecent});
       if(openingGeneration!==composerDraftId||(!deferTransition&&opening?.request!==request))return false;
       // The list may have found a new writer, or a send may have overtaken
@@ -1577,12 +1611,27 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
       ahead=null;
     }
     if(sharedMode){
-      preferences.setItem('owner:'+result.thread.id,result.thread.cageOwner);
-      preferences.setItem('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
+      rememberHint('owner:'+result.thread.id,result.thread.cageOwner);
+      rememberHint('owner:'+(result.thread.cageRoot||result.thread.id),result.thread.cageOwner);
     }
     const thread={...threadHead(summary||{}),...result.thread};
     if(!events.visible(thread))return false;
 
+    // A native writer pages differently from the shared projection. Only
+    // fetch earlier pages if the reader was actually looking above the tail.
+    if(switching&&view?.firstTurn&&thread.id===summary?.id){
+      const target=opening;
+      while(hasEarlier(thread)&&thread.turns.length<view.visibleTurns&&
+          !thread.turns.some(turn=>turn.id===view.firstTurn)){
+        let page;
+        try{page=await olderPage(rpc,thread)}catch{break}
+        if(opening!==target||target.request!==request)return false;
+        if(!page.older.length)break;
+        Object.assign(thread,page.changes);
+        thread.turns=page.older.concat(thread.turns);
+      }
+      if(opening!==target||target.request!==request)return false;
+    }
     const anchor=preview.anchor();
     preview.cancel();
     preview.save(thread,ticket);
@@ -1622,12 +1671,13 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
     syncComposerSubmitState();
     finishThreadOpening();
     $('#composer').inert=false;
-    renderHeader();renderThreads();
+    renderHeader(switching);renderThreads();
     if(!keepView||cached!==recentThreads.get(historyKey(thread))){
       setActiveTurnId('');state.turnWindow=null;clearConversationRuntime();state.changes.clear();
       resetReviewState();closeComposerAutocomplete();
       if(thread.turns?.length){
-        const start=hasEarlier(thread)?undefined:view&&!view.bottom?view.windowStart:position!==null?windowStart:undefined;
+        const first=switching&&view?.firstTurn?thread.turns.findIndex(turn=>turn.id===view.firstTurn):-1;
+        const start=first>=0?first:hasEarlier(thread)?undefined:view&&!view.bottom?view.windowStart:position!==null?windowStart:undefined;
         if(Number.isSafeInteger(start))state.turnWindow={threadId:thread.id,start};
         renderThread(thread);
       }else $('#conversation').innerHTML='<div class="list-state conversation-loading">No conversation history loaded. Send a message to continue.</div>';
@@ -1705,7 +1755,7 @@ function renderSharedHistory(thread){
     : ui`跨账号续聊 ${size} / ${max} 字节（对话文字）`);
   notice.append(' '+historyNotice);
 }
-function renderHeader(){syncPermissionControl();goals.select();plugins.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderHeader(reuseWorkspace=false){syncPermissionControl();goals.select();plugins.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);if(!reuseWorkspace||state.workspaceContext?.cwd!==t.cwd)setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 // Only the predecessor turns are immutable. The writer (even when viewed
 // from a different account) may receive new events while the request runs.
 function restoreHistoryPrefix(restored){
@@ -3203,7 +3253,11 @@ function refreshThreadsSoon(){scheduleThreadListRefresh(600)}
 function resetActiveThreadSync(){activeThreadSyncGeneration++;clearTimeout(activeThreadSyncTimer);activeThreadSyncTimer=null;activeThreadSyncSignature=''}
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
 async function latestThreadTurn(threadId){
+  const epoch=workerEpoch;
   const live=await rpc('host/thread/live',{threadId}).catch(()=>null);
+  // A disconnected worker looks like an empty live result. Never retry its
+  // private thread ID on the replacement worker.
+  if(epoch!==workerEpoch)throw transportSwitchError();
   if(live?.active&&live.turn){
     // A live record can outlive the turn it describes; only the thread status proves it is still running.
     const {thread}=await rpc('thread/read',{threadId,includeTurns:false});
@@ -4211,7 +4265,7 @@ const previewOptions={
     refreshThreadsSoon();
   }
 };
-const preview=globalThis.__cageEarlyHistory?.attach(previewOptions,renderThreads)||createHistoryPreview(previewOptions);
+let preview=globalThis.__cageEarlyHistory?.attach(previewOptions,renderThreads)||createHistoryPreview(previewOptions);
 async function clearHistoryCache(){
   recentThreads.clear();cachedUnits=0;
   await preview.clear();
@@ -4270,7 +4324,92 @@ state.config=config;
 if(state.config.projectless||savedProject==='~')setProjectless();else setWorkspace(savedProject||state.config.defaultCwd||'.');
 if(!id&&!draftKey)restoreDraft(projectDraft());
 refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
-const switcher=accounts?installAccountSwitcher({clearCache:clearHistoryCache,state,toast,resizePrompt,loadInitial,openThread,markedImages,draftScope:()=>composerDraftId}):null;
+function canSwitch(){
+  const ready=(!opening&&!loadingReadingId)||(opening&&state.active?.cageShared);
+  return sharedMode&&state.connected&&ready&&!activePane&&
+    !pendingSends.size&&!sendingShared&&!enqueuing&&!commandSaves.size&&!pauseBusy.size&&
+    !attachmentsBlocked()&&!document.querySelector('.user-message-edit');
+}
+function switchWorker({config,bridge,summary,view,previous}){
+  if(view)Object.assign(view,readingPosition(view,state.active,previous.id,accounts.current.id,opening?.view));
+  // Invalidate every old callback before binding the new viewer. Closing a
+  // socket must not trigger the normal reconnect or replay pending writes.
+  workerEpoch++;
+  clearWsFallbackTimer();
+  state.ws?.close();state.events?.close();
+  state.ws=state.events=null;
+  rejectWebSocketPending();
+  bridgeDisconnected();
+  refreshAttention();
+  initialListing=initialOptions=false;deferredView=null;
+  workspaceContextRequestGate.next();workspaceReads.clear();
+  pendingThreadSubscriptions.clear();sidebarActiveTurns.clear();turnNotices=new TurnNotices();
+  latestPlans.clear();interruptReceipts.clear();interruptedNotices.clear();
+  recentThreads.clear();cachedUnits=0;
+  sideFilesController?.abort();sideFilesRoot=null;
+  setSidePanelOpen(false);setSidePanelView('launcher');$('#utilityTab').hidden=true;
+  setBottomPanelOpen(false);bottomPanelLastView=null;
+  for(const terminal of Object.values(terminalStates)){
+    clearTimeout(terminal.reconnectTimer);
+    terminal.resizeObserver?.disconnect();
+    if(terminal.ws){
+      terminal.ws.onclose=terminal.ws.onopen=terminal.ws.onmessage=null;
+      terminal.ws.close();
+    }
+    terminal.term?.dispose();
+    Object.assign(terminal,createTerminalState(terminal.hostId,terminal.panelId));
+  }
+  browserToolsView.resetWorker();
+  sessionView.resetWorker();
+  Object.assign(preferences,tabPreferences());
+  workingClock=turnClock(preferences);
+  state.config=config;
+  state.permissionVisibility.fullAccess=preferences.getItem('codex-webui-permission-full-access')!=='false';
+  state.models=[];state.selectedModel='';
+  renderAccount(null);setPermissionProfiles([]);syncModelLabel();
+  const snapshot=view&&preview.sharedSnapshot?.(state.active);
+  preview.close();
+  preview=createHistoryPreview(previewOptions);
+  historyPages.switchViewer();
+  searchGeneration++;$('#threadSearch').value='';
+  state.threads=sharedRows(state.threads,accounts.profiles);
+  // Only carry the expansion state of shared folders and groups. Otherwise
+  // the next click would save private project paths under the new viewer.
+  for(const key of Object.keys(sidebarProjectExpansion)){
+    if(key!=='__tasks__'&&!key.startsWith('group:')&&!sharedDirectory(key))delete sidebarProjectExpansion[key];
+  }
+  threadListSignature=threadSummarySignature(state.threads);
+  state.active=null;
+  goals.select();plugins.select();
+  clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();
+  state.turnWindow=null;state.composerMentions=[];
+  $('#conversation').replaceChildren();
+  $('#threadTitle').textContent='';$('#threadPath').textContent='';
+  const row=summary&&state.threads.find(t=>(t.cageRoot||t.id)===(summary.cageRoot||summary.id));
+  const project=row?.cwd||currentSidebarProjectKey();
+  if(project==='__tasks__'||config.projectless)setProjectless();
+  else if(sharedDirectory(project)&&state.workspaceContext?.cwd===project){
+    rememberHint('codex-webui-project',project);
+    syncProjectControl();
+  }else setWorkspace(sharedDirectory(project)?project:config.defaultCwd||config.home);
+  if(bridge.transport==='ws')bindSocket(bridge.source);
+  else{state.transport='sse';bindEvents(bridge.source)}
+  state.connected=true;setStatus('connected','Codex connected');
+  void plugins.connect();
+  if(summary){
+    const id=summary.cageRoot||summary.id;
+    beginComposerDraft(true);
+    bindOpening(id,summary.cageOwner,view);
+    opening.switching=true;
+    opening.snapshot=snapshot;
+    if(view&&$('#prompt').value===view.draft)$('#prompt').setSelectionRange(...view.selection);
+    void openThread(id,null,true,true,false,summary.cageOwner);
+  }else startNewTask(true);
+  sidebar.invalidate();
+  loadWorkerOptions(false);
+  scheduleThreadListRefresh();
+}
+const switcher=accounts?installAccountSwitcher({canSwitch,switchWorker,clearCache:clearHistoryCache,state,toast,loadInitial,openThread,markedImages,draftScope:()=>composerDraftId}):null;
 const autoContinue=installAutoContinue({accounts,state,rpc,switcher,
   busy:()=>sendingCurrentDraft()||sendingShared||attachmentsBlocked()});
 installPanelResize();

@@ -1,4 +1,4 @@
-// This object is set once during authentication. A tab never changes its RPC destination in place.
+// A shared switch replaces current after the destination bridge is ready.
 export const remoteHost=globalThis.__cageRemote||null;
 export const accounts = globalThis.__cageAccounts || null;
 

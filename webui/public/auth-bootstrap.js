@@ -55,7 +55,7 @@ async function loadApp(multiAccount,remoteProjects,scope){
       localStorage.setItem('cage:last',current.id);
     url.searchParams.set('account',current.id);
     history.replaceState(history.state,'',url);
-    globalThis.__cageAccounts={profiles,current};
+    globalThis.__cageAccounts={profiles,current,revision,authScope:scope};
   }
   for(const href of ['/vendor/katex/katex.min.css','/vendor/xterm/xterm.css']){
     if(document.querySelector(`link[href="${href}"]`))continue;

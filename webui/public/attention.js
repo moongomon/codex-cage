@@ -8,7 +8,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
   list.setAttribute('aria-live','polite');
   document.querySelector('#threadList').before(list);
   let generation=0,timer;
-  const current=accounts?.current||{id:'',name:''};
+  const localProfile={id:'',name:''};
   const seenKey=profile=>preferenceKey('read-turns',profile.id);
   function entries(profile,data,active){
     const result=[];
@@ -29,7 +29,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
   }
   async function refresh(){
     if(document.hidden||!state.connected)return;
-    const version=++generation;
+    const version=++generation,current=accounts?.current||localProfile;
     const active=state.active?.id;
     const groups=await Promise.all((accounts?.profiles||[current]).map(async profile=>{
       const local=profile.id===current.id;
@@ -55,7 +55,7 @@ export function installAttention({state,openThread,onRequest,foreignThread}){
       button.append(label,' ',uiList([profile.name,thread?.name||thread?.preview?.slice(0,48)||threadId.slice(0,8)]));
       button.title=button.textContent;
       button.onclick=()=>{
-        if(current.id===profile.id)void openThread(threadId);
+        if((accounts?.current||localProfile).id===profile.id)void openThread(threadId);
         else window.open('/?'+new URLSearchParams({account:profile.id,thread:threadId}),'_blank','noopener');
       };
       fragment.append(button);

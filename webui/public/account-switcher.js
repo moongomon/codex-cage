@@ -6,6 +6,7 @@ import {skeleton,node,button,dialogHeader,choice,row} from './panel-kit.js';
 import {codexIcon} from './codex-icons.js';
 import {attachmentSummary} from './attachments.js';
 import {browserAuthorization} from './account-enrollment.js';
+import {prepareBridge,rememberSwitch,sharedGroup,switchTarget} from './shared-switch.js';
 import { accounts, accountPath, threadAddress } from './account-routing.js';
 
 export function enrollmentStatus(job){
@@ -140,9 +141,12 @@ export async function showUsage(rpc){
   await load();
 }
 
-export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages,draftScope,clearCache}) {
+export function installAccountSwitcher({state,toast,loadInitial,openThread,markedImages,draftScope,clearCache,canSwitch,switchWorker}) {
   const t=key=>globalThis.__codexWebuiI18n.t(key);
-  const {profiles,current} = accounts;
+  const {profiles} = accounts;
+  let {current}=accounts;
+  accounts.group=sharedGroup(profiles);
+  let preparing;
   const prompt = document.getElementById('prompt');
   const trigger = document.getElementById('switchAccount');
   trigger.hidden = false;
@@ -158,7 +162,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     address.searchParams.set('account',target.id);
     return summary?threadAddress(address.href,summary,target):address;
   };
-  const visit = (target, summary, follow=false) => {
+  const visit = async (target, summary, follow=false) => {
+    preparing?.abort();
+    const request=++navigation,start=location.href,draft=draftScope(),panel=dialog.open;
+    const valid=()=>request===navigation&&location.href===start&&draftScope()===draft&&(!panel||dialog.open);
+    let view;
+    const direct=!summary||summary.cageShared===true;
     const currentThread=state.active;
     const keep=!summary && current.shared && target.shared && (currentThread?.cageShared||follow);
     if (keep) {
@@ -167,15 +176,61 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
       summary={id:thread,cageOwner:owner};
       const scroll=document.getElementById('conversation');
       if (!follow && state.attachments?.length && !confirm('草稿含附件，请在发送前检查文件是否可用。继续切换吗？'))return;
-      sessionStorage.setItem('cage:view:'+target.id,JSON.stringify({
+      view={
         id:thread,owner,top:scroll.scrollTop,windowStart:state.turnWindow?.start,
         bottom:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=2,
         draft:prompt.value,images:[...markedImages],attachments:state.attachments,plan:state.planMode,model:state.selectedModel,
         effort:document.getElementById('effortSelect').value,expires:Date.now()+300000,
-      }));
+        selection:[prompt.selectionStart,prompt.selectionEnd,prompt.selectionDirection],
+      };
     } else if ((prompt.value.trim() || state.attachments?.length) && !confirm(t('Your draft will stay with the original account in this browser. Switch accounts?'))) return;
-    localStorage.setItem('cage:last',target.id);
     const href=addressFor(target,summary).href;
+    if(!follow&&direct&&current.shared&&target.shared&&canSwitch()){
+      const controller=preparing=new AbortController();
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]);
+      let next,config,bridge;
+      try{
+        const [directory,auth,worker]=await Promise.all([
+          fetchProfiles(true),fetch('/api/auth/status',{cache:'no-store',signal}).then(r=>{
+            if(!r.ok)throw Error();
+            return r.json();
+          }),profileData(target,'/api/config')
+        ]);
+        if(!valid()||signal.aborted)return;
+        next=switchTarget(accounts,target.id,directory.profiles,directory.revision,auth);
+        if(next){
+          config=worker;
+          if(typeof config?.home!=='string')throw Error();
+          bridge=await prepareBridge(next.id,signal,5000);
+          if(!valid()||signal.aborted||!canSwitch()){
+            bridge.source.close();
+            return;
+          }
+          rememberSwitch(next.id,href);
+          profiles.splice(0,profiles.length,...directory.profiles);
+        }
+      }catch{
+        bridge?.source.close();
+        if(valid()&&!controller.signal.aborted){
+          if(panel)dialog.close();
+          toast(t('Check your connection and retry.'));
+        }
+        return;
+      }finally{if(preparing===controller)preparing=null}
+      if(next){
+        if(panel)dialog.close();
+        checked=wasSignedIn=recoveryShown=false;
+        runningLabel.replaceChildren();
+        const previous=current;
+        current=accounts.current=next;
+        switchWorker({config,bridge,summary,view,previous});
+        return;
+      }
+      // The authenticated workspace changed. Do not transfer a draft.
+      view=null;
+    }
+    if(view)sessionStorage.setItem('cage:view:'+target.id,JSON.stringify(view));
+    localStorage.setItem('cage:last',target.id);
     if(follow)location.replace(href);
     else location.assign(href);
   };
@@ -387,6 +442,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
   const stopPoll=()=>{ clearTimeout(poll); generation++; };
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
+    preparing?.abort();
     stopPoll();
     body.replaceChildren();
   });
@@ -399,12 +455,12 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     if(!response.ok)throw Error(data.error||'无法读取添加进度。');
     return data;
   }
-  async function fetchProfiles(){
+  async function fetchProfiles(withRevision=false){
     const response=await fetch('/api/profiles',{cache:'no-store',signal:AbortSignal.timeout(9000)});
     if(!response.ok)throw Error('无法刷新账号列表。');
     const next=await response.json();
     if(!Array.isArray(next)||next.some(p=>typeof p?.id!=='string'||!p.id))throw Error('账号列表不可用。');
-    return next;
+    return withRevision?{profiles:next,revision:response.headers.get('x-cage-profile-revision')}:next;
   }
   async function updateProfiles(){
     const next=await fetchProfiles();
@@ -709,7 +765,7 @@ export function installAccountSwitcher({state,toast,loadInitial,openThread,marke
     }
     if(tab)tab.location.replace(addressFor(target,summary).href);
     else if(target.id===current.id)await openCurrent();
-    else visit(target,summary);
+    else await visit(target,summary);
   }
   let checked=false, wasSignedIn=false;
   return {

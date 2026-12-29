@@ -100,15 +100,16 @@ export function threadHistory({rpc,shared,apply,render,toast}){
   }
   async function more(current){
     if(!cursor||loading)return;
-    loading={removed:new Set()};render();
+    const load=loading={removed:new Set()};render();
     try{
       const page=await request(cursor);
+      if(load!==loading)return;
       extended=true;
       cursor=page.nextCursor;
       unavailable=page.unavailable||[];
       apply(mergeThreads(current(),page.data.filter(t=>!removed(loading,t))));
-    }catch(error){toast(error.message)}
-    finally{loading=false;render()}
+    }catch(error){if(load===loading)toast(error.message)}
+    finally{if(load===loading){loading=false;render()}}
   }
   async function lookup(session){
     session.busy=true;session.error=false;render();
@@ -164,5 +165,12 @@ export function threadHistory({rpc,shared,apply,render,toast}){
     }
     if(search)search.rows=search.rows.filter(item=>!removed(search,item));
   }
-  return {request,first,listPartial,response,accept,change,rows,controls,remove,partial};
+  // The shared cursor is keyed by worker. Retain pagination, but retire
+  // in-flight reads and viewer-specific search results.
+  function switchViewer(){
+    clearTimeout(timer);
+    initial=search=null;
+    loading=false;
+  }
+  return {switchViewer,request,first,listPartial,response,accept,change,rows,controls,remove,partial};
 }

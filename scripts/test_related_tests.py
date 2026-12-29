@@ -208,6 +208,15 @@ class Selection(unittest.TestCase):
         for name in ("shared-conversations", "account-switch"):
             self.assertNotIn(name + ".e2e.mjs", scripts["test:browser"])
         self.assertIn("native-workbench.mjs --profiles", scripts["test:profiles"])
+        for entry in ("history-preview", "app"):
+            self.assertIn(f"--outfile=public/{entry}.bundle.js", scripts["test:profiles"])
+
+    def test_shared_switch_checks_worker_routing_and_history(self):
+        path = "webui/public/shared-switch.js"
+        selected = " ".join(self.commands(path))
+        for group in ("accounts", "history", "bridge"):
+            self.assertIn(f"resilience/{group}.test.js", selected)
+        self.assertIn("bun tests/conversation-cache.e2e.mjs", self.commands(path, level="browser"))
 
     def test_account_enrollment_across_controller_and_browser(self):
         for path in ("scripts/account_broker.py", "webui/public/account-switcher.js", "webui/public/account-enrollment.js"):

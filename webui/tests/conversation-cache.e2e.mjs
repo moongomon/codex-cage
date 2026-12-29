@@ -55,6 +55,7 @@ async function scenario(run,expected=[]){
       headers:{'x-cage-profile-revision':fixture.revision||'verified'}});
     if(path.endsWith('/api/config')&&fixture.offline)return route.fulfill({status:503});
     if(path.endsWith('/api/config'))return json({home:'/workspace',defaultCwd:'/workspace/demo'});
+    if(fixture.quotas&&path.endsWith('/api/account'))return json({type:'chatgpt',displayName:'Profile'});
     if(path.endsWith('/api/rpc'))return json({result:{data:[]}});
     if(path.includes('/api/'))return json({});
     if(!/^\/[a-z.0-9-]*$/.test(path))return route.fulfill({status:404});
@@ -64,6 +65,7 @@ async function scenario(run,expected=[]){
   });
   function resultFor({method,params,account}){
     switch(method){
+      case 'account/rateLimits/read':return {rateLimits:{primary:{windowDurationMins:300,usedPercent:fixture.quotas?.[account]}}};
       case 'model/list':return {data:[{id:'model',model:'model',isDefault:true}]};
       case 'permissionProfile/list':return {data:[{id:'reviewer'}]};
       case 'cage/list':return {data:account==='alpha'?[fixture.topic||topic,other]:[topic]};
@@ -535,23 +537,96 @@ try{
     console.log('PASS repeated read failure retains a read-only preview and a late reply cannot replace a newer selection');
   });
 
-  await scenario(async({page,hold,row,history,open,live,preview,fixture,settled})=>{
+  await scenario(async({page,open,hold,live,calls,settled,row})=>{
+    const pending=hold('host/thread/live');
+    await open('alpha','lake');
+    await live('Lake answer');
+    assert.equal((await pending.first()).request.params.threadId,'lake');
+    await page.evaluate(()=>{window.originalDocument=document});
+    await page.click('#switchAccount');
+    await page.locator('.account-switcher section').filter({hasText:'Beta'}).getByRole('button',{name:'Switch',exact:true}).click();
+    await page.waitForURL(url=>url.searchParams.get('account')==='beta'&&!url.searchParams.has('thread'));
+    pending.release();
+    await settled();
+    assert(await page.evaluate(()=>window.originalDocument===document));
+    assert.equal(await row('lake').count(),0);
+    assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active),null);
+    assert.deepEqual(calls.filter(c=>c.account==='beta'&&c.params?.threadId==='lake'),[]);
+    await row('trail').click();
+    await live('Waypoint 119');
+    console.log('PASS interrupted private history poll cannot issue a fallback read on the new account');
+  });
+
+  await scenario(async({page,fixture,open,history,live,hold,calls,settled,preview})=>{
+    await page.addInitScript(()=>{
+      if(window===top)IDBFactory.prototype.open=()=>{throw new DOMException('Blocked','SecurityError')};
+    });
+    fixture.quotas={alpha:12,beta:100};
+    await open();
+    await live('Waypoint 119');
+    const quota=percent=>page.locator('#sidebarUsage .sidebar-usage-value').getByText(percent,{exact:true}).waitFor();
+    await quota('88%');
+    await page.fill('#prompt','Selected draft');
+    await page.evaluate(()=>{
+      window.originalDocument=document;
+      localStorage.setItem('cage:beta:codex-webui-permission-mode','full-access');
+      document.querySelector('#prompt').setSelectionRange(2,7,'backward');
+      document.querySelector('#conversation').scrollTop=210;
+    });
+    await settled();
+    const top=await history.evaluate(el=>el.scrollTop);
+    assert(top>0);
+    async function change(name){
+      await page.click('#switchAccount');
+      const card=page.locator('.account-switcher section').filter({hasText:name});
+      await card.getByRole('button',{name:/^(Switch|切换)$/}).click();
+      await page.waitForURL(url=>url.searchParams.get('account')===name.toLowerCase());
+      assert(await page.evaluate(()=>window.originalDocument===document));
+      assert.equal(await page.inputValue('#prompt'),'Selected draft');
+      assert.deepEqual(await page.locator('#prompt').evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[2,7,'backward']);
+      assert.equal(await page.innerText('#activeAccount'),name);
+    }
+    const delayed=hold('cage/read');
+    await change('Beta');
+    await delayed.first();
+    await quota('0%');
+    await preview('Waypoint 119');
+    assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.selectedPermission().mode),'full-access');
+    assert.equal(calls.filter(c=>c.account==='beta'&&c.method==='permissionProfile/list').length,1);
+    delayed.detach();
+    await change('Alpha');
+    await live('Waypoint 119');
+    delayed.release('No access');
+    await quota('88%');
+    await settled();
+    assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.selectedPermission().mode),'default');
+    assert.equal(await history.evaluate(el=>el.scrollTop),top);
+    assert.equal(await history.locator('.history-load-error').count(),0);
+    assert.equal(new URL(page.url()).searchParams.get('threadOwner'),null);
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('cage:tab')),'alpha');
+    console.log('PASS rapid shared switches preserve the draft selection and reading position while quota and permissions follow the viewer');
+  });
+
+  await scenario(async({page,hold,row,history,open,live,preview,fixture,settled,calls})=>{
     await open('alpha','lake');
     await live('Lake answer');
     await row('trail').click();
     await live('Waypoint 119');
-    const list=hold('cage/list'),read=hold('cage/read');
+    await page.fill('#prompt','Trail draft');
+    const read=hold('cage/read');
     await page.click('#switchAccount');
     const target=page.locator('.account-switcher section').filter({hasText:'Beta'});
+    await page.evaluate(()=>{window.seen.clear();window.originalDocument=document});
     await target.getByRole('button',{name:'Switch',exact:true}).click();
     await page.waitForURL(url=>url.searchParams.get('account')==='beta'&&url.searchParams.get('thread')==='trail');
-    await list.first();
+    assert(await page.evaluate(()=>window.originalDocument===document),'Shared switch replaced the document');
+    assert.equal(await page.inputValue('#prompt'),'Trail draft');
     await row('trail').waitFor();
     await preview('Waypoint 119');
     assert.equal(await row('lake').count(),0);
     assert.equal(new URL(page.url()).searchParams.get('threadOwner'),'alpha');
-    list.release();
     await read.first();
+    assert.equal(calls.filter(c=>c.account==='beta'&&c.method==='cage/list').length,0);
     read.release();
     await live('Waypoint 119');
     const seen=()=>page.evaluate(()=>[...window.seen]);

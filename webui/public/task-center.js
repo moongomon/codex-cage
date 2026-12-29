@@ -55,8 +55,8 @@ export function installTaskCenter(openThread,openActivity){
   const get=selector=>dialog.querySelector(selector);
   const account=get('[data-account]'),project=get('[data-project]'),status=get('[data-status]');
   const list=get('[data-list]'),note=get('[role=status]');
-  const current=accounts?.current||{id:'',name:'本机'};
-  const profiles=accounts?.profiles||[current];
+  const current=()=>accounts?.current||{id:'',name:'本机'};
+  const profiles=accounts?.profiles||[current()];
   for(const p of profiles)account.add(new Option(p.name,p.id));
   account.hidden=profiles.length===1;
   let rows=[],version=0,timer,controller;
@@ -130,16 +130,16 @@ export function installTaskCenter(openThread,openActivity){
       }
       button.append(title,badge,info);
       button.onclick=()=>{
-        if(r.profile.id!==current.id){
+        if(r.profile.id!==current().id){
           window.open('/?'+new URLSearchParams({account:r.profile.id,thread:r.id}),'_blank','noopener');
           return;
         }
         dialog.close();
-        void openThread(r.id,{id:r.id,cwd:r.cwd,cageOwner:current.id});
+        void openThread(r.id,{id:r.id,cwd:r.cwd,cageOwner:current().id});
       };
       line.append(button);
       if(r.parent){
-        const activity=taskActivity(r,current.id);
+        const activity=taskActivity(r,current().id);
         if(activity&&openActivity){
           const detail=createControl('button');
           detail.type='button';
