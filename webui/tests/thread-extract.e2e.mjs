@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import {workbench} from './offline-workbench.mjs';
+import {ExpectedRejection} from './fixture-outcomes.mjs';
+
+const source={id:'source',cwd:'/workspace/demo',name:'Supervisor',turns:[],status:{type:'idle'}};
+const thread={...source,id:'other',name:'Keep'};
+const copy={...thread,id:'result',name:'Dark mode'};
+const rows=[{group:0,role:'user',text:'dark mode <b>hello</b>'},{group:0,role:'assistant',text:'Supervisor'},
+  {group:1,role:'user',text:'Export CSV'},{group:2,role:'assistant',text:'Dark mode done'}];
+const threads=[thread,source];
+let waitRank,drop=false;
+const writes=[];
+await workbench({thread,viewport:{width:360,height:740},handle:async(method,p)=>{
+  if(method==='thread/list')return {data:threads};
+  if(['thread/read','thread/resume'].includes(method))return {thread:threads.find(t=>t.id===p.threadId)};
+  if(method==='host/thread/rank'){
+    assert(p.model);
+    if(waitRank)await waitRank.promise;
+    return {indices:[2]};
+  }
+  if(method==='host/thread/extract'){
+    assert.equal(p.threadId,source.id);
+    if(p.action==='preview')return {nonce:'token',revision:'v1',rows};
+    writes.push(p);
+    if(drop)throw new ExpectedRejection('Creation unconfirmed. Check the conversation list before trying again.');
+    threads.push(copy);
+    return {thread:copy};
+  }
+}},async({page,calls})=>{
+  const box=page.locator('.extract-dialog[open]');
+  const click=name=>page.getByRole('button',{name,exact:true}).click();
+  const input=box.locator('input[type=text]');
+  const open=async name=>{
+    if(!await page.locator('.thread-item[data-id=source]').isVisible())await page.locator('#toggleSidebar').click();
+    await page.locator('.thread-item[data-id=source] .thread-options').click();
+    await click(name);
+    await input.waitFor();
+  };
+  const selected=n=>page.waitForFunction(n=>document.querySelectorAll('.extract-line input:checked').length===n,n);
+  const url=page.url();
+  await page.fill('#prompt','draft text');
+  await open('按功能提取会话');
+  await input.fill('   ');
+  assert(await box.getByRole('button',{name:'创建新会话'}).isDisabled());
+  await input.fill('unmatched');
+  await box.getByText(/未匹配到消息/).waitFor();
+  assert.deepEqual(await box.locator('.extract-count data').allTextContents(),['0','4']);
+  await input.fill('Dark mode');
+  await selected(3);
+  assert.equal(await box.locator('.extract-line b').count(),0);
+  assert.equal(await box.locator('.extract-line bdi').nth(1).textContent(),'Supervisor');
+  assert(await box.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.selectOption('#languageSelect','en',{force:true});
+  await box.getByRole('button',{name:'Select with AI'}).waitFor();
+  assert.equal(await box.locator('.extract-line bdi').nth(1).textContent(),'Supervisor');
+  waitRank=Promise.withResolvers();
+  await click('Select with AI');
+  await input.fill('dark');
+  await selected(3);
+  waitRank.resolve();
+  await page.waitForFunction(()=>!window.__codexWebuiDebug.state.pending.size);
+  await selected(3);
+  await page.keyboard.press('Escape');
+  assert.equal(page.url(),url);
+  assert.equal(await page.inputValue('#prompt'),'draft text');
+  assert.deepEqual(writes,[]);
+  await open('Extract by feature');
+  await input.fill('spreadsheet download');
+  await click('Select with AI');
+  await selected(1);
+  assert.deepEqual(await box.locator('.extract-line bdi').allTextContents(),['Export CSV']);
+  drop=true;
+  await click('Create conversation');
+  await box.getByText(/Creation unconfirmed/).waitFor();
+  assert(await box.getByRole('button',{name:'Create conversation'}).isDisabled());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#prompt'),'draft text');
+  assert.equal(page.url(),url);
+  assert.equal(writes.length,1);
+  drop=false;
+  await open('Extract by feature');
+  await input.fill('Dark mode');
+  await selected(3);
+  await click('Show all messages');
+  await box.locator('.extract-line input').nth(1).uncheck();
+  await click('Show selected only');
+  assert.equal(await box.locator('.extract-line').count(),2);
+  waitRank=Promise.withResolvers();
+  await click('Select with AI');
+  await click('Stop selection');
+  await selected(2);
+  waitRank.resolve();
+  await page.waitForFunction(()=>!window.__codexWebuiDebug.state.pending.size);
+  assert.deepEqual(await box.locator('.extract-line bdi').allTextContents(),['dark mode <b>hello</b>','Dark mode done']);
+  await click('Create conversation');
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='result');
+  assert.deepEqual(writes.map(p=>p.selected),[[2],[0,3]]);
+  assert.equal(writes[1].goal,'Dark mode');
+  assert(!calls.some(c=>['host/cagePlugins','turn/start','thread/start','thread/fork'].includes(c.method)&&c.params.threadId==='source'));
+  assert.equal(await page.inputValue('#prompt'),'');
+  assert.equal(threads.length,3);
+  console.log('PASS mobile extraction, source identity, manual edits, late AI, cancellation and lost receipt');
+});

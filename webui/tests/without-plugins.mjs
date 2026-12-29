@@ -44,4 +44,5 @@ try{
     assert(await page.isVisible('#taskCenterButton'));
   });
   await run('tests/native-workbench.mjs','--empty');
+  await run('tests/native-workbench.mjs','--extract');
 }finally{rmSync(root,{recursive:true,force:true})}

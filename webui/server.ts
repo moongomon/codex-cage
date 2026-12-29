@@ -22,6 +22,7 @@ import {stationService} from "./station-mcp.js";
 import {QuotaEvents} from './quota-events.js';
 import {recentThread,alreadySent,turnPage} from './turn-pages.js';
 import {RemoteHosts} from './remote-hosts.js';
+import {extractThread,rankMessages} from './thread-extract.js';
 import {importThread} from "./thread-import.js";
 import {ThreadProjects} from './thread-projects.js';
 import {skillFile,mcpAction} from './extensions.js';
@@ -683,7 +684,7 @@ function broadcast(data: any) {
   for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
 }
 
-async function dispatchBrowserMessage(message: any, client?: WebSocket) {
+async function dispatchBrowserMessage(message: any, client?: WebSocket, internalHistory=false) {
   const id = message?.id;
   if (message?.type === "rpc") {
     try {
@@ -717,6 +718,18 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         }));
         return {type:'rpc/result',id,result};
       }
+      if(message.method==='host/thread/extract'){
+        if(params.prior!==undefined&&!internalHistory)throw Error('Invalid message selection.');
+        if(worker&&params.action==='create')await requireWorkerLogin();
+        const generation=pluginThreads.generation;
+        nativeCalls++;
+        try{
+          const result=await extractThread(params,{root:codexSessionsRoot,request,redaction,
+            current:()=>connected&&!shuttingDown&&!switchingProvider&&pluginThreads.generation===generation&&!editStorage.busy.has(params.threadId)});
+          return {type:'rpc/result',id,result};
+        }finally{nativeCalls--;releaseProtection()}
+      }
+      if(message.method==='host/thread/rank')return {type:'rpc/result',id,result:await rankMessages(params,temporary)};
       const stationActivity=message.method==='thread/list'&&params.cageStationActivity===true;
       if(stationActivity)delete params.cageStationActivity;
       if(autoTitle)delete params.cageAutoTitle;
@@ -1247,7 +1260,7 @@ const server = createServer(async (req, res) => {
       const message = url.pathname === "/api/rpc"
         ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
         : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, result: payload.result, error: payload.error };
-      const reply = await dispatchBrowserMessage(message);
+      const reply = await dispatchBrowserMessage(message,undefined,handoff);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
       res.end(JSON.stringify(reply));
     } catch (error) {

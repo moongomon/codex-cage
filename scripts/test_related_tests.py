@@ -42,6 +42,16 @@ class Selection(unittest.TestCase):
             self.assertEqual(args.count("./tests/resilience/retitle.test.js"), 1)
             self.assertEqual(args.count("tests/retitle.e2e.mjs"), 1)
 
+    def test_feature_extraction_selection(self):
+        for path in ("public/extract-filter.js", "public/thread-extract.js", "public/thread-extract.css",
+                     "thread-extract.js", "public/desktop.js", "account-hub.js", "shared-conversations.js",
+                     "temporary-threads.js", "tests/resilience/extract.test.js"):
+            plan = selector.plan(["webui/" + path], [], ci=True)
+            args = [arg for _, cmd in plan for arg in cmd]
+            for suite in ("./tests/thread-extract.test.js", "./tests/resilience/extract.test.js",
+                          "tests/thread-extract.e2e.mjs"):
+                self.assertEqual(args.count(suite), 1, (path, suite))
+
     def test_shared_history_windows(self):
         for path in ("shared-conversations.js", "public/history-reader.js", "public/command-tools.js"):
             plan = selector.plan(["webui/" + path], [], ci=True)

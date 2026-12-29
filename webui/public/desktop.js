@@ -1,3 +1,4 @@
+import {extractDialog} from './thread-extract.js';
 import {ui} from './ui-values.js';
 import {prefixControl,prefixFor} from './git-defaults.js';
 import {button as actionButton,controlModel,dialogHeader} from './panel-kit.js';
@@ -153,6 +154,7 @@ export function threadActions({rpc,threadAction,archiveRestored,archiveChanged:o
         if(pins.has(pinId))pins.delete(pinId);else pins.add(pinId);
         localStorage.setItem(pinKey,JSON.stringify([...pins]));renderThreads();close();
       }),
+      button('Extract by feature',()=>{close();extractDialog({thread,title:titleOf(thread),rpc,state,openThread,refreshThreadList})}),
       button('会话消毒（完整导入）',async()=>{
         if(!confirm('将所属工作站的完整历史（含工具记录）导入新的独立会话？开头将加入恢复说明，提醒模型核对工作区和未完成事项。原会话保留，外部文件不会复制。'))return;
         const result=await threadAction(thread,'host/thread/import');

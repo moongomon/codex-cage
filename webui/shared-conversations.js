@@ -1,3 +1,4 @@
+import {withPrior,extractionUnknown} from './thread-extract.js';
 import {isSupervisorMessage} from './public/message-source.js';
 import {AutoContinue} from './auto-continue.js';
 import {pluginTargets,legacyMethods} from './cage-plugins.js';
@@ -1044,7 +1045,7 @@ export class Conversations {
       else if(method==='cage/compose')result=await this.compose(profile,params);
       else if(method==='cage/read')result=await this.read(profile,params);
       else if(method==='cage/action')result=await this.action(profile,params);
-      else if(method==='host/thread/retitle'){
+      else if(method==='host/thread/extract'||method==='host/thread/retitle'){
         if(typeof tid!=='string'||!tid||params.prior!==undefined||this.profiles.get(profile.id)!==profile)throw Error(stale);
         const run=async()=>{
           const source=params.owner&&params.owner!==profile.id?this.source(profile,params.owner):profile;
@@ -1058,15 +1059,32 @@ export class Conversations {
             if(link)this.checkContributors(profile,link);
           };
           check();
-          if((thread.name||link?.title||null)!==params.expectedName)return {reason:'changed'};
-          const {action,name,revision}=params;
-          const reply=await this.call(source,method,{threadId:tid,action,name,revision,expectedName:thread.name||null});
-          check();
-          if(this.successor(tid))throw Error(stale);
-          return reply;
+          if(method==='host/thread/retitle'){
+            if((thread.name||link?.title||null)!==params.expectedName)return {reason:'changed'};
+            const {action,name,revision}=params;
+            const reply=await this.call(source,method,{threadId:tid,action,name,revision,expectedName:thread.name||null});
+            check();
+            if(this.successor(tid))throw Error(stale);
+            return reply;
+          }
+          let dispatched=false;
+          try{
+            const result=await withPrior(params,link?this.snapshot(link):[],p=>{
+              dispatched=p.action==='create';
+              return this.call(source,method,p);
+            });
+            check();
+            if(params.action==='preview')return result;
+            const copy=result.thread;
+            if(!copy?.id||copy.id===tid||source!==profile&&!sharedDirectory(copy.cwd))throw Error(stale);
+            return {thread:{id:copy.id,cwd:copy.cwd,cageOwner:source.id,cageRoot:copy.id}};
+          }catch(error){
+            if(dispatched&&!error.rejected)throw Error(extractionUnknown);
+            throw error;
+          }
         };
         // A read-only suggestion must not block normal messages or a manual rename.
-        result=params.action==='preview'?await run():await this.exclusive(tid,run);
+        result=method==='host/thread/retitle'&&params.action==='preview'?await run():await this.exclusive(tid,run);
       }
       else if(method==='cage/project'){
         if(!tid||!sharedDirectory(params.cwd))throw Error('请选择共享工作区中的项目。');

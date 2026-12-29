@@ -14,6 +14,7 @@ DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
     "retitle": "thread-sidebar server-security shared-conversations",
+    "extract": "thread-extract thread-import server-security shared-conversations",
     "supervisor": "supervisor auto-continue",
     "redaction": "redaction",
     "rooms": "rooms rooms-project rooms-patches",
@@ -41,6 +42,7 @@ UNITS = {
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
     "retitle": "retitle thread-sidebar",
+    "extract": "thread-extract",
     "supervisor": "supervisor",
     "redaction": "redaction",
     "rooms": "rooms rooms-native rooms-config-refresh",
@@ -202,6 +204,8 @@ EXTRA = {
     "folder-service": "files git",
     "thread-import": "history",
     "thread-retitle": "retitle",
+    "thread-extract": "extract",
+    "extract-filter": "extract",
     "thread-projects": "history files",
     "preview": "browser files",
     "project-service": "git",
@@ -350,6 +354,9 @@ def plan(paths, scopes, level="related", *, ci=False):
                     "webui/public/thread-sidebar.js", "webui/public/thread-sidebar.css",
                     "webui/shared-conversations.js", "webui/temporary-threads.js", "webui/server-security.js"):
             scopes.add("retitle")
+        if path in ("webui/server.ts", "webui/public/desktop.js", "webui/shared-conversations.js",
+                    "webui/temporary-threads.js", "webui/account-hub.js", "webui/public/message-source.js"):
+            scopes.add("extract")
         if path.startswith(("webui/plugins/supervisor/", "webui/tests/supervisor", "webui/tests/resilience/supervisor")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
             "webui/public/browser-plugins.js", "webui/server.ts", "webui/temporary-threads.js",

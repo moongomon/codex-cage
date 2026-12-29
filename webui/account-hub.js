@@ -81,7 +81,7 @@ export function forwardHttp(req, res, {profile,path}) {
 export const sharedRpcLimit=256000+2*historyLimit;
 export async function workerRpc(profile, method, params, signal) {
   const body=JSON.stringify({id:1,method,params});
-  const shared=method==='turn/start'&&params?.additionalContext?.sharedConversation||method==='host/edit'&&params?.editBinding;
+  const shared=method==='host/thread/extract'&&params?.prior||method==='turn/start'&&params?.additionalContext?.sharedConversation||method==='host/edit'&&params?.editBinding;
   const headers={...internalHeaders(profile),'content-type':'application/json'};
   if(shared)headers['x-cage-history']='1';
   if(Buffer.byteLength(body)>(shared?sharedRpcLimit:256000))throw Object.assign(Error('请求过大，请缩短内容或使用手动交接。'),{rejected:true});

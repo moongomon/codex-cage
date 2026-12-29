@@ -195,6 +195,20 @@ try {
   console.log('PASS native memory receipts under each prompt across handoffs, resend and reload');
   assert.equal(address().get('thread'),before);
   console.log('PASS editing after handoff preserves the conversation, URL, title and sidebar after reload');
+  const current=page.locator('.thread-item[data-id="'+writer+'"]');
+  await current.hover();
+  await current.locator('.thread-options').click();
+  await option('按功能提取会话').click();
+  await menu.locator('input[type=text]').fill('second question, continue after editing');
+  await wait(()=>document.querySelectorAll('.extract-dialog input:checked').length===4);
+  await option('创建新会话').click();
+  await page.waitForFunction(writer=>window.__codexWebuiDebug.state.active?.id!==writer,writer);
+  await wait(()=>document.querySelectorAll('#conversation .message-text').length===2);
+  const extracted=await page.innerText('#conversation');
+  assert(extracted.includes('second question')&&extracted.includes('continue after editing')&&!extracted.includes(sample));
+  assert.notEqual(address().get('thread'),before);
+  assert.equal(await page.locator('.thread-item[data-id="'+writer+'"]').count(),1);
+  console.log('PASS extract older and latest writers into an independent conversation');
   assert.deepEqual(errors,[]);
   console.log('PASS: shared view, stable conversation, target send, persisted history');
 } finally { await browser.close(); }

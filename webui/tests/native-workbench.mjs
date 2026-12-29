@@ -22,7 +22,8 @@ const model=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const body=await req.json();
   calls.push(body);
   const id='resp_'+calls.length;
-  const text=body.text?.format?.schema?.properties?.title?JSON.stringify({title:'Shared fixture title'}):body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
+  const text=body.text?.format?.schema?.properties?.indices?JSON.stringify({indices:[0,1,4,5]}):
+    body.text?.format?.schema?.properties?.title?JSON.stringify({title:'Shared fixture title'}):body.text?.format?.schema?JSON.stringify({answer:'Synthetic reply'}):profilesMode?'history verified [Writer file](sandbox:/tmp/worker-output.txt)':'Synthetic response '+calls.length;
   const executing=launchTerminal||memoryCall;
   const action=memoryCall||{name:'exec_command',arguments:JSON.stringify({cmd:'sleep 25',yield_time_ms:100,login:false})};
   memoryCall=null;
@@ -203,6 +204,42 @@ async function profilesTest(){
     assert.deepEqual(await memory(profiles[0],{action:'list'}),[]);
     console.log('PASS memory recall on all four turns and shared deletion');
   }finally{await Promise.all(children.map(stop))}
+}
+async function extractTest(){
+  const {thread}=await rpc('thread/start',{cwd});
+  const threadId=thread.id;
+  async function send(threadId,text){
+    const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text,text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id&&p.turn.status==='completed');
+  }
+  const read=async threadId=>(await rpc('thread/read',{threadId,includeTurns:true})).thread;
+  for(const text of ['first feature','unrelated marker','feature fix'])await send(threadId,text);
+  const before=(await read(threadId)).turns;
+  const {rows,nonce,revision}=await rpc('host/thread/extract',{threadId,action:'preview'});
+  assert.equal(rows.length,6);
+  const {indices}=await rpc('host/thread/rank',{goal:'feature',rows,model:'gpt-5.5'});
+  assert.deepEqual(indices,[0,1,4,5]);
+  // This CLI can still advertise patch and search in read-only mode.
+  assert((calls.at(-1).tools||[]).every(tool=>['apply_patch','tool_search'].includes(tool.name||tool.type)));
+  const create={threadId,action:'create',selected:indices,nonce,revision,goal:'feature'};
+  const {thread:copy}=await rpc('host/thread/extract',create);
+  assert.notEqual(threadId,copy.id);
+  assert.equal(calls.length,4);
+  ws.terminate();await stop(app);await startWorker();
+  await assert.rejects(rpc('host/thread/extract',create),/unconfirmed/);
+  const restored=await read(copy.id);
+  assert.equal(restored.name,'feature');
+  assert.equal(restored.turns.length,2);
+  assert.equal(restored.forkedFromId,null);
+  assert.equal(restored.cwd,cwd);
+  assert.equal((await rpc('thread/list',{limit:10})).data.length,2);
+  await rpc('thread/resume',{threadId:copy.id});
+  await send(copy.id,'next task');
+  const context=JSON.stringify(calls.at(-1).input);
+  for(const term of ['first feature','Synthetic response 1','feature fix','Synthetic response 3','next task'])assert(context.includes(term));
+  for(const term of ['unrelated marker','Synthetic response 2'])assert(!context.includes(term));
+  assert.deepEqual((await read(threadId)).turns,before);
+  console.log('PASS isolated model selection, independent history, restart, duplicate refusal and continuation');
 }
 async function singleTest(){
   await assert.rejects(rpc('thread/start',{cwd,config:{features:{memories:true}}}),/记忆/);
@@ -695,6 +732,7 @@ async function goalLimitsTest(){
 try{
   await start();
   if(process.argv.includes('--retitle'))await retitleTest();
+  else if(process.argv.includes('--extract'))await extractTest();
   else if(process.argv.includes('--goal-limits'))await goalLimitsTest();
   else if(process.argv.includes('--empty')){
     const catalog=await rpc('host/cagePlugins',{apiVersion:1,action:'catalog'});
