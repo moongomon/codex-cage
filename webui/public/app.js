@@ -40,7 +40,8 @@ import {historyPreview as createHistoryPreview} from './history-preview.js';
 import {threadHistory,mergeThreads,threadUpdatedAt,renderSummaryThreadId} from './thread-history.js';
 import {openingDraft,composeTarget} from './sync-composer.js';
 import {draftStore,normalizedDraft,projectDraftKey,threadDraftKey} from './drafts.js';
-import {attachmentCard,attachmentSummary,attachedText,splitAttachments,uploadedPath} from './attachments.js';
+import {AttachmentUploads,uploadAttachment} from './attachment-uploads.js';
+import {attachmentCard,uploadCard,attachmentSummary,attachedText,splitAttachments,uploadedPath} from './attachments.js';
 import {conversationScroll} from './conversation-scroll.js';
 import {remoteHost,sharedDirectory,accounts,accountPath,preferenceKey,browserAddress,threadAddress,threadWriterProfile,threadWriter} from './account-routing.js';
 import {installAutoContinue} from './auto-continue.js';
@@ -1060,10 +1061,10 @@ function freshConversation(){
   // Returning from a thread restores the project draft. An explicit second New chat
   // starts empty, keeping one recoverable draft for this project.
   const key=projectDraft();
-  if(!state.active&&draftKey===key&&($('#prompt').value||state.attachments.length)){
-    drafts.write('previous:'+key,{text:$('#prompt').value,attachments:state.attachments,images:[...markedImages]});
+  if(!state.active&&draftKey===key&&($('#prompt').value||state.attachments.length||uploads.unfinished.length)){
+    drafts.write('previous:'+key,{text:$('#prompt').value,attachments:state.attachments,unfinished:uploads.unfinished,images:[...markedImages]});
     const backup=drafts.read('previous:'+key);
-    if(backup.text!==$('#prompt').value||backup.attachments.length!==state.attachments.length)return;
+    if(backup.text!==$('#prompt').value||backup.attachments.length!==state.attachments.length||backup.unfinished.length!==uploads.unfinished.length)return;
     drafts.write(key,{});
   }
   startNewTask();
@@ -1071,9 +1072,9 @@ function freshConversation(){
 function updatePreviousDraft(){
   const restore=$('#previousDraft');
   const saved=draftKey&&!state.active?drafts.read('previous:'+draftKey):null;
-  restore.hidden=!saved||!(saved.text||saved.attachments.length)||Boolean($('#prompt').value||state.attachments.length);
+  restore.hidden=!saved||!(saved.text||saved.attachments.length||saved.unfinished.length)||Boolean($('#prompt').value||state.attachments.length||uploads.unfinished.length);
   restore.onclick=()=>{
-    if(!saved||state.active||$('#prompt').value||state.attachments.length)return;
+    if(!saved||state.active||$('#prompt').value||state.attachments.length||uploads.unfinished.length)return;
     drafts.write(draftKey,saved);
     sessionView.cancelVoice();
     restoreDraft(draftKey);
@@ -2423,16 +2424,16 @@ function prepareTurn(consume=true){
 }
 function setPlanMode(active){state.planMode=Boolean(active);refreshComposerPlaceholder();syncPermissionControl()}
 function applyAutocompleteToken(match,replacement){const input=$('#prompt'),result=applyComposerSuggestion(input.value,match,replacement);input.value=result.text;input.setSelectionRange(result.cursor,result.cursor);resizePrompt()}
-function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML='';for(const mention of state.composerMentions){const chip=document.createElement('div');chip.className='composer-context-chip';chip.dataset.contextId=mention.id;chip.innerHTML=`${codexIcon(mention.icon||'file')}<span>${escapeHtml(mention.title)}</span>${buttonHtml({'aria-label':'Remove '+mention.title},`${codexIcon('x')}`)}`;chip.querySelector('button').onclick=()=>{state.composerMentions=state.composerMentions.filter(item=>item.id!==mention.id);renderContextTray()};tray.append(chip)}for(const path of state.attachments){
-    tray.append(attachmentCard(path,{remove:()=>{
+function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML='';for(const mention of state.composerMentions){const chip=document.createElement('div');chip.className='composer-context-chip';chip.dataset.contextId=mention.id;chip.innerHTML=`${codexIcon(mention.icon||'file')}<span>${escapeHtml(mention.title)}</span>${buttonHtml({'aria-label':'Remove '+mention.title},`${codexIcon('x')}`)}`;chip.querySelector('button').onclick=()=>{state.composerMentions=state.composerMentions.filter(item=>item.id!==mention.id);renderContextTray()};tray.append(chip)}for(const row of uploads.rows){
+    tray.append(uploadCard(row,uploads,()=>{
+      const {path}=row;
       for(const [label,image] of markedImages){
         if(image!==path)continue;
         markedImages.delete(label);
         $('#prompt').value=$('#prompt').value.replace(label,'');
       }
-      state.attachments=state.attachments.filter(p=>p!==path);
-      renderContextTray();resizePrompt();
-    }}));
+      uploads.remove(row);
+    },t));
   }
   tray.hidden=!tray.childElementCount;
 }
@@ -2497,8 +2498,13 @@ async function resumeActiveThread(){
 }
 const attachmentButton = document.querySelector('[data-composer-control="add"]');
 const attachmentInput = $('#composerFileInput');
-let attachmentUploadQueue = Promise.resolve();
-function composerProgress(){return {uploads:0,file:null}}
+const uploads=new AttachmentUploads((...args)=>uploadAttachment(apiFetch,...args),()=>{
+  state.attachments=uploads.paths;
+  renderContextTray();resizePrompt();
+});
+function composerProgress(){return {uploads:0}}
+function uploading(){return progress.uploads>0||uploads.pending}
+function attachmentsBlocked(){return uploading()||checkingDraftFiles||uploads.failed}
 let progress=composerProgress();
 const pendingSends=new Set();
 const commandSaves=new Map();
@@ -2514,9 +2520,10 @@ function renderComposerProgress(){
   const status=$('#composerProgress'),labels=[];
   if(commandSaves.size&&commandSaves.has(commandKey()))labels.push(t(commandSaves.get(commandKey())));
   if(sendingCurrentDraft())labels.push(t('Sending… Waiting for Codex confirmation'));
-  if(progress.uploads)labels.push(t('Uploading'));
+  if(uploading())labels.push(t('Uploading'));
   else if(checkingDraftFiles)labels.push(t('Checking attachments…'));
-  const {file}=progress;
+  else if(uploads.failed)labels.push(t('Retry or remove failed attachments before sending.'));
+  const {file}=uploads;
   const content=document.createDocumentFragment();
   content.append(labels.join('  '));
   if(file)content.append(ui` ${file.index}/${file.total}  ${file.name}`);
@@ -2524,7 +2531,7 @@ function renderComposerProgress(){
   status.hidden=!labels.length;
 }
 let composerDraftId = 0;
-let activeUploadController = null;
+let enqueuing=false;
 
 let annotationNumber=0;
 const markedImages = new Map();
@@ -2532,7 +2539,7 @@ const drafts=draftStore(preferences,message=>toast(message,6500));
 let draftKey=null,checkingDraftFiles=false;
 const projectDraft=()=>projectDraftKey(currentSidebarProjectKey());
 function saveDraft(){
-  drafts.write(draftKey,{text:$('#prompt').value,attachments:state.attachments,images:[...markedImages]});
+  drafts.write(draftKey,{text:$('#prompt').value,attachments:state.attachments,unfinished:uploads.unfinished,images:[...markedImages]});
 }
 function restoreDraft(key,view){
   // Draft storage is scoped to the viewer. Submission separately verifies
@@ -2543,7 +2550,7 @@ function restoreDraft(key,view){
   let saved=drafts.read(key);
   if(view&&(view.draft||view.attachments?.length)){
     const incoming=normalizedDraft({...view,text:view.draft});
-    if(!saved.text&&!saved.attachments.length){
+    if(!saved.text&&!saved.attachments.length&&!saved.unfinished.length){
       saved=incoming;
       drafts.write(key,saved);
     }else if(saved.text!==incoming.text||JSON.stringify(saved.attachments)!==JSON.stringify(incoming.attachments)){
@@ -2551,6 +2558,7 @@ function restoreDraft(key,view){
     }
   }
   $('#prompt').value=saved.text;
+  uploads.reset(saved.attachments,saved.unfinished);
   state.attachments=saved.attachments;
   markedImages.clear();
   for(const [label,path] of saved.images){
@@ -2585,7 +2593,8 @@ async function verifyDraftFiles(generation,files){
   if(generation!==composerDraftId)return;
   const lost=state.attachments.filter(path=>missing.has(path));
   if(lost.length){
-    state.attachments=state.attachments.filter(path=>!missing.has(path));
+    uploads.missing(missing);
+    state.attachments=uploads.paths;
     for(const [label,path] of markedImages)if(missing.has(path))markedImages.delete(label);
     renderContextTray();resizePrompt();
     toast(ui`草稿附件已失效，请重新上传：${uiList(lost.map(path=>path.split('/').at(-1)))}`,8000);
@@ -2630,7 +2639,8 @@ const browserToolsView=browserTools({state:browserState,navigate:navigateBrowser
   status:setBrowserStatus,draft:appendDraft,desktop:()=>state.config?.desktopUrl,toast});
 function forgetSentImages(parts){
   for(const [label,path] of markedImages){
-    if(parts.some(part=>part.type==='localImage'&&part.path===path))markedImages.delete(label);
+    if(parts.some(part=>part.type==='localImage'&&part.path===path||
+      part.type==='text'&&part.text.includes(label)&&splitAttachments(part.text).paths.includes(path)))markedImages.delete(label);
   }
 }
 function renderUserContent(el,item){
@@ -2697,17 +2707,25 @@ function draftText(){
 }
 function addAttachment(path){
   if(!uploadedPath(path))throw Error('附件地址无效');
-  state.attachments.push(path);
+  uploads.attach(path);state.attachments=uploads.paths;
   renderContextTray();resizePrompt();
 }
 function messageInput(text){
   const parts=[{type:'text',text}];
+  // Keep the text references for queue edits and account handoff. Only
+  // bind actual draft files as native image parts, never paths typed in text.
+  const modalities=selectedModel()?.inputModalities;
+  const images=new Set();
+  if(!state.config.redaction&&(!Array.isArray(modalities)||modalities.includes('image'))){
+    for(const path of state.attachments)if(/\.(png|jpe?g|gif|webp)$/i.test(path))images.add(path);
+  }
   for(const [label,path] of markedImages){
     if(text.includes(label)){
-      parts.push({type:'localImage',path});
+      if(!Array.isArray(modalities)||modalities.includes('image'))images.add(path);
       if(sharedMode&&!splitAttachments(text).paths.includes(path))parts[0].text+='\nAttached file: '+JSON.stringify(path);
     }
   }
+  for(const path of images)parts.push({type:'localImage',path});
   return parts;
 }
 
@@ -2718,20 +2736,20 @@ function beginComposerDraft(loading=false) {
   advanced.clear();
   $('#sharedHistoryNotice').hidden=true;
   draftKey=null;checkingDraftFiles=false;$('#prompt').value='';
-  state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
+  uploads.reset();state.attachments=[];markedImages.clear(); clearAnnotations();resetQueueView();renderContextTray();
   sessionView.cancelVoice();
   composerDraftId++;
   progress=composerProgress();
   syncAttachmentUploadControls();
-  activeUploadController?.abort();
+
 }
 function syncAttachmentUploadControls() {
   renderComposerProgress();
-  const uploading = progress.uploads > 0 || checkingDraftFiles;
-  attachmentButton.disabled = uploading;
+  attachmentButton.disabled=uploading()||checkingDraftFiles;
+  $('#enqueue').disabled=enqueuing||attachmentsBlocked();
   const button=$('#sendButton');
   button.disabled=pauseBusy.has(state.active?.id)||
-    (button.dataset.submitMode==='pause'?interruptPending(state.active?.id,activeTurnId()):uploading)||
+    (button.dataset.submitMode==='pause'?interruptPending(state.active?.id,activeTurnId()):attachmentsBlocked())||
     (commandSaves.size>0&&commandSaves.has(commandKey()));
 }
 
@@ -2739,7 +2757,7 @@ attachmentButton.onclick = () => attachmentInput.click();
 attachmentInput.onchange = () => {
   const files = [...attachmentInput.files];
   attachmentInput.value = '';
-  queueAttachmentUploads(files);
+  uploads.add(files);
 };
 $('#prompt').addEventListener('paste', event => {
   const clipboard = event.clipboardData;
@@ -2749,7 +2767,7 @@ $('#prompt').addEventListener('paste', event => {
   const files = [...clipboard.files].filter(Boolean).length ? [...clipboard.files].filter(Boolean) : itemFiles;
   if (!files.length) return;
   if (!clipboard.getData('text/plain')) event.preventDefault();
-  queueAttachmentUploads(files.map(file => {
+  uploads.add(files.map(file => {
     if (file.name) return file;
     const extension = (file.type.split('/')[1] || 'bin').split('+')[0].replace(/[^a-z0-9]/gi, '') || 'bin';
     return new File([file], `clipboard-file.${extension}`, { type: file.type });
@@ -2801,55 +2819,18 @@ window.addEventListener('drop', event => {
   event.preventDefault();
   dropHintDepth = 0;
   showDropHint(false);
-  void filesFromDataTransfer(event.dataTransfer).then(files => {
-    if (files.length) queueAttachmentUploads(files);
-  });
-});
-function queueAttachmentUploads(files) {
-  if (!files.length) return;
-  const draftId = composerDraftId;
-  const draftIsCurrent = () => composerDraftId === draftId;
-  const batch=progress;batch.uploads++;
+  const batch=progress;
+  batch.uploads++;
   syncAttachmentUploadControls();
-  attachmentUploadQueue = attachmentUploadQueue.then(async () => {
-    const controller = new AbortController();
-    activeUploadController = controller;
-    try { await uploadAttachmentFiles(files, draftIsCurrent, controller.signal); }
-    finally { if (activeUploadController === controller) activeUploadController = null; }
-  }).finally(() => {
+  void filesFromDataTransfer(event.dataTransfer).then(files=>{
+    if(batch===progress)uploads.add(files);
+  }).catch(()=>{
+    if(batch===progress)toast(t('Select this file again'));
+  }).finally(()=>{
     batch.uploads--;
-    batch.file=null;
     syncAttachmentUploadControls();
   });
-}
-async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
-  let index=0;
-  for (const file of files) {
-    if (!draftIsCurrent()) break;
-    progress.file={index:++index,total:files.length,name:file.name};
-    renderComposerProgress();
-    try {
-      const response = await apiFetch(`/api/files/upload?name=${encodeURIComponent(file.name)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-        signal,
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.path) {
-        const message = response.status === 404
-          ? 'The server does not support uploads. Restart Codex WebUI and reload the page.'
-          : `Upload failed (HTTP ${response.status})`;
-        throw new Error(result?.error || message);
-      }
-      if (!draftIsCurrent()) break;
-      addAttachment(result.path);
-    } catch (error) {
-      if (error?.name === 'AbortError' || !draftIsCurrent()) break;
-      toast(`${file.name}: ${error.message}`);
-    }
-  }
-}
+});
 
 let sendingShared=false;
 let previewSequence=0;
@@ -2955,7 +2936,7 @@ async function sendShared(text,answerOnly=false,submission){
       ?await submission.prepared.dispatch(settings=>rpc('turn/start',{...sharedParams,...settings}))
       :await configuredRpc('turn/start',{...sharedParams,...turnModelSettings()},!answerOnly);
     if(state.active?.id!==thread.id)return;
-    if(!answerOnly&&!submission&&draftText()===text){$('#prompt').value='';state.attachments=[];}
+    if(!answerOnly&&!submission&&draftText()===text&&!attachmentsBlocked()){$('#prompt').value='';uploads.reset();state.attachments=[];}
     forgetSentImages(input);resizePrompt();
     if(!answerOnly&&!submission){state.composerMentions=[];renderContextTray()}
     await openThread(result.threadId,{id:result.threadId,cwd:thread.cwd,cageOwner:accounts.current.id});
@@ -2973,7 +2954,7 @@ function takeInput(text,persist=true){
   sessionView.cancelVoice();
   const prompt=$('#prompt');
   const sent={key:deliveryKey(),generation:composerDraftId,text,original:prompt.value,files:state.attachments,images:[...markedImages],
-    mentions:state.composerMentions,parts:messageInput(text)};
+    mentions:state.composerMentions,parts:messageInput(text),uploads:uploads.reset()};
   state.attachments=[];prompt.value='';state.composerMentions=[];
   renderContextTray();resizePrompt(persist);
   return sent;
@@ -2984,7 +2965,7 @@ function recoverInput(sent){
   if(deliveryKey()!==key){
     const saved=drafts.read(key);
     if(saved.text===original&&JSON.stringify(saved.attachments)===JSON.stringify(files))return;
-    drafts.write(key,{text:[original,saved.text].filter(Boolean).join('\n'),
+    drafts.write(key,{unfinished:saved.unfinished,text:[original,saved.text].filter(Boolean).join('\n'),
       attachments:[...new Set([...files,...saved.attachments])],images:[...images,...saved.images]});
     return;
   }
@@ -2992,7 +2973,8 @@ function recoverInput(sent){
   if(sent.generation!==composerDraftId&&prompt.value===original&&
     JSON.stringify(state.attachments)===JSON.stringify(files))return;
   prompt.value=[original,prompt.value].filter(Boolean).join('\n');
-  state.attachments=[...new Set([...files,...state.attachments])];
+  uploads.restore(sent.uploads);
+  state.attachments=uploads.paths;
   for(const [label,path] of images)if(!markedImages.has(label))markedImages.set(label,path);
   state.composerMentions=[...mentions,...state.composerMentions];
   renderContextTray();resizePrompt();
@@ -3000,7 +2982,7 @@ function recoverInput(sent){
 async function submitWhileOpening(){
   const target=opening,generation=composerDraftId,text=draftText(),input=$('#prompt');
   if(!text&&target.verified===state.active?.id&&$('#sendButton').dataset.submitMode==='pause')return interruptTurn(true);
-  if(!text||progress.uploads||checkingDraftFiles||sendingCurrentDraft())return;
+  if(!text||attachmentsBlocked()||sendingCurrentDraft())return;
   if(!state.connected||!initialOptions)return toast(modelNotReady());
   if(plugins.parse(input.value)||/^\/goal(?:\s|$)/i.test(input.value.trim()))return toast(t('Wait for this chat to sync before running a command.'));
   const pending={draft:progress,key:draftKey};
@@ -3085,7 +3067,7 @@ async function deliverPrompt(submission){
   const text=submission?.text??draftText(),turnId=submission?.turnId??activeTurnId();
   const originThreadId=state.active?.id,originGeneration=composerDraftId;
   const originChanged=()=>originGeneration!==composerDraftId||Boolean(originThreadId&&state.active?.id!==originThreadId);
-  if(!submission&&(checkingDraftFiles||progress.uploads))return;
+  if(!submission&&attachmentsBlocked())return;
   // A second submission during opening could create another thread or take
   // the first submission's one-shot options. Keep the new text editable.
   if(!submission&&!turnId&&sendingCurrentDraft())return toast(t('Sending… Waiting for Codex confirmation'));
@@ -3117,7 +3099,7 @@ async function deliverPrompt(submission){
         draftKey=threadDraftKey(state.active);
         pending.key=sent.key=draftKey;
         // Text composed while opening belongs to the newly created thread.
-        if(input.value||state.attachments.length){
+        if(input.value||state.attachments.length||uploads.unfinished.length){
           saveDraft();
           const saved=drafts.read(draftKey),previous=drafts.read(originalKey);
           if(saved.text===input.value&&saved.text===previous.text&&saved.attachments.length===state.attachments.length
@@ -3234,16 +3216,16 @@ function renderQueue({threadId,items,error,revision}){
 $('#enqueue').onclick=async()=>{
   if(loadingReadingId||preview.waiting)return;
   const threadId=state.active?.id,turnId=activeTurnId(),prompt=$('#prompt'),text=draftText();
-  if(!threadId||!turnId||!text||progress.uploads||checkingDraftFiles||plugins.parse(prompt.value))return;
+  if(!threadId||!turnId||!text||attachmentsBlocked()||plugins.parse(prompt.value))return;
   const parts=messageInput(text),draft=composerDraftId;
-  $('#enqueue').disabled=true;
+  enqueuing=true;syncAttachmentUploadControls();
   try{
     await queueRequest({threadId,turnId,action:'add',input:parts,settings:turnModelSettings()});
     if(draft!==composerDraftId)return;
-    if(state.active?.id===threadId&&draftText()===text){prompt.value='';state.attachments=[];state.composerMentions=[];renderContextTray();resizePrompt();}
+    if(state.active?.id===threadId&&draftText()===text&&!attachmentsBlocked()){prompt.value='';uploads.reset();state.attachments=[];state.composerMentions=[];renderContextTray();resizePrompt();}
     forgetSentImages(parts);
   }catch(e){toast(e.message);}
-  finally{$('#enqueue').disabled=false;}
+  finally{enqueuing=false;syncAttachmentUploadControls();}
 };
 
 // Only a user-requested pause in this tab can offer continuation.
@@ -3456,7 +3438,7 @@ async function forkUserMessage(button,threadId,turnId){
   const current=()=>generation===composerDraftId&&state.active?.id===threadId&&!foreignThread(state.active);
   if(!button.isConnected||!current()||pendingForks.has(threadId))return;
   if(activeTurnId()===turnId)return toast(t('Wait for this turn to finish before forking.'));
-  if(progress.uploads)return toast(t('Wait for uploads to finish before forking.'));
+  if(uploading())return toast(t('Wait for uploads to finish before forking.'));
   pendingForks.add(threadId);
   button.disabled=true;
   try{
@@ -3506,7 +3488,7 @@ async function openUserMessageEditor(el,item,turnId,threadId){
     if(!edited){area.focus();return}
     if(save.disabled||!current()||!box.isConnected)return;
     if(activeTurnId())return toast('请等待任务结束后再编辑。');
-    if(progress.uploads)return toast('请等附件上传完成后再编辑。');
+    if(uploading())return toast('请等附件上传完成后再编辑。');
     save.disabled=cancel.disabled=area.disabled=true;
     save.textContent='正在重发…';
     try{
@@ -4241,7 +4223,7 @@ if(!id&&!draftKey)restoreDraft(projectDraft());
 refreshComposerPlaceholder();const initialSettingsPage=settingsRoutePage();if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});connect()}
 const switcher=accounts?installAccountSwitcher({clearCache:clearHistoryCache,state,toast,resizePrompt,loadInitial,openThread,markedImages,draftScope:()=>composerDraftId}):null;
 const autoContinue=installAutoContinue({accounts,state,rpc,switcher,
-  busy:()=>sendingCurrentDraft()||sendingShared||checkingDraftFiles||progress.uploads>0});
+  busy:()=>sendingCurrentDraft()||sendingShared||attachmentsBlocked()});
 installPanelResize();
 boot();
 

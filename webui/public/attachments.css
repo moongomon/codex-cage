@@ -1,0 +1,12 @@
+.composer-context-tray:has(.attachment-transfer){max-height:min(28vh,220px);overflow:auto;padding:12px 14px 5px;gap:12px}
+.attachment-file .ui-value,.attachment-info>bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attachment-transfer,.attachment-card:has(.attachment-info){position:relative;display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:6px 12px;border:1px solid var(--app-border-default);background:var(--app-input);border-radius:12px}
+.attachment-card:has(.attachment-info) .attachment-thumbnail{flex:none;width:56px;height:56px;border-radius:8px}
+.attachment-card:has(.attachment-info) .attachment-file{max-width:54px;border:none}
+.attachment-info{display:flex;flex-direction:column;align-items:start;gap:2px;min-width:0;max-width:180px;font-size:12px;line-height:1.4}
+.attachment-info>bdi{max-width:100%;font-weight:500}
+.attachment-info>span{color:var(--app-text-secondary);font-variant-numeric:tabular-nums}
+.attachment-info>button{padding:2px 4px;margin-left:-4px;font-size:inherit;line-height:1.4;border-radius:5px;text-decoration:underline;text-underline-offset:2px}
+.attachment-info>button:hover{background:var(--app-hover)}
+.attachment-info>button:disabled{text-decoration:none}
+[data-upload=failed] .attachment-info>[role=alert]{color:var(--app-danger)}

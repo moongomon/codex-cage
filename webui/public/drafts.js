@@ -8,7 +8,12 @@ export function normalizedDraft(raw){
   const attachments=Array.isArray(raw?.attachments)?raw.attachments.filter(uploadedPath):[];
   const images=Array.isArray(raw?.images)?raw.images.filter(pair=>Array.isArray(pair)
     && /^\[标注截图 \d{1,8}\]$/.test(pair[0]) && attachments.includes(pair[1])):[];
-  return {text,attachments,images};
+  // A page reload loses the browser's File handle. Persist only a marker,
+  // so the remaining text and successful uploads cannot be sent by mistake.
+  const unfinished=Array.isArray(raw?.unfinished)?raw.unfinished
+    .filter(item=>typeof item?.name==='string'&&Number.isSafeInteger(item.index)&&item.index>=0)
+    .map(({name,index})=>({name,index})):[];
+  return {text,attachments,images,unfinished};
 }
 
 export function draftStore(storage,warn){
@@ -26,7 +31,7 @@ export function draftStore(storage,warn){
       if(!key)return;
       try{
         const draft=normalizedDraft(value);
-        if(!draft.text&&!draft.attachments.length)storage.removeItem(key);
+        if(!draft.text&&!draft.attachments.length&&!draft.unfinished.length)storage.removeItem(key);
         else storage.setItem(key,JSON.stringify(draft));
       }catch{unavailable()}
     },

@@ -16,6 +16,8 @@ When you send a message, the web app captures the model, reasoning effort, plan 
 
 In the permissions menu, enable **Only this conversation**, then choose a Codex mode or an allowed workstation permission profile. The browser saves the override per working account and chat. Clear it to inherit the account default. Check permissions again when switching accounts. **Settings → Keyboard shortcuts** supports 16 actions. Clear a key to unbind it or restore the defaults.
 
+Retry or remove a failed attachment individually. Sending and queueing wait until every upload is resolved. After reloading, select unfinished files again. For static PNG and JPEG images over 2048 pixels on the long edge, the browser uses a proportionally resized copy only if it saves bytes. Switch back to the original in the same draft. Each uploaded version is limited to 25 MiB. Text-only models receive file paths. Image-capable models can also receive Codex image inputs, subject to privacy masking.
+
 Use `/goal` to set an objective. Alongside the native Codex token budget, compatible workers can limit active time (1 to 10080 minutes) and new turns (1 to 256). Leave either field blank for no limit. Pausing freezes the timer. Resuming and automatic account switches preserve the remaining allowance. The worker requests a pause using native events and periodic checks. The current turn can finish and delayed events may cause an overrun. After `/compact`, the before and after context token counts appear only when the worker supplies matching compaction and usage events for that turn.
 
 Select the microphone or `/voice` to append speech to your draft without sending it. Sending text, restoring a draft, or switching chats stops dictation and discards late results.

@@ -57,7 +57,7 @@ BROWSERS = {
     "working": "working-indicator",
     "accounts": "auto-continue native-remote enroll",
     "history": "history-drafts questions conversation-cache cache-storage",
-    "drafts": "history-drafts file-download composer-submit-state",
+    "drafts": "attachments history-drafts file-download composer-submit-state",
     "queue": "native-records history-drafts questions",
     "files": "file-streams file-download history-drafts image-gestures",
 }
@@ -189,6 +189,7 @@ EXTRA = {
     "conversation-cache": "history",
     "drafts": "drafts",
     "attachments": "drafts",
+    "attachment-uploads": "drafts",
     "shortcuts": "session",
     "compaction-usage": "session working",
     "goal-limits": "goals",
@@ -438,6 +439,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                 scopes.add("rooms")
             elif feature == "budgets":
                 scopes.update(("goals", "supervisor"))
+            elif feature == "attachments":
+                scopes.add("drafts")
             elif feature == "conversation-cache":
                 scopes.add("history")
             elif feature in UNITS:
@@ -529,6 +532,8 @@ def plan(paths, scopes, level="related", *, ci=False):
         python.add(feature_tests)
     if scopes.intersection({"goals", "supervisor"}):
         resilience.add("./tests/resilience/budgets.test.js")
+    if "drafts" in scopes:
+        resilience.add("./tests/resilience/attachments.test.js")
     if "history" in scopes:
         resilience.add("./tests/resilience/conversation-cache.test.js")
     if "rooms" in scopes:
