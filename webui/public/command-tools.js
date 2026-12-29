@@ -80,7 +80,7 @@ export async function readConversation(thread,rpc,sharedOwner,live=()=>true){
 }
 export function exportConversation(thread,rpc,owner){
   const dialog=livePanel('导出对话'),box=node('div');
-  dialog.append(node('p','仅导出用户与助手的文字消息。导出文件可能包含隐私信息，请妥善保管。'),box);
+  dialog.append(node('p','Exports text from users, the supervisor and the assistant. Keep private information safe.'),box);
   async function load(){
     box.replaceChildren(skeleton('读取完整对话…','list'));
     try{

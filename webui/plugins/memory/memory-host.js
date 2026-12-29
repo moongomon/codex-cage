@@ -1,3 +1,4 @@
+import {supervisorId} from '../../public/message-source.js';
 // Workstation-local, Cage plugin host. Only statically
 // imported modules are eligible. No filesystem discovery or user-supplied code.
 import {randomUUID} from 'node:crypto';
@@ -108,7 +109,8 @@ export class MemoryHost{
       // Steers share the initial turn ID and have no independent context.
       const start=method==='turn/start'&&!params.expectedTurnId;
       if(!start&&!config.settings.capture)return;
-      const attempt={params,epoch,capture:config.settings.capture};
+      // Keep recall receipts, but never learn a preference from automation.
+      const attempt={params,epoch,capture:config.settings.capture&&!supervisorId(params.clientUserMessageId)};
       if(start){
         try{attempt.injection=this.memory().prepareInjection(params)}
         catch{/* History storage is optional even when capture is enabled. */}

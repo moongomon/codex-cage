@@ -1,3 +1,4 @@
+import {isSupervisorMessage,markSupervisor} from './message-source.js';
 import {composerAction,guardComposerButton,pauseAfterTurn} from './composer-action.js';
 import {reasoningLabels} from './reasoning-labels.js';
 import {deliveryLinks} from './delivery-links.js';
@@ -249,7 +250,7 @@ function showConversationPane(pane){
   };
   renderThreads();
 }
-const plugins=new BrowserPlugins({state,rpc,notify:toast,t,i18n,showConversationPane});
+const plugins=new BrowserPlugins({state,foreignThread,rpc,notify:toast,t,i18n,showConversationPane});
 if(!plugins.settingsPages.has('redaction'))$('[data-settings-page="redaction"]').remove();
 hydrateCodexIcons();
 const checkPlugins=()=>{if(!document.hidden)void plugins.refresh()};
@@ -1021,7 +1022,7 @@ function startNewTask(replace=false,background=false){
     setMobileSidebarOpen(false);
   }
   finishThreadOpening();
-  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null,replace);state.active=null;goals.select();refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
+  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null,replace);state.active=null;goals.select();plugins.select();refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
 }
 async function useSelectedFolder(){
   const path=folderBrowse.selected,dialog=$('#folderDialog'),button=$('#folderConfirm');
@@ -1600,7 +1601,7 @@ function renderSharedHistory(thread){
     : ui`跨账号续聊 ${size} / ${max} 字节（对话文字）`);
   notice.append(' '+historyNotice);
 }
-function renderHeader(){goals.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderHeader(){goals.select();plugins.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 // Only the predecessor turns are immutable. The writer (even when viewed
 // from a different account) may receive new events while the request runs.
 function restoreHistoryPrefix(restored){
@@ -1769,7 +1770,7 @@ function renderTurn(turn,root=$('#conversation'),live=false){
 
 function textFromInput(content=[]){return content.filter(x=>x.type==='text').map(x=>x.text).join('\n')}
 function claimOptimisticUser(item,root,turnId){
-  if(String(item.id).startsWith('local-'))return null;
+  if(String(item.id).startsWith('local-')||isSupervisorMessage(item))return null;
   const text=textFromInput(item.content);
   // The rollout can be polled before the native notification arrives. Match
   // each such placeholder once, even when the same words are sent twice.
@@ -1937,6 +1938,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,batch=null){
       el.dataset.nativeUser='true';delete el.dataset.rolloutUser;
     }
     if(!el.dataset.steering)el.dataset.promptTurn=turnId;
+    if(isSupervisorMessage(item))markSupervisor(el);
     renderUserContent(el,item);
     if(!String(item.id).startsWith('local-')){
       for(const card of root.querySelectorAll('.async-question .cage-questions')){
@@ -2064,6 +2066,7 @@ function updateCatalog(detail){
   $('#settingsPlaceholderRows .extension-list')?.dispatchEvent(new CustomEvent('catalog-update',{detail}));
 }
 function onNotification(method,p){
+  if(method==='host/cagePlugins/reviewed')return maybeNotifyTaskCompleted(p);
   if(method==='host/cagePlugins/changed'){void plugins.refresh(true);return}
   if(['thread/queue/changed','host/voice','host/files','host/migration','remoteControl/status/changed'].includes(method))return liveEvent(method,p);
   if(method==='app/list/updated'){updateCatalog(p);return}
@@ -2098,7 +2101,7 @@ function onNotification(method,p){
   if(method==='turn/started'||method==='turn/completed')observePause(p.threadId,{...p.turn,status:method==='turn/started'?'inProgress':p.turn?.status});
   const announce=turnNotices.observe(method,p)&&
     (p.threadId!==state.active?.id||!activeTurnId()||activeTurnId()===p.turn.id);
-  if(announce&&p.turn.status==='completed')maybeNotifyTaskCompleted(p);
+  if(announce&&!p.cageSupervised&&p.turn.status==='completed')maybeNotifyTaskCompleted(p);
   goals.notify(method,p);
   if(method==='thread/compacted'||(p.item?.type==='contextCompaction'&&['item/started','item/completed'].includes(method))){
     if(!state.active||p.threadId!==state.active.id)return;
@@ -3353,6 +3356,7 @@ function attachUserMessageActions(el,item,turnId){
   const owner=state.active?.id;
   actions.hidden=!turnId||!owner||String(item.id).startsWith('local-');
   const edit=actions.querySelector('.user-edit'),fork=actions.querySelector('.user-fork');
+  edit.hidden=el.classList.contains('supervisor-turn');
   edit.title='Edit this message and send it again';
   edit.onclick=event=>{event.stopPropagation();void openUserMessageEditor(el,item,turnId,owner)};
   fork.hidden=!!foreignThread(state.active)||turnId?.startsWith('shared-');
@@ -3383,7 +3387,7 @@ async function forkUserMessage(button,threadId,turnId){
 async function openUserMessageEditor(el,item,turnId,threadId){
   const generation=composerDraftId;
   const current=()=>state.active?.id===threadId&&generation===composerDraftId;
-  if(!current()||!el.isConnected)return;
+  if(!current()||!el.isConnected||el.classList.contains('supervisor-turn'))return;
   const bubble=el.querySelector('.user-bubble');
   if(!bubble||!threadId||!turnId||bubble.querySelector('.user-message-edit'))return;
   const message=bubble.querySelector('.user-message'),original=splitAttachments(userMessageText(item));

@@ -1,3 +1,5 @@
+import {supervisorId} from './public/message-source.js';
+import {GoalLimits} from './goal-limits.js';
 import {Redaction,ProviderTurns} from './redaction.js';
 import {MaskingBusy,stopped} from './redaction-fields.js';
 import {parseBridgeMessage} from './plugin-wire.js';
@@ -323,10 +325,23 @@ function syncProtection(){
     // A busy bridge retries on the next tick. A stale revision cannot dispatch.
   }
 }
-const pluginOptions={redaction,switchProtection,home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true",
+const pluginOptions={
+  temporary:()=>temporary,
+  blocked:(id:string)=>{
+    const q=turnQueue.list(id);
+    return shuttingDown||!connected||q.busy||q.items.length||queueGuard.locks.has(id)||editStorage.busy.has(id)||
+      [...attention.pending.values()].some((r:any)=>r.params?.threadId===id);
+  },
+  reviewed:(threadId:string,id:string)=>{
+    const params={threadId,turn:{id,status:'completed'}};
+    broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/reviewed',params}});
+    void notifyNtfyTurnCompleted(params);
+  },
+  redaction,switchProtection,home:homeDir,appRoot,codexHome,request,hub,worker,projectless,browseRoots,roomsDisabled:!!redaction.route||process.env.CAGE_ROOMS_DISABLED==="true",
   exclude:(id:string)=>temporary.has(id)||schedules.jobs.some((job:any)=>job.runs.some((r:any)=>r.threadId===id)),
   changed:(params:any)=>broadcast({type:'codex/notification',payload:{method:'host/cagePlugins/changed',params}})};
 const plugins=new WorkstationPlugins(pluginOptions);
+const supervisor=plugins.live.get('cage.supervisor')?.instance;
 if(conversations){
   conversations.gatewayPlugins=plugins;
   if(redaction.shared)conversations.privacy=redaction;
@@ -344,10 +359,11 @@ async function revertUserTurns(params:any){
   return result;
 }
 const threadProjects = hub ? null : new ThreadProjects(join(codexHome,'codex-cage','thread-projects.json'),browseRoots,homeDir);
-async function request(method: string, params: any = {}): Promise<any> {
+async function request(method: string, params: any = {}, beforeSend?:()=>void): Promise<any> {
   if(switchingProvider)throw stopped();
+  const send=(m:string,p:any)=>nativeRequest(m,p,beforeSend);
   nativeCalls++;
-  try{return await (threadProjects ? threadProjects.call(method,params,nativeRequest) : nativeRequest(method,params))}
+  try{return await (threadProjects ? threadProjects.call(method,params,send) : send(method,params))}
   finally{nativeCalls--;releaseProtection()}
 }
 const searches=new Map<number,{key:string,method:string}>();
@@ -357,7 +373,8 @@ async function requireWorkerLogin() {
   throw Object.assign(Error("账号未登录，任务已暂停。请在当前工作站重新登录。"),{code:"login_required"});
 }
 
-async function nativeRequest(method: string, params: any = {}) {
+async function nativeRequest(method: string, params: any = {}, beforeSend?:()=>void) {
+  if(!beforeSend)supervisor?.before?.(method,params);
   if (worker && ["thread/queue/add","thread/queue/start","thread/start","turn/start","turn/steer","thread/goal/set","thread/goal/clear"].includes(method)) {
     await requireWorkerLogin();
   }
@@ -408,6 +425,7 @@ async function nativeRequest(method: string, params: any = {}) {
       checked=await redaction.prepare(message);
       if(generation!==pluginThreads.generation||shuttingDown)throw stopped();
     }
+    beforeSend?.();
     if(capture)attempt=plugins.begin(params,method);
     sendRaw(message,checked);
   }catch(error){plugins.resolve(attempt);searches.delete(id);throw error}
@@ -462,9 +480,12 @@ async function initialize() {
   sendRaw(initialized,redaction.route?await redaction.prepare(initialized):undefined);
   if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(result.codexHome, "sessions");
   connected = true;
+  goalLimits?.tick(true);
   broadcast({ type: "bridge/status", status: "connected", info: result });
 }
 
+const goalLimits=hub?null:new GoalLimits(join(codexHome,'codex-cage','goal-limits.sqlite'),request);
+setInterval(()=>{if(connected)goalLimits?.tick()},1000).unref();
 const storage = hub ? null : accountState(homeDir,codexHome,worker);
 const taskCenter=new TaskCenter(hub?null:join(codexHome,"codex-cage","tasks.json"));
 const schedules = new Schedules(storage?.daily,reviewRoots,request);
@@ -495,6 +516,12 @@ async function respond(message:any,thread?:string,valid=()=>true){
   sendRaw(message,checked);
 }
 function handleCodex(message: any) {
+  goalLimits?.observe(message.method,message.params);
+  if(message.method==='thread/tokenUsage/updated')supervisor?.usage?.(message.params);
+  if(message.method==='thread/goal/updated'&&goalLimits)message.params.goal=goalLimits.decorate(message.params.goal);
+  if(message.method==='account/updated')supervisor?.reset?.();
+  if(['thread/archived','thread/deleted'].includes(message.method))supervisor?.deleted?.(message.params?.threadId);
+  if(message.method==='turn/started')supervisor?.started?.(message.params);
   if(message.method==='turn/completed')providerTurns.completed(message.params?.turn?.id);
   if(redaction.route){
     const id=message.params?.threadId;
@@ -578,11 +605,13 @@ function handleCodex(message: any) {
       turnQueue.accepted(message.params);
     }
     if (message.method === "turn/completed") {
+      if(announce&&message.params.turn.status==='completed'&&supervisor?.active?.(message.params.threadId))
+        message.params.cageSupervised=true;
       void plugins.complete(message.params);
       void turnQueue.completed(message.params);
       try { schedules.completed(message.params); } catch(error) { console.error(error); }
     }
-    if (message.method === "turn/completed" && announce && message.params.turn.status==="completed") notifyNtfyTurnCompleted(message.params || {});
+    if (message.method === "turn/completed" && announce && !message.params.cageSupervised && message.params.turn.status==="completed") notifyNtfyTurnCompleted(message.params || {});
     if(!clients.size&&!sseClients.size)startupWarnings.observe(message);
     broadcast({ type: "codex/notification", payload: safeNotification(message) });
   }
@@ -656,6 +685,8 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.method==='thread/metadata/update'?metadataPatch(message.params||{}):message.params || {};
+      // Only the internal supervisor may use this native message namespace.
+      if(supervisorId(params.clientUserMessageId))throw Error('Reserved message ID');
       syncProtection();
       if(switchingProvider)throw stopped();
       if(message.method==='host/cagePlugins'){
@@ -670,6 +701,7 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
           redaction.dispatched(checked);
         }
       }
+      if(message.method.startsWith('host/'))supervisor?.before?.(message.method,params);
       const autoTitle=message.method==='thread/start'&&params.cageAutoTitle===true;
       if(editStorage.busy.has(params.threadId)&&!['thread/read','thread/turns/list','thread/items/list','thread/queue/list'].includes(message.method))
         throw Error('消息正在重发，请稍后操作。');
@@ -705,6 +737,29 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         else if(!['idle','systemError'].includes(thread.status.type))throw Error('请先等待当前任务结束。');
       }
       if(message.method==='account/logout')localAccount.reset();
+      if(worker&&message.method==='turn/start'&&params.cageSupervisor){
+        const {cageSupervisor,...payload}=params;
+        if(!supervisor?.stage||!payload.additionalContext?.sharedConversation||redaction.route)throw stopped();
+        const staged=supervisor.stage(payload.threadId,payload.cageThreadRoot,cageSupervisor);
+        try{
+          const result=await request('turn/start',{...payload,cageCapture:true},()=>{
+            if(!supervisor.current(staged)||!supervisor.checkBudget(staged))throw stopped();
+          });
+          staged.receipt=result?.turn?.id;
+          return {type:'rpc/result',id,result};
+        }catch(error:any){
+          // A lost native receipt can be reconciled only if the observed
+          // start ID and the gateway's accepted user turn agree.
+          if(error.rejected&&supervisor.current(staged))supervisor.cancel(staged.id);
+          throw error;
+        }
+      }
+      if(worker&&message.method==='turn/interrupt'&&params.cageAutoStop){
+        const {threadId,turnId}=params;
+        const session=supervisor?.sessions?.get(threadId);
+        if(session?.turn===turnId&&session?.phase==='waiting')session.switching=turnId;
+        return {type:'rpc/result',id,result:await request('turn/interrupt',{threadId,turnId},()=>{})};
+      }
       if(message.method==='host/continuation'){
         if(!worker||!connected)throw Error('工作站未连接。');
         if(params.threadId){
@@ -712,7 +767,9 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
           const turn=await quotaEvents!.snapshot(threadId,
             async()=>(await turnPage(request,{threadId,limit:1,sortDirection:'desc',itemsView:'full'})).data[0],
             async()=>(await request('thread/read',{threadId,includeTurns:false})).thread);
-          return {type:'rpc/result',id,result:{turn,health:accountHealth?.snapshot()}};
+          if(params.confirmSupervisor)supervisor?.confirm?.(threadId,params.confirmSupervisor.root,params.confirmSupervisor.turn);
+          return {type:'rpc/result',id,result:{turn,health:accountHealth?.snapshot(),
+            supervisor:supervisor?.continuation?.(threadId)}};
         }
         const signedIn=await profileAuthReady();
         const usage=signedIn&&!accountHealth?.snapshot()?await localAccount.capture(request):null;
@@ -770,7 +827,10 @@ async function dispatchBrowserMessage(message: any, client?: WebSocket) {
         : message.method === "host/queue" ? turnQueue.change(params)
         : message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
+        : goalLimits&&message.method.startsWith('thread/goal/')?await goalLimits.rpc(message.method,params)
         : await request(message.method, ['turn/start','turn/steer'].includes(message.method)?{...params,cageCapture:true}:params);
+      if(message.method==='host/queue'&&params.action==='list'&&supervisor?.active?.(params.threadId))
+        result.supervised=true;
       if (message.method === "model/list") await addModelLimits(result.data, resolve(codexSessionsRoot, "../models_cache.json"));
       if(['thread/list','thread/search','thread/search/stream'].includes(message.method)&&Array.isArray(result.data))
         result.data=await currentRows(result.data,(threadId:string)=>request('thread/read',{threadId,includeTurns:false}),codexSessionsRoot);

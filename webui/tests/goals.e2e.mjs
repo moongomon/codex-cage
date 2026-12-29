@@ -13,6 +13,7 @@ try{
   let goal=null,rejectNext=false;
   const firstRead=Promise.withResolvers();
   await page.addInitScript(()=>{
+    if(window===window.top)localStorage.setItem('codex-webui-locale','zh-CN');
     if(window===window.top)localStorage.setItem('codex-webui-active-thread','one');
   });
   await page.routeWebSocket('**/ws',ws=>{
@@ -22,7 +23,7 @@ try{
       if(method==='thread/list')result={data:[thread]};
       if(method==='thread/read')result={thread};
       if(method==='host/queue')result={items:[]};
-      if(method==='thread/goal/get'){await firstRead.promise;result={goal}}
+      if(method==='thread/goal/get'){await firstRead.promise;result={goal,cageLimitsSupported:true}}
       if(method==='thread/goal/set'&&rejectNext){
         rejectNext=false;
         ws.send(JSON.stringify({type:'rpc/error',id,error:'测试保存失败'}));
@@ -31,6 +32,7 @@ try{
       if(method==='thread/goal/set'){
         writes.push(params);
         goal={timeUsedSeconds:125,tokensUsed:23,...goal,...params};
+        if(params.cageLimits)goal.cageLimits={...params.cageLimits,usedMs:0,usedTurns:0};
         result={goal};
       }
       if(method==='thread/goal/clear'){writes.push(params);goal=null;result={cleared:true}}
@@ -71,7 +73,12 @@ try{
   await form.locator('[data-close]').click();
   assert.equal(await page.inputValue('#prompt'),'/goal 完成自动化测试');
   await page.press('#prompt','Enter');
-  await form.locator('input').fill('500');
+  await form.locator('input[name=budget]').fill('500');
+  await form.locator('[name=turns]').fill('257');
+  await form.locator('[type=submit]').click();
+  assert.equal(writes.length,0);
+  await form.locator('[name=turns]').fill('2');
+  await form.locator('[name=minutes]').fill('1');
   rejectNext=true;
   await form.locator('[type=submit]').click();
   await form.locator('[role=status]').filter({hasText:'测试保存失败'}).waitFor();
@@ -83,6 +90,9 @@ try{
   await page.fill('#prompt','这是一条未发送的草稿');
   assert.match(await bar.textContent(),/进行中.*2 分 5 秒.*23 \/ 500/);
   await bar.click();
+  assert.deepEqual(writes[0].cageLimits,{minutes:1,turns:2});
+  assert.equal(await form.locator('[name=turns]').inputValue(),'2');
+  assert.deepEqual((await form.locator('[role=status] data').allTextContents()).slice(-4),['0','60','0','2']);
   await form.locator('[data-toggle]').click();
   await bar.filter({hasText:'已暂停'}).waitFor();
   assert.equal(await page.inputValue('#prompt'),'这是一条未发送的草稿');

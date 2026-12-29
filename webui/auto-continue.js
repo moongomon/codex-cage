@@ -9,7 +9,14 @@ function resumeGoal(goal,turn){
      !(turn.goalLimited||turn.status==='failed'&&turn.limited)||!goal.objective?.trim())return;
   const tokenBudget=goal.tokenBudget==null?null:goal.tokenBudget-goal.tokensUsed;
   if(tokenBudget!==null&&(!Number.isSafeInteger(tokenBudget)||tokenBudget<=0||!Number.isSafeInteger(goal.tokensUsed)||goal.tokensUsed<0))return;
-  return {objective:goal.objective,tokenBudget};
+  const c=goal.cageLimits;
+  if(!c)return {objective:goal.objective,tokenBudget};
+  if(c.uncertain||c.exhausted||!Number.isSafeInteger(c.usedMs)||c.usedMs<0||
+    !Number.isSafeInteger(c.usedTurns)||c.usedTurns<0||
+    c.minutes!==null&&(!Number.isInteger(c.minutes)||c.minutes>10080||c.usedMs>=c.minutes*60000)||
+    c.turns!==null&&(!Number.isInteger(c.turns)||c.turns>256||c.usedTurns>=c.turns))return;
+  return {objective:goal.objective,tokenBudget,cageLimits:{minutes:c.minutes,turns:c.turns},
+    cageCarry:{usedMs:c.usedMs,usedTurns:c.usedTurns+Number(c.turns!==null)}};
 }
 
 function settings(turn){
@@ -33,10 +40,13 @@ export class AutoContinue {
     this.db.exec(`CREATE TABLE IF NOT EXISTS auto_continue(
       root TEXT PRIMARY KEY, tid TEXT NOT NULL, owner TEXT NOT NULL, version TEXT NOT NULL,
       status TEXT NOT NULL, turn TEXT, options TEXT NOT NULL, tried TEXT NOT NULL
-    );CREATE INDEX IF NOT EXISTS auto_pending ON auto_continue(status);`);
+    );CREATE INDEX IF NOT EXISTS auto_pending ON auto_continue(status);
+    CREATE TABLE IF NOT EXISTS supervisor_bindings(target TEXT PRIMARY KEY REFERENCES links(target) ON DELETE CASCADE, turn TEXT);`);
     this.db.transaction(()=>{
       if(!this.db.query('PRAGMA table_info(auto_continue)').all().some(c=>c.name==='interrupt_at'))
         this.db.exec('ALTER TABLE auto_continue ADD COLUMN interrupt_at INTEGER');
+      if(!this.db.query('PRAGMA table_info(auto_continue)').all().some(c=>c.name==='guard'))
+        this.db.exec('ALTER TABLE auto_continue ADD COLUMN guard TEXT');
     }).immediate();
   }
   row(root){return this.db.query('SELECT * FROM auto_continue WHERE root=?').get(root)}
@@ -85,7 +95,7 @@ export class AutoContinue {
     if(!this.db.query(`UPDATE auto_continue SET status='stopping',interrupt_at=?
       WHERE root=? AND version=? AND status=? AND (interrupt_at IS NULL OR interrupt_at<=? OR interrupt_at>?)`)
       .run(now,row.root,row.version,row.status,now-15000,now).changes)return;
-    await this.hub.call(source,'turn/interrupt',{threadId:row.tid,turnId:row.turn},AbortSignal.timeout(12000));
+    await this.hub.call(source,'turn/interrupt',{threadId:row.tid,turnId:row.turn,cageAutoStop:true},AbortSignal.timeout(12000));
   }
   describe(root,tid,owner){
     const row=this.row(root);
@@ -115,11 +125,11 @@ export class AutoContinue {
         const {thread}=await h.call(source,'thread/read',{threadId:tid,includeTurns:false});
         if(thread.id!==tid||!this.shareable(thread)||link?.pending)throw Error(stale);
         const current=this.recent.get(tid);
-        const {turn}=await this.latest(source,tid);
+        const {turn,supervisor}=await this.latest(source,tid);
         const goal=await this.goal(source,tid);
         if(!currentRequest()||h.successor(tid)||h.source(profile,source.id)!==source||this.row(root))throw Error(stale);
         h.checkContributors(profile,link);
-        const active=turn?.status==='inProgress'||turn?.limited||goal?.status==='active'||goal?.status==='usageLimited';
+        const active=supervisor?.active||turn?.status==='inProgress'||turn?.limited||goal?.status==='active'||goal?.status==='usageLimited';
         const options=current?.owner===source.id&&current.turn===turn?.id?current.options:
           {cwd:thread.cwd,model:thread.model,approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',writableRoots:[thread.cwd],networkAccess:false}};
         this.put(root,tid,source.id,active?'watching':'idle',active?turn?.id:null,options);
@@ -129,24 +139,27 @@ export class AutoContinue {
   }
   // Called in the same transactions as the link transitions. Keep the old
   // writer until the new thread has a confirmed user turn. No retry on timeout.
-  prepare(root,params,auto){
+  prepare(root,params,auto,guard=null){
     const prior=this.row(root);
     if(auto&&prior?.version!==auto.version)throw Error(stale);
     if(!prior)return;
     this.put(root,prior.tid,prior.owner,'uncertain',null,settings(params),
       auto?[...JSON.parse(auto.tried),auto.owner]:[]);
+    if(guard)this.db.query('UPDATE auto_continue SET guard=? WHERE root=?').run(guard,root);
     return prior;
   }
   reject(prior){
     if(!prior)return;
-    this.db.query(`UPDATE auto_continue SET version=?,status=?,turn=?,options=?,tried=?
+    this.db.query(`UPDATE auto_continue SET version=?,status=?,turn=?,options=?,tried=?,guard=?
       WHERE root=? AND tid=? AND status='uncertain'`)
-      .run(prior.version,prior.status,prior.turn,prior.options,prior.tried,prior.root,prior.tid);
+      .run(prior.version,prior.status,prior.turn,prior.options,prior.tried,prior.guard,prior.root,prior.tid);
   }
   confirm(source,target,owner,turn){
     if(!turn?.id)return;
     if(!this.db.query('UPDATE links SET pending=0 WHERE source=? AND target=? AND pending=1')
       .run(source,target).changes)return;
+    this.db.query('DELETE FROM supervisor_bindings WHERE target=?').run(source);
+    this.db.query('UPDATE supervisor_bindings SET turn=? WHERE target=?').run(turn.id,target);
     this.db.query(`UPDATE auto_continue SET tid=?,owner=?,turn=?,version=?,status='watching'
       WHERE tid=? AND status='uncertain'`).run(target,owner,turn.id,crypto.randomUUID(),source);
   }
@@ -159,14 +172,39 @@ export class AutoContinue {
     if(!row&&params.cageAutoContinue!==true)return;
     this.put(root,tid,profile.id,'watching',turn.id,options);
   }
-  latest(profile,threadId){
-    return this.hub.call(profile,'host/continuation',{threadId},AbortSignal.timeout(12000));
+  supervise(root,tid,owner,guarded=false){
+    this.db.query(`UPDATE auto_continue SET status='watching',version=?,guard=? WHERE root=? AND tid=? AND owner=?
+      AND status IN ('idle','rechecking','watching')`).run(crypto.randomUUID(),guarded?'supervisor':null,root,tid,owner);
+  }
+  latest(profile,threadId,confirmSupervisor){
+    return this.hub.call(profile,'host/continuation',{threadId,...(confirmSupervisor?{confirmSupervisor}:{})},AbortSignal.timeout(12000));
   }
   async candidate(profile){
     const data=await this.hub.call(profile,'host/continuation',{},AbortSignal.timeout(12000));
     return continuationScore(data);
   }
+  // Confirmation follows the committed link, even if account switching
+  // was disabled meanwhile. No text, authorization or job is stored here.
+  pendingBinding(tid){return this.db.query('SELECT turn FROM supervisor_bindings WHERE target=?').get(tid)}
+  async bind(profile,tid,root){
+    const binding=this.pendingBinding(tid);
+    if(!binding?.turn||this.hub.profiles.get(profile.id)!==profile||!profile.shared||this.hub.successor(tid))return;
+    try{
+      const status=await this.latest(profile,tid,{root,turn:binding.turn});
+      if(!status.supervisor?.binding)
+        this.db.query('DELETE FROM supervisor_bindings WHERE target=? AND turn=?').run(tid,binding.turn);
+    }catch{/* Recheck the same receipt. Never resend the turn. */}
+  }
   async tick(){
+    const bindings=this.db.query(`SELECT l.target,l.root,l.next FROM supervisor_bindings b JOIN links l ON l.target=b.target
+      WHERE l.pending=0 AND b.turn IS NOT NULL`).all();
+    for(const {target,root,next} of bindings){
+      const profile=this.hub.profiles.get(next);
+      if(profile&&!this.hub.locks.has(target)&&!this.running.has(root)){
+        this.running.add(root);
+        try{await this.bind(profile,target,root)}finally{this.running.delete(root)}
+      }
+    }
     const jobs=this.db.query("SELECT * FROM auto_continue WHERE status IN ('watching','checking','uncertain','rechecking','stopping','switching')").all();
     const live=new Set(jobs.map(row=>row.root));
     for(const root of this.delayed.keys())if(!live.has(root))this.delayed.delete(root);
@@ -204,19 +242,37 @@ export class AutoContinue {
         h.profiles.get(row.owner)===source&&source.shared&&!h.successor(row.tid);
     };
     if(!valid())return;
-    const {turn,health}=await this.latest(source,row.tid);
+    const {turn,health,supervisor}=await this.latest(source,row.tid);
     if(!valid()||h.locks.has(row.tid))return;
+    // A worker can start a new turn directly after review. Follow only
+    // acknowledged IDs from the current writer, never an unrelated latest turn.
+    const monitored=supervisor?.root===row.root&&supervisor.turn&&supervisor.turn===turn?.id;
+    if(supervisor?.active&&supervisor.root===row.root&&(!monitored||turn.status!=='inProgress'))return;
+    if(monitored&&row.turn!==turn.id&&(supervisor.active||supervisor.transfer||supervisor.accepted)){
+      const version=crypto.randomUUID();
+      if(!this.db.query("UPDATE auto_continue SET turn=?,version=?,status='watching',interrupt_at=NULL WHERE root=? AND version=? AND status=?")
+        .run(turn.id,version,row.root,row.version,row.status).changes)return;
+      row.version=version;
+      row.turn=turn.id;
+      row.status='watching';
+    }
     const stopping=row.status==='stopping'||row.status==='switching';
-    const goal=turn?.status==='inProgress'&&turn.id===row.turn?null:await this.goal(source,row.tid);
+    const goal=!row.guard&&turn?.status==='inProgress'&&turn.id===row.turn?null:await this.goal(source,row.tid);
     if(!valid()||h.locks.has(row.tid))return;
+    // An accepted turn does not prove its goal or supervisor was attached.
+    // Never downgrade a restricted delivery to an ordinary retry after a restart.
+    if(row.guard==='goal'&&!goal||row.guard==='limits'&&!goal?.cageLimits||
+       row.guard==='supervisor'&&(!monitored||!supervisor.active&&!supervisor.transfer)||
+       monitored&&supervisor.exhausted)return this.move(row,'blocked');
     const resume=resumeGoal(goal,turn);
+    if(row.guard&&goal&&!resume&&goal.status!=='active'&&goal.status!=='usageLimited')return this.move(row,'idle');
     if(!stopping&&(goal?.status==='active'||goal?.status==='usageLimited'&&turn?.status==='inProgress')){
       // Native goal turns can be separated by idle gaps. Never interrupt
       // an unconfirmed replacement on the strength of an account warning.
       if(row.status!=='watching')this.move(row,'watching');
       return;
     }
-    if(!stopping&&!resume&&goal){
+    if(!stopping&&!resume&&goal&&!monitored){
       // A goal notification can beat the first page containing the new turn.
       if(goal.status==='usageLimited'&&row.status!=='rechecking')return this.move(row,'rechecking');
       return this.move(row,'idle');
@@ -277,10 +333,11 @@ export class AutoContinue {
             turn:{...options,input:[{type:'text',text:reason+instruction+(resume?'\n继续原会话目标：'+resume.objective:'')}]},
             resumeGoal:resume,
             automatic:row,guard,
+            supervision:monitored?supervisor.transfer:undefined,
             verify:async()=>{
-              let latest,remaining,currentGoal;
+              let latest,remaining,currentGoal,checkedSupervisor;
               try{
-                [{turn:latest},remaining,currentGoal]=await Promise.all([this.latest(source,row.tid),this.candidate(profile),this.goal(source,row.tid)]);
+                [{turn:latest,supervisor:checkedSupervisor},remaining,currentGoal]=await Promise.all([this.latest(source,row.tid),this.candidate(profile),this.goal(source,row.tid)]);
               }catch(error){
                 unavailable=true;
                 unknown=true;
@@ -288,8 +345,10 @@ export class AutoContinue {
               }
               if(!remaining)unavailable=true;
               const next=resumeGoal(currentGoal,latest);
+              if(monitored&&supervisor.transfer&&(checkedSupervisor?.turn!==turn.id||checkedSupervisor.root!==row.root||
+                JSON.stringify(checkedSupervisor.transfer)!==JSON.stringify(supervisor.transfer)))throw Error(stale);
               const same=resume?latest?.id===turn.id&&next?.objective===resume.objective&&
-                next.tokenBudget===resume.tokenBudget&&currentGoal.updatedAt===goal.updatedAt:
+                JSON.stringify(next)===JSON.stringify(resume)&&currentGoal.updatedAt===goal.updatedAt:
                 eligible(latest)&&currentGoal?.status===goal?.status;
               if(!same){
                 // A removed goal must not become an ordinary quota retry on

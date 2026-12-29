@@ -54,7 +54,7 @@
     </div>
     <div class="thread-heading"><span id="threadTitle">New task</span><span id="threadPath"></span></div>
     <div class="top-actions">
-      <button id="goalButton" class="icon-button" type="button" aria-haspopup="dialog" aria-controls="goalDialog" hidden title="目标" aria-label="目标"><span class="icon-slot" data-icon="target"></span></button>
+      <button id="goalButton" class="icon-button" type="button" aria-haspopup="dialog" aria-controls="goalDialog" hidden title="Goal" aria-label="Goal"><span class="icon-slot" data-icon="target"></span></button>
       <button class="icon-button" id="openPreview" title="浏览器" aria-label="浏览器"><span class="icon-slot" data-icon="globe"></span></button>
       <button class="icon-button" id="toggleBottomPanel" title="Toggle terminal panel" aria-controls="bottomPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="panelBottom"></span></button>
       <button class="icon-button" id="toggleSummaryPanel" title="Toggle summary" aria-controls="summaryPanel" aria-expanded="false" aria-pressed="false"><span class="icon-slot" data-icon="info"></span></button>
@@ -337,17 +337,22 @@
 </dialog>
 <dialog id="goalDialog" class="cage-menu" aria-labelledby="goalTitle">
   <form>
-    <header class="dialog-header"><strong id="goalTitle">会话目标</strong><button class="icon-button small" type="button" data-close aria-label="关闭" title="关闭"><span class="icon-slot" data-icon="x"></span></button></header>
+    <header class="dialog-header"><strong id="goalTitle">Conversation goal</strong><button class="icon-button small" type="button" data-close aria-label="Close" title="Close"><span class="icon-slot" data-icon="x"></span></button></header>
     <div class="goal-body">
       <div role="status"></div>
-      <label>目标与完成条件<textarea name="objective" rows="5" required placeholder="描述要完成的任务和验收条件"></textarea></label>
-      <label>Token 预算（可选）<input name="budget" type="number" min="1" step="1" placeholder="不限"></label>
-      <small>暂停或清除目标不会中断正在执行的回合。</small>
+      <label>Objective and acceptance criteria<textarea name="objective" rows="5" required placeholder="Describe the task and how to verify it"></textarea></label>
+      <label>Token budget (optional)<input name="budget" type="number" min="1" step="1" placeholder="Unlimited"></label>
+      <div class="goal-limits" hidden>
+        <label>Active minutes<input name="minutes" type="number" min="1" max="10080" placeholder="Unlimited"></label>
+        <label>Turn limit<input name="turns" type="number" min="1" max="256" placeholder="Unlimited"></label>
+        <small>Counts new turns while active. At the limit the current turn can finish. Pausing freezes the timer.</small>
+      </div>
+      <small>Pausing or clearing a goal leaves the current turn running.</small>
     </div>
     <footer class="dialog-actions">
-      <button class="cage-action" type="button" data-clear hidden>清除目标</button>
-      <button class="cage-action" type="button" data-toggle hidden>暂停目标</button>
-      <button class="cage-action" type="submit">保存目标</button>
+      <button class="cage-action" type="button" data-clear hidden>Clear goal</button>
+      <button class="cage-action" type="button" data-toggle hidden>Pause goal</button>
+      <button class="cage-action" type="submit">Save goal</button>
     </footer>
   </form>
 </dialog>

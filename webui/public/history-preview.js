@@ -1,3 +1,4 @@
+import {isSupervisorMessage,markSupervisor} from './message-source.js';
 import {agentMessageText,previewMarkdown} from './message-markdown.js';
 import {normalizedDraft,threadDraftKey} from './drafts.js';
 import {uiValue} from './ui-values.js';
@@ -48,7 +49,7 @@ export function textPreview(thread,policy){
         .map(x=>string(x.text)).join('\n')):agentMessageText(item);
       if(!text.trim()||!remaining)continue;
       const visible=text.length>remaining?'…'+text.slice(-remaining):text;
-      items.unshift({id:string(item.id),user,text:visible});
+      items.unshift({id:string(item.id),user,text:visible,...(isSupervisorMessage(item)?{supervisor:true}:{})});
       remaining=Math.max(0,remaining-visible.length);
     }
     if(items.length)turns.unshift({items});
@@ -201,6 +202,7 @@ export function historyPreview({scope,accounts,root,list,composer,viewport,t,inv
         if(item.user){
           const bubble=document.createElement('div');
           bubble.className='user-bubble';bubble.append(text);article.append(bubble);
+          if(item.supervisor===true)markSupervisor(article);
         }else article.append(text);
         panel.append(article);
       }

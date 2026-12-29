@@ -1,3 +1,4 @@
+import {isSupervisorMessage} from '../../public/message-source.js';
 import {discover} from './memory-discovery.js';
 
 // Explicit local review only. Skip inherited turns, unknown timestamps and
@@ -26,7 +27,7 @@ export async function reviewHistory(service,request,exclude,check=()=>{}){
         const stamp=turn.startedAtMs??turn.startedAt*1000;
         if(!(stamp>=since&&stamp<=now)||!turn.id||turn.status!=='completed')continue;
         for(const item of turn.items||[]){
-          if(item.type!=='userMessage'||item.content?.length!==1||item.content[0].type!=='text')continue;
+          if(item.type!=='userMessage'||isSupervisorMessage(item)||item.content?.length!==1||item.content[0].type!=='text')continue;
           const rule=discover(item.content[0].text,thread.cwd);
           if(rule)learn.enqueue({rule,epoch,stamp,root,id:turn.id});
           else{

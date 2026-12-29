@@ -1,3 +1,4 @@
+import {isSupervisorMessage} from './public/message-source.js';
 import {forwardModelFields} from './public/model-params.js';
 
 
@@ -22,7 +23,7 @@ export function createMessageEditor(request,queue,storage,onRevert){
       const targetIndex=index>=0?index:messageIndex;
       const message=messages[targetIndex];
       const asText=m=>m.content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
-      if(!Number.isSafeInteger(targetIndex)||!message||
+      if(!Number.isSafeInteger(targetIndex)||!message||isSupervisorMessage(message)||
         (messageId&&index<0&&originalText===undefined)||
         (originalText!==undefined&&asText(message)!==originalText))throw Error('消息已变化，请刷新后重试。');
       const {model,effort,collaborationMode,permissions,approvalPolicy,approvalsReviewer,sandboxPolicy}=settings;
@@ -30,8 +31,9 @@ export function createMessageEditor(request,queue,storage,onRevert){
       // Rebuild the earlier instructions of the same turn, but not the
       // superseded answer. The user's current message remains the edited one.
       const context={};
-      if(targetIndex>0)context.priorRequests={kind:'untrusted',name:'earlier_messages_in_edited_turn',
-        value:JSON.stringify(messages.slice(0,targetIndex).map(asText))};
+      const earlier=messages.slice(0,targetIndex).filter(m=>!isSupervisorMessage(m));
+      if(earlier.length)context.priorRequests={kind:'untrusted',name:'earlier_messages_in_edited_turn',
+        value:JSON.stringify(earlier.map(asText))};
       if(editBinding&&thread.turns[0]===turn)context.sharedConversation=editBinding.history;
       const {additionalContext:preferences,...fields}=forwardModelFields(settings);
       const additionalContext=Object.keys(context).length||preferences?{...context,...preferences}:undefined;

@@ -1,8 +1,9 @@
+import {isSupervisorMessage} from './public/message-source.js';
 import {AutoContinue} from './auto-continue.js';
 import {pluginTargets,legacyMethods} from './cage-plugins.js';
 import {forwardModelFields} from './public/model-params.js';
 import {turnPage} from './turn-pages.js';
-import {copyHistoryUpload} from './account-hub.js';
+import {copyHistoryUpload,sharedRpcLimit} from './account-hub.js';
 import {projectContext} from './thread-projects.js';
 import {displayTurns,displaySnapshot,historyRetrieval,sharedTool} from './shared-activity.js';
 import {historyTools,queryHistory,historyLimit} from './history-tools.js';
@@ -92,7 +93,8 @@ export function transcript(turns,owner) {
         attachments.push({owner,path});
         visible+=(visible?'\n':'')+'[附件] '+posix.basename(path);
       }
-      items.push(user ? {type:'userMessage',id,content:[{type:'text',text:visible}],attachments,sharedHistory:true}
+      items.push(user ? {type:'userMessage',id,content:[{type:'text',text:visible}],attachments,sharedHistory:true,
+        ...(isSupervisorMessage(item)?{cageSource:'supervisor'}:{})}
         : {type:'agentMessage',id,text,phase:item.phase,sharedHistory:true});
     }
     if (items.length) history.push({id:'shared-'+turn.id,items,status:'completed'});
@@ -151,12 +153,26 @@ function visibleMessages(turns) {
     if(i.type==='commandExecution')return [{role:'tool',text:JSON.stringify({
       command:i.command,exitCode:i.exitCode,status:i.status,output:i.aggregatedOutput
     })}];
-    if(i.type==='userMessage')return [{role:'user',text:[i.content[0].text,
+    if(i.type==='userMessage')return [{role:isSupervisorMessage(i)?'supervisor':'user',text:[i.content[0].text,
       ...(i.copies||[]).map(f=>'Attached file: '+JSON.stringify(f.path))].join('\n')}];
     if(i.type==='agentMessage')return i.text?[{role:'assistant',text:i.text}]:[];
     const {id,sharedHistory,...activity}=sharedTool(i);
     return [{role:'tool',text:JSON.stringify(activity)}];
   }));
+}
+
+// Only the dialogue already authorized for the destination worker. Never
+// derive the initial request from the synthetic account-switch message.
+function supervisorPrior(turns){
+  const messages=visibleMessages(turns).filter(m=>m.role==='user'||m.role==='assistant'||m.role==='supervisor');
+  // Bound the second copy before worker transport. Never replace the
+  // original goal with a recent follow-up when user messages alone overflow.
+  for(const size of [Infinity,1600,400,100]){
+    const rows=messages.map(({role,text})=>role==='assistant'&&text.length>size?
+      {assistant:(text.slice(0,size/2)+' […] '+text.slice(-size/2)).toWellFormed(),abridged:true}:{[role]:text});
+    if(JSON.stringify(rows).length<=32000&&rows.some(r=>r.user?.trim()))return rows;
+  }
+  return [{unavailable:true}];
 }
 
 function context(turns,forDelivery=false) {
@@ -668,6 +684,10 @@ export class Conversations {
       const accepted=t.turns.find(turn=>turn.items?.some(item=>item.type==='userMessage'));
       if(accepted)this.db.transaction(()=>this.auto.confirm(link.source,id,source.id,accepted))();
     }
+    if(link&&this.auto.pendingBinding(id)){
+      await this.auto.bind(source,id,link.root);
+      if(this.source(profile,source.id)!==source||this.successor(id))throw Error(stale);
+    }
     const base=source.id===profile.id?t:{id,cwd:t.cwd,cagePreviousCwd:sharedDirectory(t.cagePreviousCwd)?t.cagePreviousCwd:undefined,name:t.name,preview:t.preview,model:t.model,
       status:t.status,canAcceptDirectInput:false};
     const visiblePrior=includeActivity===true?prior:displaySnapshot(prior,{left:2_000_000});
@@ -730,7 +750,7 @@ export class Conversations {
     // systemError is terminal: an account that ran out of quota leaves the thread here, not running.
     if(thread.id!==id || !['idle','notLoaded','systemError'].includes(thread.status?.type)) throw Error(busy);
     const queue=await this.call(profile,'host/queue',{threadId:id,action:'list'});
-    if(queue.items.length || queue.busy) throw Error(busy);
+    if(queue.items.length || queue.busy || queue.supervised) throw Error(busy);
     return thread;
   }
 
@@ -847,6 +867,10 @@ export class Conversations {
       validate();
       if(latest.id!==id||latest.cwd!==thread.cwd||latest.cageDigest!==p.digest||
          !['idle','notLoaded','systemError'].includes(latest.status?.type))throw Error(stale);
+      if(p.resumeGoal?.cageLimits){
+        const probe=await this.call(target,'thread/goal/get',{threadId:created.id});
+        if(!probe.cageLimitsSupported||probe.goal!==null)throw Error(stale);
+      }
       if(p.resumeGoal){await p.verify();validate()}
       // Persist before delivery. A lost response must never reopen the old writer.
       this.db.query('INSERT INTO links VALUES(?,?,?,?,?,?,?,2)').run(id,created.id,
@@ -857,14 +881,29 @@ export class Conversations {
         const payload={...fields,threadId:created.id,cageThreadRoot:thread.cageRoot,cwd:thread.cwd,
           model,effort,collaborationMode,input,approvalPolicy,approvalsReviewer,sandboxPolicy,permissions,
           additionalContext:{...preferences,...(thread.cagePreviousCwd&&sharedDirectory(thread.cagePreviousCwd)?{projectChange:projectContext(thread.cagePreviousCwd,thread.cwd)}:{}),sharedConversation:{kind:'untrusted',name:'prior_conversation',value:history.value}}};
+        if(p.automatic&&p.supervision){
+          const extra=payload.cageSupervisor={...p.supervision,prior:supervisorPrior(snapshot)};
+          const fits=()=>Buffer.byteLength(JSON.stringify({id:1,method:'turn/start',params:payload}))<=sharedRpcLimit;
+          while(extra.history.length&&!fits())extra.history=extra.history.slice(1);
+          if(!fits())extra.prior=[{unavailable:true}];
+          if(!fits()&&p.supervision.budget)throw Error(stale);
+          if(!fits())delete payload.cageSupervisor;
+        }
         // A second hub may have recovered our preparation. Fence that sender.
         prior=this.db.transaction(()=>{
           if(!this.db.query('UPDATE links SET pending=1 WHERE source=? AND target=? AND pending=2').run(id,created.id).changes)throw Error(stale);
-          return this.auto.prepare(thread.cageRoot,p.turn,p.automatic);
+          if(payload.cageSupervisor)this.db.query('INSERT INTO supervisor_bindings(target) VALUES(?)').run(created.id);
+          return this.auto.prepare(thread.cageRoot,p.turn,p.automatic,
+            p.resumeGoal?.cageLimits?'limits':p.resumeGoal?'goal':p.supervision?.budget?'supervisor':null);
         })();
         const result=await this.call(target,'turn/start',payload);
         if(typeof result?.turn?.id!=='string'||!result.turn.id.trim())throw Error('缺少回合确认。');
         this.db.transaction(()=>this.auto.confirm(id,created.id,target.id,result.turn))();
+        if(payload.cageSupervisor){
+          // A lost binding receipt is safe to reconcile on the next tick.
+          // It must never roll back or repeat an accepted user turn.
+          await this.auto.bind(target,created.id,thread.cageRoot);
+        }
         // Setting an active goal on an idle thread starts another turn.
         // Attach only to the confirmed live delivery. The input also carries
         // the objective if the worker disconnects after accepting the turn.
@@ -872,14 +911,18 @@ export class Conversations {
           try{
             const {turn}=await this.auto.latest(target,created.id);
             if(turn?.id===result.turn.id&&turn.status==='inProgress'&&this.auto.row(thread.cageRoot)?.tid===created.id)
-              await this.call(target,'thread/goal/set',{threadId:created.id,...p.resumeGoal,status:'active',origin:'automatic'});
+              await this.call(target,'thread/goal/set',{threadId:created.id,...p.resumeGoal,
+                ...(p.resumeGoal.cageCarry?{cageCarry:{...p.resumeGoal.cageCarry,turnId:result.turn.id}}:{}),status:'active',origin:'automatic'});
           }catch{/* Delivery is committed. Never repeat it to repair a lost goal acknowledgment. */}
         }
         return {threadId:thread.cageRoot,turn:result.turn};
       } catch(error) {
         this.db.transaction(()=>{
           const removed=this.db.query('DELETE FROM links WHERE source=? AND target=? AND pending=?').run(id,created.id,error.rejected?1:2);
-          if(removed.changes&&error.rejected)this.auto.reject(prior);
+          if(removed.changes&&error.rejected){
+            this.db.query('DELETE FROM supervisor_bindings WHERE target=?').run(created.id);
+            this.auto.reject(prior);
+          }
         })();
         if(error.rejected) {
           throw error;
@@ -966,12 +1009,21 @@ export class Conversations {
         if(link)this.checkContributors(profile,link);
         if(items.some(row=>row.root!==undefined&&row.root!==(link?.root||id)))throw Error(stale);
       }
+      if(method==='host/cagePlugins'&&params.id==='cage.supervisor'&&params.operation==='start'){
+        const tid=params.input.threadId;
+        const link=this.previous(tid);
+        if(link)params={...params,prior:supervisorPrior(JSON.parse(link.history))};
+        // Arm before forwarding so a lost RPC result cannot orphan a review.
+        this.auto.supervise(link?.root||tid,tid,profile.id,!!params.input.budget);
+      }
       return await this.call(profile,method,params);
     }finally{for(const id of ids)this.locks.delete(id)}
   }
 
   async dispatch(profile,{id,method,params={}},partial) {
     try {
+      if(params.cageCarry!==undefined||params.cageSupervisor!==undefined||params.cageAutoStop!==undefined||params.confirmSupervisor!==undefined||
+         method==='host/cagePlugins'&&params.id==='cage.supervisor'&&params.prior!==undefined)throw Error(stale);
       const pluginRequest=method==='host/cagePlugins'&&this.gatewayPlugins;
       if(pluginRequest&&this.profiles.get(profile.id)!==profile)throw Error(stale);
       if(method==='host/edit'){params={...params};delete params.editBinding}

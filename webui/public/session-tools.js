@@ -1,3 +1,5 @@
+import {isSupervisorMessage} from './message-source.js';
+import {translate} from './i18n.js';
 import {localDictation,localLabels} from './local-dictation.js';
 import {browserDictation} from './dictation.js';
 import {ui} from './ui-values.js';
@@ -6,14 +8,15 @@ import {skeleton,node,button,choice,field,row,group,controlModel,autoRefresh,sho
 import {accounts,preferenceKey} from './account-routing.js';
 import {agentMessageText} from './rendering.js';
 
-export function messages(thread){
+export function messages(thread,locale=globalThis.document?.documentElement.lang||'zh-CN'){
+  const user=translate('User',locale),supervisor=translate('Supervisor',locale);
   const result=[];
   for(const turn of thread.turns||[]){
     for(const item of turn.items||[]){
       let text;
       if(item?.type==='userMessage'&&Array.isArray(item.content))text=item.content.filter(c=>c?.type==='text'&&typeof c.text==='string').map(c=>c.text).join('\n');
       else if(item?.type==='agentMessage')text=agentMessageText(item,'');
-      if(text)result.push({role:item.type==='userMessage'?'用户':'Codex',text,turnId:turn.id,startedAt:turn.startedAt});
+      if(text)result.push({role:isSupervisorMessage(item)?supervisor:item.type==='userMessage'?user:'Codex',text,turnId:turn.id,startedAt:turn.startedAt});
     }
   }
   return result;
@@ -173,7 +176,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
     function display(){
       if(!thread)return;
       const term=search.value.toLocaleLowerCase();
-      const matches=messages(thread).filter(item=>item.text.toLocaleLowerCase().includes(term));
+      const matches=messages(thread,'en').filter(item=>item.text.toLocaleLowerCase().includes(term));
       info.setAttribute('aria-busy',String(syncing));
       info.dataset.state=failed?'stale':syncing?'refreshing':matches.length?'ready':'empty';
       info.replaceChildren(failed?ui`更新失败，显示上次结果 ${failed} `:syncing?'同步中 ':'',
@@ -191,6 +194,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
           }));
         }
         const text=node('div',message.text,'session-text');
+        text.dataset.i18nIgnore='';
         results.append(bar,text);
       }
     }

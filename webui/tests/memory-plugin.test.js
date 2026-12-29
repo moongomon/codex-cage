@@ -763,3 +763,15 @@ test('rules: recall limits graph: shared changes, disabled classes, reset and in
   },{pairs:true});
   check.equal(paths,15+75);
 }),30000);
+
+test('supervisor recall has a receipt but only a human copy can teach a preference',()=>fixture(async a=>{
+  const threadId='source',input=[{type:'text',text:'以后都用中文回答'}];
+  for(const automated of [true,false]){
+    const turn=automated?'followup':'manual';
+    const p=await a.host.context({threadId,cwd:'/demo',input,clientUserMessageId:(automated?'cage-supervisor-':'')+crypto.randomUUID()});
+    a.host.resolve(a.host.begin(p),turn);
+    await a.host.complete({threadId,turn:{id:turn,status:'completed'}});
+    check.equal((await injectionRead(a,threadId,[turn])).length,1);
+    check.deepEqual((await a.notes()).map(x=>x.text),automated?[]:['默认用中文回答。']);
+  }
+}));

@@ -1,3 +1,4 @@
+import {isSupervisorMessage} from './message-source.js';
 import {ui,uiList} from './ui-values.js';
 import {node,field,button,dialogHeader} from './panel-kit.js';
 
@@ -13,10 +14,13 @@ function panel(title){
 export function recapRows(thread){
   const rows=[];
   for(const turn of (thread.turns||[]).slice(-8)){
-    const user=turn.items.filter(i=>i.type==='userMessage').flatMap(i=>i.content||[]).filter(c=>c.type==='text').map(c=>c.text).join(' ');
+    const inputs=turn.items.filter(i=>i.type==='userMessage');
+    const excerpt=items=>items.flatMap(i=>i.content||[]).filter(c=>c.type==='text').map(c=>c.text).join(' ').slice(0,220);
+    const user=excerpt(inputs.filter(i=>!isSupervisorMessage(i)));
+    const supervisor=excerpt(inputs.filter(isSupervisorMessage));
     const reply=turn.items.findLast(i=>i.type==='agentMessage'&&i.text)?.text;
     const files=new Set(turn.items.filter(i=>i.type==='fileChange').flatMap(i=>i.changes||[]).map(c=>c.path));
-    if(user||reply||files.size)rows.push({user:user.slice(0,220),reply:reply?.slice(0,650),files:[...files],status:turn.status});
+    if(user||supervisor||reply||files.size)rows.push({user,supervisor,reply:reply?.slice(0,650),files:[...files],status:turn.status});
   }
   return rows;
 }
@@ -26,7 +30,8 @@ export function recap(thread){
   const rows=recapRows(thread);
   if(!rows.length)dialog.append(node('p','暂无可显示的内容'));
   for(const r of rows){
-    dialog.append(node('strong',r.user||r.status));
+    if(r.supervisor)dialog.append(node('strong','Supervisor'),node('pre',r.supervisor));
+    if(r.user||!r.supervisor)dialog.append(node('strong',ui`${r.user||r.status}`));
     if(r.reply)dialog.append(node('pre',r.reply));
     if(r.files.length)dialog.append(node('p',ui`文件 ${uiList(r.files)}`));
   }

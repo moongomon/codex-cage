@@ -1,0 +1,31 @@
+#supervisorButton{flex:none}
+#supervisorButton[aria-pressed=true]{color:var(--app-text);background:color-mix(in srgb,var(--success) 18%,transparent)}
+#supervisorButton[aria-pressed=true] .icon-slot{color:var(--success)}
+@container composer-controls (max-width:660px){
+  #supervisorButton{width:28px;justify-content:center;padding:0}
+  #supervisorButton .control-label{display:none}
+}
+#supervisorButton[hidden],#supervisorSummary[hidden]{display:none}
+#supervisorSummary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%;margin:0 0 6px}
+#supervisorDialog{height:fit-content;width:min(94vw,460px);max-width:94vw;max-height:85dvh}
+#supervisorDialog .goal-body{flex:0 1 auto;display:flex;flex-direction:column;line-height:1.55;overflow-wrap:anywhere}
+#supervisorDialog .goal-body>*{flex:none}
+#supervisorDialog section{border-top:1px solid var(--app-border-default);padding-top:10px}
+#supervisorDialog summary{cursor:pointer}
+#supervisorDialog bdi{display:block;margin-top:6px;white-space:pre-wrap}
+#supervisorDialog blockquote{margin:8px 0 0;padding-inline-start:10px;border-inline-start:2px solid var(--app-border-default)}
+#supervisorDialog data{font-variant-numeric:tabular-nums}
+#supervisorDialog>.tool-row{flex-wrap:wrap;justify-content:flex-end}
+#supervisorDialog .supervisor-overview{justify-content:space-between;flex-wrap:wrap;gap:6px}
+#supervisorDialog .supervisor-overview>.tool-row{font-size:12px;gap:6px}
+#supervisorDialog .supervisor-overview>strong{font-size:16px}
+#supervisorDialog small{opacity:.8}
+#supervisorDialog details{padding:10px 12px;border-radius:10px;background:var(--app-hover)}
+/* Long model and approval labels must fit the space their pickers received. */
+.composer-left:has(#supervisorButton:not([hidden])) :is(.model-trigger,.approval-control){max-width:100%}
+.composer-left:has(#supervisorButton:not([hidden])) .approval-control .control-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#supervisorDialog .supervisor-limits{flex-wrap:wrap;align-items:center;gap:14px}
+#supervisorDialog .supervisor-limits input[type=number]{width:112px;font-variant-numeric:tabular-nums}
+#supervisorDialog .supervisor-limits label:last-child{display:flex;align-items:center;gap:6px;cursor:pointer}
+#supervisorDialog details label{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:8px 0}
+#supervisorDialog details input{width:42%;min-width:0;font-variant-numeric:tabular-nums}

@@ -1,3 +1,5 @@
+import {isSupervisorMessage,supervisorLabel} from './message-source.js';
+import {translate} from './i18n.js';
 import {ui} from './ui-values.js';
 export const hasEarlier=thread=>!!(thread.olderCursor||thread.cageWriterCursor||thread.cagePriorPending);
 
@@ -93,8 +95,12 @@ export function showItems(thread,rpc){
   select.setAttribute('aria-label','选择回合');
   for(const turn of thread.turns.slice().reverse()){
     if(!turn.id||turn.items?.some(i=>i.sharedHistory))continue;
-    const label=turn.items?.find(i=>i.type==='userMessage')?.content?.find(i=>i.type==='text')?.text;
-    select.add(new Option((label||turn.id).slice(0,70),turn.id));
+    const prompt=turn.items?.find(i=>i.type==='userMessage');
+    const label=prompt?.content?.find(i=>i.type==='text')?.text||turn.id;
+    const source=isSupervisorMessage(prompt)?translate('Supervisor',document.documentElement.lang)+' ':'';
+    const option=new Option(source+label.slice(0,70),turn.id);
+    option.dataset.i18nIgnore='';
+    select.add(option);
   }
   select.add(new Option('当前账号的全部回合',''));
   const list=node(dialog,'div');
@@ -115,7 +121,7 @@ export function showItems(thread,rpc){
         const row=node(list,'details');
         const item=entry.item;
         const label=item.command||item.text||item.tool||item.content?.[0]?.text||item.id;
-        node(row,'summary',ui`${item.type} ${String(label).slice(0,90)}${entry.outputDeferred?' 展开读取输出':null}`);
+        node(row,'summary',ui`${isSupervisorMessage(item)?supervisorLabel():item.type} ${String(label).slice(0,90)}${entry.outputDeferred?' 展开读取输出':null}`);
         const output=node(row,'pre');
         let busy=false,done=false;
         async function read(){

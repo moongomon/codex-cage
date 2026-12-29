@@ -826,7 +826,11 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 :is(.memory-injection,.redact-checks) data{font-variant-numeric:tabular-nums}
 :is(.memory-injection-body,.redact-checks>.redact-list){margin-top:5px;max-height:min(42dvh,400px);overflow:auto;overscroll-behavior:contain;max-width:520px;padding:3px 12px;border:1px solid var(--app-border);background:var(--app-input);border-radius:12px;color:var(--app-text-secondary);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 @media(max-width:720px){:is(.memory-injection,.redact-checks) summary{min-height:30px}}
-.user-bubble .user-message{max-width:100%;text-align:left}
+.user-bubble .user-message{max-width:100%;text-align:left;overflow-wrap:anywhere}
+.supervisor-turn.user-turn{justify-content:flex-start}
+.supervisor-turn .user-bubble{align-items:flex-start;gap:4px}
+.supervisor-label{font-size:12px;font-weight:600;color:var(--app-text-secondary)}
+.supervisor-turn .user-message{border-inline-start:3px solid currentColor;border-radius:3px 12px 12px 3px}
 .user-message-actions:not([hidden]){display:flex;gap:2px;flex:none}
 .user-message-actions button{height:20px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--app-text-tertiary);font-size:10.5px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
 .user-turn:hover .user-message-actions button,.user-message-actions:focus-within button{opacity:1}
@@ -1376,7 +1380,10 @@ dialog.account-switcher{width:min(440px,94vw);height:min(660px,90dvh);overflow:h
 .permission-body,.goal-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .permission-risk-list{margin-bottom:0}
 .permission-confirm-actions{margin-top:auto}
-#goalDialog{height:min(476px,92dvh)}
+#goalDialog{height:min(590px,92dvh)}
+.goal-limits{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.goal-limits small{grid-column:1/-1}
+#goalDialog data{font-variant-numeric:tabular-nums}
 #goalDialog form{height:100%;display:flex;flex-direction:column;min-height:0}
 .goal-body{display:grid;align-content:start;gap:12px;padding:3px}
 #goalDialog .goal-pending .goal-body>:not(small[role=status]){display:none}

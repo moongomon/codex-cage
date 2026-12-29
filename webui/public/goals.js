@@ -1,9 +1,24 @@
-import {ui,plain} from './ui-values.js';
+import {ui,uiValue,plain} from './ui-values.js';
 import {controlModel,resource,showState,autoRefresh} from './panel-kit.js';
 const labels={active:'进行中',paused:'已暂停',blocked:'受阻',usageLimited:'额度受限',budgetLimited:'预算已用完',complete:'已完成'};
 
+const displayLabels={active:'Active goal',paused:'Paused goal',blocked:'Blocked goal',usageLimited:'Usage limited',budgetLimited:'Budget exhausted',complete:'Goal complete'};
 export function goalSummary(goal,format=plain){
   const seconds=Number.isFinite(goal.timeUsedSeconds)?Math.max(0,Math.floor(goal.timeUsedSeconds)):null;
+  if(format===ui){
+    const label=text=>Object.assign(document.createElement('span'),{textContent:text});
+    const frag=document.createDocumentFragment();
+    frag.append(Object.hasOwn(displayLabels,goal.status)?label(displayLabels[goal.status]):uiValue(goal.status??'—'),' ');
+    if(seconds===null)frag.append(label('Time unavailable'));
+    else{
+      if(seconds>=60)frag.append(uiValue(Math.floor(seconds/60)),' ',label('min'),' ');
+      frag.append(uiValue(seconds%60),' ',label('sec'));
+    }
+    frag.append(' ',Number.isFinite(goal.tokensUsed)?uiValue(goal.tokensUsed,goal.tokensUsed.toLocaleString()):'—');
+    if(goal.tokenBudget!=null)frag.append(' / ',uiValue(goal.tokenBudget,goal.tokenBudget.toLocaleString()));
+    frag.append(' tokens');
+    return frag;
+  }
   const time=seconds===null?'耗时未知':seconds>=60?format`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:format`${seconds} 秒`;
   const budget=goal.tokenBudget==null?null:format` / ${goal.tokenBudget.toLocaleString()}`;
   const tokens=Number.isFinite(goal.tokensUsed)?goal.tokensUsed.toLocaleString():'—';
@@ -24,12 +39,13 @@ export function installGoals({rpc,state,foreignThread,toast}){
   const dialog=document.querySelector('#goalDialog');
   const form=dialog.querySelector('form');
   const objective=form.elements.objective,budget=form.elements.budget;
+  const extra=form.querySelector('.goal-limits'),{minutes,turns}=form.elements;
   const message=dialog.querySelector('[role=status]');
   const toggle=dialog.querySelector('[data-toggle]');
   const clear=dialog.querySelector('[data-clear]');
   const data=resource(),objectiveModel=controlModel(objective),budgetModel=controlModel(budget);
   const dirty=new Set();
-  for(const el of [objective,budget])el.addEventListener('input',()=>dirty.add(el));
+  for(const el of [objective,budget,minutes,turns])el.addEventListener('input',()=>dirty.add(el));
   let id=null,goal=null,version=0,busy=false,onSaved=null;
   const feedback=document.createElement('small');
   message.after(feedback);
@@ -48,13 +64,21 @@ export function installGoals({rpc,state,foreignThread,toast}){
     bar.replaceChildren(goal?ui`${goalSummary(goal,ui)} ${goal.objective}`:'');
     bar.title=goal?.objective||'';
     toggle.hidden=!goal||!['active','paused','blocked'].includes(goal.status);
-    toggle.textContent=goal?.status==='active'?'暂停目标':'恢复目标';
+    toggle.textContent=goal?.status==='active'?'Pause goal':'Resume goal';
     clear.hidden=!goal;
-    message.replaceChildren(goal?goalSummary(goal,ui):'保存后从下一条指令开始执行，不会自动发送消息。');
-    for(const control of [objective,budget,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy||form.classList.contains('goal-pending');
+    message.replaceChildren(goal?goalSummary(goal,ui):'An active goal may start a new turn.');
+    const caps=goal?.cageLimits;
+    if(caps){
+      const label=text=>Object.assign(document.createElement('span'),{textContent:text});
+      if(caps.minutes!=null)message.append(document.createElement('br'),label('Active seconds'),ui` ${Math.floor(caps.usedMs/1000)} / ${caps.minutes*60}`);
+      if(caps.turns!=null)message.append(document.createElement('br'),label('Turns started'),ui` ${caps.usedTurns} / ${caps.turns}`);
+      if(caps.exhausted||caps.uncertain)message.append(document.createElement('br'),label(caps.uncertain?'Goal update pending':'Increase the goal limit before resuming.'));
+    }
+    for(const control of [objective,budget,minutes,turns,toggle,clear,form.querySelector('[type=submit]')])control.disabled=busy||form.classList.contains('goal-pending');
   }
   function fill(){
     if(!dirty.has(objective))objectiveModel.value=goal?.objective??'';
+    for(const el of [minutes,turns])if(!dirty.has(el))el.value=goal?.cageLimits?.[el.name]??'';
     if(!dirty.has(budget))budgetModel.value=String(goal?.tokenBudget??'');
   }
   async function load(open=false,seed='',saved=null){
@@ -67,6 +91,7 @@ export function installGoals({rpc,state,foreignThread,toast}){
     const request=data.load(key,async()=>{
       const result=await rpc('thread/goal/get',{threadId:key});
       if(!result||!Object.hasOwn(result,'goal'))throw Error('当前工作站不支持目标模式。');
+      if(id===key)extra.hidden=!result.cageLimitsSupported;
       return result.goal;
     });
     const waiting=open&&!data.state.value.hasValue;
@@ -91,7 +116,7 @@ export function installGoals({rpc,state,foreignThread,toast}){
     version++;
     if(dialog.open)dialog.close();
     data.reset();dirty.clear();feedback.hidden=true;
-    id=next;goal=null;onSaved=null;busy=false;render();
+    extra.hidden=true;id=next;goal=null;onSaved=null;busy=false;render();
     if(id)void load();
   }
   async function mutate(action,fields={}){
@@ -115,6 +140,7 @@ export function installGoals({rpc,state,foreignThread,toast}){
     event.preventDefault();
     try{
       const params=goalParams(id,objective.value,budget.value);
+      if(!extra.hidden)params.cageLimits={minutes:minutes.value?minutes.valueAsNumber:null,turns:turns.value?turns.valueAsNumber:null};
       if(!goal)params.status='active';
       void mutate('set',params);
     }catch(error){message.textContent=error.message}

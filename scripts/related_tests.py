@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "supervisor": "supervisor auto-continue",
     "redaction": "redaction",
     "rooms": "rooms rooms-project rooms-patches",
     "models": "model-options model-limits ui-core goals server-security",
@@ -38,6 +39,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "supervisor": "supervisor",
     "redaction": "redaction",
     "rooms": "rooms rooms-native rooms-config-refresh",
     "memory": "memory-learning memory-center cage-plugins memory-plugin",
@@ -60,6 +62,7 @@ BROWSERS = {
     "files": "file-streams file-download history-drafts image-gestures",
 }
 EXTRA = {
+    "message-source": "supervisor history session",
     "live-service": "session files",
     "delivery-archive": "files",
     "delivery-links": "files",
@@ -186,6 +189,7 @@ EXTRA = {
     "conversation-cache": "history",
     "drafts": "drafts",
     "attachments": "drafts",
+    "goal-limits": "goals",
     "conversation-scroll": "drafts history",
     "folder-service": "files git",
     "thread-import": "history",
@@ -332,6 +336,12 @@ def plan(paths, scopes, level="related", *, ci=False):
 
     for path in paths:
         name = Path(path).stem
+        if path.startswith(("webui/plugins/supervisor/", "webui/tests/supervisor", "webui/tests/resilience/supervisor")) or path in {
+            "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
+            "webui/public/browser-plugins.js", "webui/server.ts", "webui/temporary-threads.js",
+            "webui/shared-conversations.js", "webui/turn-queue.js", "webui/auto-continue.js",
+        }:
+            scopes.add("supervisor")
         if path.startswith(("webui/redaction", "webui/plugins/redact/", "webui/tests/redaction", "webui/tests/resilience/redaction")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
             "webui/public/index.html", "webui/public/browser-plugins.js", "scripts/accounts.py",
@@ -424,6 +434,8 @@ def plan(paths, scopes, level="related", *, ci=False):
                 scopes.update(UNITS)
             elif feature in ("rooms-config", "rooms-uncertain"):
                 scopes.add("rooms")
+            elif feature == "budgets":
+                scopes.update(("goals", "supervisor"))
             elif feature == "conversation-cache":
                 scopes.add("history")
             elif feature in UNITS:
@@ -463,7 +475,7 @@ def plan(paths, scopes, level="related", *, ci=False):
                 continue
             if file in ("native-workbench.mjs", "fixture-elicitation.mjs", "without-plugins.mjs"):
                 scopes.update(("bridge", "queue", "session", "files", "accounts", "models",
-                               "extensions", "history", "memory"))
+                               "extensions", "history", "memory", "goals"))
                 print("Separate local Codex fixtures: bun run test:native and bun run test:profiles")
                 continue
             if file == "shared-conversations.e2e.mjs":
@@ -513,6 +525,8 @@ def plan(paths, scopes, level="related", *, ci=False):
         python.update((PYTHON["related_tests"], PYTHON["ci_groups"], PYTHON["receipts"]))
     if python:
         python.add(feature_tests)
+    if scopes.intersection({"goals", "supervisor"}):
+        resilience.add("./tests/resilience/budgets.test.js")
     if "history" in scopes:
         resilience.add("./tests/resilience/conversation-cache.test.js")
     if "rooms" in scopes:
@@ -556,7 +570,7 @@ def plan(paths, scopes, level="related", *, ci=False):
         if level == "browser":
             return build_detector + browser_commands
     if level == "resilience":
-        units.intersection_update({"redaction", "rooms-project", "rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
+        units.intersection_update({"supervisor", "redaction", "rooms-project", "rooms-patches", "delivery-archive", "cage-plugins", "memory-plugin", "auto-continue", "account-sort", "memory-chaos", "memory-model", "memory-learning-chaos", "memory-discovery", "memory-organization"})
         python.intersection_update({feature_tests})
         checks.clear()
         if not (units or python or resilience):

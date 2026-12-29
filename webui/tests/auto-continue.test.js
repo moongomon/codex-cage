@@ -23,7 +23,7 @@ function setup(path=':memory:'){
     const t=threads.get(id+':'+p.threadId);
     await hooks.before?.(id,method,p);
     if(method==='host/continuation'){
-      if(t)return {turn:structuredClone(t.turns.at(-1)??null),health:warnings.get(id)};
+      if(t)return {turn:structuredClone(t.turns.at(-1)??null),health:warnings.get(id),supervisor:hooks.supervision?.(id,p)};
       if(id==='private')throw Error('private account');
       return {signedIn:id!=='expired',health:id==='flagged'?{reason:'slow'}:warnings.get(id),usage:caps[id]||usage(100)};
     }
@@ -619,5 +619,62 @@ test('goal quota: interrupting a native replacement fences a late quota failure'
     await f.tick();await f.tick();
     expect(f.owners()).toEqual(['a']);
     expect((await f.config()).status).toBe('idle');
+  }finally{f.close()}
+});
+
+fault('supervised follow-up exhausts quota between polls, binding survives a lost probe and auto opt-out',()=>temporary(async dir=>{
+  const f=setup(dir+'/switch.sqlite');
+  try{
+    await f.start();
+    f.finish(false);
+    const first=f.sent[0].turn.id;
+    let monitor={root:'root',turn:first,active:true};
+    const probes=[];
+    f.hooks.supervision=(id,p)=>{
+      if(id==='a')return monitor;
+      if(p.confirmSupervisor)probes.push(p.confirmSupervisor);
+    };
+    await f.tick();
+    expect((await f.config()).status).toBe('watching');
+    const clientId='cage-supervisor-'+crypto.randomUUID();
+    const next={id:'review-follow-up',status:'failed',limited:true,items:[
+      {...message('check totals'),clientId},message('check totals')]};
+    f.root.turns.push(next);
+    f.root.status.type='systemError';
+    monitor={root:'root',turn:next.id,transfer:{count:1,limit:2,history:[]}};
+    f.hooks.before=(id,m,p)=>{
+      if(id==='c'&&p.confirmSupervisor)throw Error('lost confirmation');
+    };
+    await f.tick();
+    expect(f.owners()).toEqual(['a','c']);
+    const {p,turn}=f.sent[1];
+    expect(p.cageSupervisor).toMatchObject({limit:2,count:1,prior:[{user:input[0].text},{supervisor:'check totals'},{user:'check totals'}]});
+    expect(JSON.stringify(p.cageSupervisor)).not.toContain('private reasoning');
+    const history=JSON.parse(p.additionalContext.sharedConversation.value);
+    expect(history.slice(-2).map(x=>x.role)).toEqual(['supervisor','user']);
+    expect(JSON.stringify(history)).not.toContain(clientId);
+    expect(probes).toEqual([]);
+    await f.config(false);
+    f.restart();
+    delete f.hooks.before;
+    await f.tick();await f.tick();await f.read();
+    const restored=(await f.read()).turns.flatMap(t=>t.items).filter(i=>i.content?.[0]?.text==='check totals');
+    expect(restored.map(i=>i.cageSource)).toEqual(['supervisor',undefined]);
+    expect(probes).toEqual([{root:'root',turn:turn.id}]);
+    expect(f.owners()).toEqual(['a','c']);
+    expect((await f.config()).enabled).toBe(false);
+    expect(f.other.turns).toEqual([]);
+  }finally{f.close()}
+}));
+
+test('private handoff controls are not accepted from browser RPCs',async()=>{
+  const f=setup();
+  try{
+    for(const [method,extra] of [['turn/start',{cageSupervisor:{}}],['turn/interrupt',{cageAutoStop:true}],
+      ['host/continuation',{confirmSupervisor:{root:'root',turn:'test'}}],
+      ['host/cagePlugins',{id:'cage.supervisor',prior:[]}]]){
+      expect((await f.rpc(method,{threadId:'root',...extra})).type).toBe('rpc/error');
+    }
+    expect(f.sent).toEqual([]);expect(f.interrupts).toEqual([]);
   }finally{f.close()}
 });

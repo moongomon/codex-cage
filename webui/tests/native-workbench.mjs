@@ -615,9 +615,47 @@ for await(const line of createInterface({input:process.stdin})){
   await event('warning',p=>p.message==='Unknown request declined');
   console.log('PASS synthetic startup replay over WS and SSE, reroute event and unknown request refusal');
 }
+async function goalLimitsTest(){
+  for(const turns of [1,2,3]){
+    const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
+    const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text:'make a list',text_elements:[]}]});
+    await event('turn/completed',p=>p.turn.id===turn.id);
+    const offset=calls.length;
+    const starts=()=>events.filter(e=>e.method==='turn/started'&&e.params.threadId===threadId&&e.params.turn.id!==turn.id);
+    await rpc('thread/goal/set',{threadId,objective:'Check the list',origin:'user',tokenBudget:500,
+      status:'active',cageLimits:{minutes:1,turns}});
+    await event('thread/goal/updated',p=>p.threadId===threadId&&p.goal.status==='paused');
+    await event('turn/completed',p=>p.threadId===threadId&&p.turn.id===starts()[turns-1]?.params.turn.id);
+    await Bun.sleep(250);
+    const {goal}=await rpc('thread/goal/get',{threadId});
+    assert.equal(goal.status,'paused');
+    assert.equal(goal.cageLimits.usedTurns,turns);
+    assert.equal(starts().length,turns);
+    assert.equal(calls.length-offset,turns);
+  }
+  console.log('PASS native goals pause at 1, 2 and 3 turns with an immediate model response');
+  // The receiving worker attaches the goal to an already accepted turn.
+  const {thread:{id:threadId}}=await rpc('thread/start',{cwd});
+  const offset=calls.length;
+  hold=Promise.withResolvers();
+  const {turn}=await rpc('turn/start',{threadId,input:[{type:'text',text:'handoff',text_elements:[]}]});
+  await until(()=>calls.length===offset+1,'receiving worker model request');
+  await rpc('thread/goal/set',{threadId,objective:'Check the list',origin:'automatic',tokenBudget:150,
+    status:'active',cageLimits:{minutes:1,turns:2},cageCarry:{usedMs:1100,usedTurns:2,turnId:turn.id}});
+  await event('thread/goal/updated',p=>p.threadId===threadId&&p.goal.status==='paused');
+  hold.resolve();hold=null;
+  await event('turn/completed',p=>p.turn.id===turn.id);
+  const {goal}=await rpc('thread/goal/get',{threadId});
+  assert.equal(goal.status,'paused');
+  assert.equal(goal.cageLimits.usedTurns,2);
+  assert(goal.cageLimits.usedMs>=1100);
+  assert.equal(calls.length,offset+1);
+  console.log('PASS automatic native goal attachment with the final turn already in flight');
+}
 try{
   await start();
-  if(process.argv.includes('--empty')){
+  if(process.argv.includes('--goal-limits'))await goalLimitsTest();
+  else if(process.argv.includes('--empty')){
     const catalog=await rpc('host/cagePlugins',{apiVersion:1,action:'catalog'});
     assert.deepEqual(catalog.entries,[]);
     await assert.rejects(rpc('host/memory',{action:'list'}));

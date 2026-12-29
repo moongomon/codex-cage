@@ -51,7 +51,8 @@ test('fault: disable during collection, history selection and exclusions',fixtur
   const item={type:'userMessage',content:[{type:'text',text:'请用中文回答'}]};
   const turn={id:'2',status:'completed',startedAtMs:now,items:[item]};
   const thread={id:'y',updatedAt:now/1000,turns:[turn,{...turn,id:'3',startedAtMs:1},
-    {...turn,id:'4',status:'failed'},{...turn,id:'5',items:[{...item,type:'agentMessage'}]}]};
+    {...turn,id:'4',status:'failed'},{...turn,id:'5',items:[{...item,type:'agentMessage'}]},
+    {...turn,id:'6',items:[{...item,clientId:'cage-supervisor-'+crypto.randomUUID()}]}]};
   const rpc=async method=>method==='thread/list'?{data:[thread,{...thread,id:'scheduled'},{...thread,id:'fork',forkedFromId:'y'}]}:{thread};
   for(let i=0;i<2;i++)await reviewHistory(a,rpc,id=>id==='scheduled');
   expect(a.learn.snapshot().pending).toBe(1);

@@ -12,6 +12,7 @@ export class BrowserPlugins{
     this.panels=[];
     this.settingsPages=new Map();
     this.messageViews=[];
+    this.selectors=[];
     this.commands=[];
     this.views=[];
     // Catalog responses already include every bundle. Share a single
@@ -31,6 +32,7 @@ export class BrowserPlugins{
       if(def.messages)context.i18n.register(def.messages);
       const binding=def.mount(context,catalog);
       this.catalogs.push(catalog);
+      if(binding.select)this.selectors.push(binding.select);
       if(binding.userMessage)this.messageViews.push(binding.userMessage);
       if(binding.settingsPage)this.settingsPages.set(binding.settingsPage,binding);
       else if(binding.settings)this.panels.push(binding.settings);
@@ -51,6 +53,7 @@ export class BrowserPlugins{
       }
     }
   }
+  select(){for(const select of this.selectors)select()}
   userMessage(el){for(const render of this.messageViews)render(el)}
   connect(){return Promise.all(this.catalogs.map(c=>c.connect()))}
   disconnect(){for(const c of this.catalogs)c.disconnect()}
@@ -65,7 +68,7 @@ export class BrowserPlugins{
       if(parsed)return {id:command.id,pending:command.pending,label:command.label,run:ctx=>command.run(ctx,parsed)};
     }
     const name=text.trim().split(/\s+/,1)[0].toLowerCase();
-    if(reservations.some(r=>name==='/'+r.command))return {
+    if(name==='/supervise'||reservations.some(r=>name==='/'+r.command))return {
       id:'unavailable',pending:'Unavailable',label:'Unavailable',
       run:()=>this.notify(this.t('Plugin unavailable. Your draft was kept.'))
     };

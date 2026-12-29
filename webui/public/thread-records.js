@@ -1,3 +1,5 @@
+import {isSupervisorMessage,supervisorLabel} from './message-source.js';
+import {translate} from './i18n.js';
 import {ui,uiList} from './ui-values.js';
 import {liveKey,liveListener} from './live-panel.js';
 import {button,dialogHeader,node,row,field,group,choice,skeleton} from './panel-kit.js';
@@ -46,16 +48,16 @@ const activityTypes=new Map(Object.entries({
   commandExecution:'执行命令',fileChange:'文件变更',mcpToolCall:'MCP 调用',plan:'计划',
   collabAgentToolCall:'协作',webSearch:'网页搜索',realtime:'实时对话',reasoning:'推理摘要'
 }));
-function timelineFields(entry){
+function timelineFields(entry,source){
   const item=entry.item,type=item?.type||entry.type;
   const summary=item?.type==='mcpToolCall'?[item.server,item.tool].filter(Boolean).join(' / '):
     item?.type==='commandExecution'?item.command:['agentMessage','plan'].includes(item?.type)?item.text:null;
   const preview=typeof summary==='string'?summary.slice(0,120).replace(/\s+/g,' ').trim()+(summary.length>120?'…':''):'';
-  return [entry.position,activityTypes.get(type)||type,entry.status??item?.status,
+  return [entry.position,isSupervisorMessage(item)?source():activityTypes.get(type)||type,entry.status??item?.status,
     entry.durationMs!=null?entry.durationMs+' ms':'',preview].filter(v=>v!=null&&v!=='');
 }
 export function timelineLabel(entry){
-  return timelineFields(entry).join(' ');
+  return timelineFields(entry,()=>translate('Supervisor',globalThis.document?.documentElement.lang||'zh-CN')).join(' ');
 }
 
 export function showRecords(thread,rpc,initial){
@@ -144,7 +146,7 @@ export function showRecords(thread,rpc,initial){
       if(!page.data.length)body.append(node('p','本页暂无记录'));
       for(const entry of page.data){
         if(view==='timeline'){
-          const details=group(uiList(timelineFields(entry)));
+          const details=group(uiList(timelineFields(entry,supervisorLabel)));
           details.ontoggle=()=>{
             if(details.open&&details.childElementCount===1)details.append(node('pre',JSON.stringify(entry,null,2)));
           };
