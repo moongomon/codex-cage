@@ -1549,3 +1549,14 @@ data.ui-value,time.ui-value{font-weight:550;font-variant-numeric:tabular-nums}
 .history-preview .preview-table{overflow-x:auto}
 .history-preview .user-bubble{white-space:pre-wrap;overflow-wrap:anywhere}
 .history-preview .assistant-turn{display:block}
+#permissionScope{display:flex;width:100%;align-items:center;gap:10px;padding:10px;border-bottom:1px solid var(--app-border-default);font-size:13px;text-align:start}
+#permissionScope[hidden]{display:none}
+#permissionScope::before{content:'';flex:none;width:14px;height:14px;border:1px solid var(--app-border-default);border-radius:4px}
+#permissionScope[aria-checked=true]::before{content:'✓';line-height:14px;text-align:center;background:var(--app-text);color:var(--app-panel)}
+#permissionScope:hover{background:var(--app-hover)}
+#shortcutOptions details>.tool-row:has(input){display:grid;grid-template-columns:minmax(0,1fr) minmax(7em,11em) 3em;gap:6px;align-items:center}
+#shortcutOptions select,#shortcutOptions input{width:100%;min-width:0}
+#shortcutOptions input{text-align:center;text-transform:uppercase}
+#shortcutOptions label{overflow-wrap:anywhere}
+#shortcutOptions details>small{display:block;margin:8px 0;color:var(--app-text-secondary)}
+.compaction-usage{white-space:nowrap;font-variant-numeric:tabular-nums}

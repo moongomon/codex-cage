@@ -145,6 +145,7 @@
             <div class="permission-picker" id="permissionPicker" data-composer-control="approval">
               <button type="button" class="composer-text-button approval-control" id="modeButton" title="Change permissions" aria-haspopup="menu" aria-expanded="false"><span class="icon-slot" data-icon="shield"></span><span class="control-label">Ask for approval</span><span class="icon-slot chevron" data-icon="chevronDown"></span></button>
               <div class="permission-menu" id="permissionMenu" role="menu" aria-label="How should Codex actions be approved?" hidden>
+                <button type="button" id="permissionScope" role="menuitemcheckbox" aria-checked="false" hidden>Only this conversation</button>
                 <div class="permission-options" id="permissionOptions"></div>
               </div>
             </div>
@@ -420,7 +421,7 @@
         <label class="settings-row settings-select-row"><span><strong>Language</strong><small>Interface language</small></span><select class="settings-select" id="languageSelect"><option value="system">System default</option><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
       </section>
       <section class="settings-page" data-settings-content="profile" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Profile</h1></header><div class="settings-account-identity"><span class="account-avatar account-initials" id="settingsAccountAvatar">?</span><span><strong id="settingsAccountName">Settings</strong><small id="settingsAccountMeta"></small></span></div></section>
-      <section class="settings-page" data-settings-content="keyboard-shortcuts" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Keyboard shortcuts</h1></header><div class="shortcut-row"><span>New chat</span><kbd>Ctrl / ⌘ K</kbd></div><div class="shortcut-row"><span>Toggle bottom panel</span><kbd>Ctrl / ⌘ J</kbd></div><div class="tool-stack" id="shortcutOptions"></div></section>
+      <section class="settings-page" data-settings-content="keyboard-shortcuts" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1>Keyboard shortcuts</h1></header><div class="tool-stack" id="shortcutOptions"></div></section>
       <section class="settings-page" data-settings-content="placeholder" hidden><header class="settings-page-heading"><button class="settings-mobile-back icon-button" type="button" aria-label="Back to settings"><span class="icon-slot" data-icon="chevronLeft"></span></button><h1 id="settingsPlaceholderTitle"></h1></header><small id="settingsPlaceholderDescription" hidden></small><div id="settingsPlaceholderRows"></div></section>
     </main>
   </div>

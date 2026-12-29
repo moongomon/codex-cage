@@ -26,16 +26,23 @@ export function serialize(thread,format){
   if(format==='json')return JSON.stringify({name:thread.name,id:thread.id,messages:rows},null,2);
   return '# '+(thread.name||thread.id)+'\n\n'+rows.map(m=>'## '+m.role+'\n\n'+m.text).join('\n\n');
 }
-export function matchShortcut(event,bindings){
-  if(event.isComposing||event.repeat||event.altKey||!event.shiftKey||!(event.metaKey||event.ctrlKey))return;
-  return Object.keys(bindings).find(action=>bindings[action]&&event.code==='Key'+bindings[action]);
-}
-export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceScope,show,notify,foreign,settings,activeTurn}){
-  const key=preferenceKey('workspace-appearance');
-  const defaults={find:'F',voice:'V',prefs:'U',tasks:'T'};
+import {matchShortcut,normalizeKeys,shortcut,labels,modifiers} from './shortcuts.js';
+export {matchShortcut};
+
+export function sessionTools({runShortcut,plugins,panel,state,rpc,preview,open,draft,voiceScope,show,notify,foreign,settings,activeTurn}){
+  let key=preferenceKey('workspace-appearance');
+  function readBindings(){
+    try{return normalizeKeys(prefs.keys)}catch{return normalizeKeys()}
+  }
+  function renderHint(){
+    const hint=document.querySelector('#newTask kbd');
+    if(!hint)return;
+    hint.hidden=!bindings.new;
+    hint.textContent=bindings.new.replace('Mod','Ctrl / ⌘').replaceAll('+',' ');
+  }
   let prefs={};
   try{prefs=JSON.parse(localStorage.getItem(key))||{}}catch{}
-  let bindings={...defaults,...prefs.keys};
+  let bindings=readBindings();renderHint();
   const apply=()=>{
     document.documentElement.dataset.appearance=prefs.theme||'auto';
     if(prefs.size)document.documentElement.style.setProperty('--codex-chat-font-size',prefs.size+'px');
@@ -56,8 +63,18 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
   }
   window.addEventListener('storage',event=>{
     if(event.key!==key&&event.key!==null)return;
-    try{prefs=JSON.parse(event.newValue)||{}}catch{return}
-    bindings={...defaults,...prefs.keys};
+    receive(event.newValue);
+  });
+  function resetWorker(){
+    version++;watched=undefined;
+    clearTimeout(prediction?.timer);prediction=null;
+    panel.replaceChildren();
+    key=preferenceKey('workspace-appearance');
+    receive(localStorage.getItem(key));
+  }
+  function receive(value){
+    try{prefs=JSON.parse(value)||{}}catch{prefs={}}
+    bindings=readBindings();renderHint();
     receiving=true;
     try{
       for(const [name,value] of Object.entries({theme:prefs.theme??'auto',size:String(prefs.size??16),lang:prefs.lang??'zh-CN'})){
@@ -66,7 +83,7 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
       }
       apply();
     }finally{receiving=false}
-  });
+  }
   let prediction,version=0,watched,dismissVoiceError;
   const local=document.querySelector('meta[name="cage-dictation"]')?.content==='local';
   const recording=(local?localDictation:browserDictation)({
@@ -113,19 +130,38 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
       container.replaceChildren(row('主题',theme,'字号',size));
       return;
     }
-    const shortcuts=group('快捷键 Ctrl / ⌘ + Shift + 字母');
-    const inputs={};
-    for(const [id,label] of Object.entries({find:'对话工具',voice:'Voice input',prefs:'设置',tasks:'任务中心'})){
-      const input=field(label,bindings[id]);input.maxLength=1;inputs[id]=input;
-      shortcuts.append(row(label,input));
+    const shortcuts=group('Keyboard shortcuts'),inputs={};
+    shortcuts.append(node('small','Mod means Ctrl or ⌘. Choose a modifier and a letter or digit. Clear a key to unbind.'));
+    for(const [id,label] of Object.entries(labels)){
+      const chord=shortcut(bindings[id]);
+      const input=field(label,chord?.key||'');input.maxLength=1;input.placeholder='—';input.name=id;
+      const combo=choice('Modifiers',modifiers.map(m=>[m,m]),chord?.mod||modifiers[0]);
+      inputs[id]={input,combo};
+      shortcuts.append(row(node('label',label),combo,input));
     }
-    const shortcutStatus=node('small');shortcutStatus.setAttribute('role','status');
-    shortcuts.append(button('保存快捷键',()=>{
-      const next=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.value.trim().toUpperCase()]));
-      const used=Object.values(next).filter(Boolean);
-      if(used.some(v=>!/^[A-Z]$/.test(v))||new Set(used).size!==used.length)throw Error('字母无效或重复。留空可取消绑定。');
-      bindings=prefs.keys=next;save();shortcutStatus.textContent='快捷键已保存';
-    },error=>shortcutStatus.textContent=error.message),shortcutStatus);
+    const status=node('small');status.setAttribute('role','status');
+    function commit(next){
+      const updated={...prefs,keys:next};
+      localStorage.setItem(key,JSON.stringify(updated));
+      prefs=updated;bindings=next;renderHint();
+      status.textContent='Shortcuts saved';
+    }
+    const fail=error=>status.textContent=error.message;
+    shortcuts.append(row(button('Save shortcuts',()=>{
+      const next={};
+      for(const [id,{combo,input}] of Object.entries(inputs)){
+        const code=input.value.trim().toUpperCase();
+        next[id]=code?combo.value+'+'+code:'';
+      }
+      commit(normalizeKeys(next));
+    },fail),button('Restore defaults',()=>{
+      commit(normalizeKeys());
+      for(const [id,{combo,input}] of Object.entries(inputs)){
+        const chord=shortcut(bindings[id]);
+        combo.value=chord?.mod||modifiers[0];
+        input.value=chord?.key||'';
+      }
+    },fail)),status);
     shortcuts.open=true;
     container.replaceChildren(shortcuts);
   }
@@ -241,10 +277,11 @@ export function sessionTools({plugins,panel,state,rpc,preview,open,draft,voiceSc
     const action=matchShortcut(event,bindings);
     if(!action)return;
     event.preventDefault();event.stopImmediatePropagation();
-    try{({find:show,voice,prefs:settings,tasks:()=>document.querySelector('#taskCenterButton').click()})[action]()}
+    const run={find:show,voice,prefs:settings,tasks:()=>document.querySelector('#taskCenterButton').click()}[action];
+    try{Promise.resolve(run?run():runShortcut(action)).catch(error=>notify(error.message))}
     catch(error){notify(error.message)}
   },true);
-  return {render,observe,voice,cancelVoice:recording.cancel,settingsControls};
+  return {resetWorker,render,observe,voice,cancelVoice:recording.cancel,settingsControls};
 }
 
 export function textEditor(rpc){

@@ -14,6 +14,8 @@ Left-click **New chat** in the sidebar to open a blank chat in a new tab for the
 
 When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.
 
+In the permissions menu, enable **Only this conversation**, then choose a Codex mode or an allowed workstation permission profile. The browser saves the override per working account and chat. Clear it to inherit the account default. Check permissions again when switching accounts. **Settings → Keyboard shortcuts** supports 16 actions. Clear a key to unbind it or restore the defaults.
+
 Use `/goal` to set an objective. Alongside the native Codex token budget, compatible workers can limit active time (1 to 10080 minutes) and new turns (1 to 256). Leave either field blank for no limit. Pausing freezes the timer. Resuming and automatic account switches preserve the remaining allowance. The worker requests a pause using native events and periodic checks. The current turn can finish and delayed events may cause an overrun. After `/compact`, the before and after context token counts appear only when the worker supplies matching compaction and usage events for that turn.
 
 Select the microphone or `/voice` to append speech to your draft without sending it. Sending text, restoring a draft, or switching chats stops dictation and discards late results.

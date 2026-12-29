@@ -352,3 +352,108 @@ rules('local dictation graph: permission, short recording, upload, interruption 
     }
   },{pairs:true}
 ));
+
+import {normalizeKeys} from '../../public/shortcuts.js';
+import {compactionUsage} from '../../public/compaction-usage.js';
+
+const keyboardModes=[
+  ['Mod',{ctrlKey:true}],['Mod+Shift',{ctrlKey:true,shiftKey:true}],
+  ['Mod+Alt',{ctrlKey:true,altKey:true}],['Mod+Alt+Shift',{ctrlKey:true,altKey:true,shiftKey:true}],
+  ['Alt+Shift',{altKey:true,shiftKey:true}]
+];
+rules('custom shortcuts use physical keys and preserve text input, clipboard and undo',()=>{
+  const bindings=normalizeKeys({find:'B',new:'',permissions:'Mod+Alt+0'});
+  check.equal(bindings.find,'Mod+Shift+B');
+  check.equal(bindings.new,'');
+  check.equal(matchShortcut({ctrlKey:true,code:'KeyK'},bindings),undefined);
+  for(const value of ['Mod+A','Mod+X','Mod+C','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z',
+    'Mod+K','F','Mod+Shift+F','Alt+1','Shift+1','Mod+Enter','Mod+','Mod+Ctrl+Q','中文',{},[]]){
+    check.throws(()=>normalizeKeys({permissions:value}),/Invalid or duplicate/);
+  }
+  let count=0;
+  for(const [[prefix,keys],platform,key,guard] of matrix(keyboardModes,['ctrl','meta'],['B','0'],[
+    {},{repeat:true},{isComposing:true},{keyCode:229},{defaultPrevented:true},{getModifierState:name=>name==='AltGraph'}])){
+    const event={...keys,code:key==='0'?'Digit0':'KeyB',key:'字',...guard};
+    if(platform==='meta'&&keys.ctrlKey){event.ctrlKey=false;event.metaKey=true}
+    const normalized=normalizeKeys({permissions:prefix+'+'+key});
+    check.equal(matchShortcut(event,normalized),Object.keys(guard).length?undefined:'permissions');
+    check.equal(matchShortcut({...event,code:'Numpad0'},normalized),undefined);
+    count++;
+  }
+  check.equal(count,120);
+});
+generated('rebinding or clearing one shortcut never activates its old key or changes other bindings',
+  fc.array(fc.option(fc.tuple(fc.constantFrom(...keyboardModes),fc.integer({min:0,max:9}))),{minLength:1,maxLength:40}),steps=>{
+    let bindings=normalizeKeys(),previous;
+    for(const step of steps){
+      const next=step?step[0][0]+'+'+step[1]:'';
+      const saved={...bindings,permissions:next};
+      bindings=normalizeKeys(JSON.parse(JSON.stringify(saved)));
+      check.deepEqual(bindings,saved);
+      for(const [prefix,keys] of keyboardModes){
+        const digit=step?.[1]??0;
+        check.equal(matchShortcut({...keys,code:'Digit'+digit},bindings),step&&prefix===step[0][0]?'permissions':undefined);
+      }
+      if(previous&&previous[0][0]+'+'+previous[1]!==next)
+        check.equal(matchShortcut({...previous[0][1],code:'Digit'+previous[1]},bindings),undefined);
+      previous=step;
+      check.equal(matchShortcut({ctrlKey:true,code:'KeyJ'},bindings),'bottom');
+    }
+  });
+
+const usage=totalTokens=>({last:{totalTokens}});
+const sample=(totalTokens,threadId='thread',turnId='turn')=>({threadId,turnId,tokenUsage:usage(totalTokens)});
+const tokenCounts=fc.oneof(fc.maxSafeNat(),fc.constantFrom(0,Number.MAX_SAFE_INTEGER));
+generated('compaction shows exact live counts only for the same thread, turn and successful item',
+  fc.tuple(tokenCounts,fc.array(fc.tuple(fc.constantFrom('same','other-thread','other-turn'),tokenCounts),{maxLength:35})),
+  ([before,updates])=>{
+    const stats=[],row={},meter=compactionUsage((...args)=>stats.push(args));
+    meter.start(row,'thread','turn',usage(before));
+    for(const [source,count] of updates){
+      meter.update(sample(count,source==='other-thread'?'other':'thread',source==='other-turn'?'other':'turn'));
+    }
+    meter.finish(row,'completed');
+    const latest=updates.findLast(([source])=>source==='same');
+    check.deepEqual(stats,latest?[[row,before,latest[1]]]:[]);
+  });
+fault('missing or malformed usage, replacement, disconnect and repeated restart cannot fabricate savings',()=>{
+  const stats=[],meter=compactionUsage((...args)=>stats.push(args));
+  for(const n of [null,undefined,'2',-1,Infinity,NaN,1.5,Number.MAX_SAFE_INTEGER+1]){
+    for(const [before,after] of [[n,2],[2,n]]){
+      meter.start('bad','thread','turn',usage(before));meter.update(sample(after));meter.finish('bad','completed');
+    }
+  }
+  meter.start('old','thread','turn',usage(20));meter.update(sample(10));
+  meter.start('new','thread','retry',usage(10));meter.finish('old','completed');
+  meter.update(sample(2));meter.finish('new','completed');
+  meter.start('lost','thread','turn',usage(2));meter.reset();meter.reset();
+  meter.update(sample(1));meter.finish('lost','completed');
+  check.deepEqual(stats,[]);
+  meter.start('retry','thread','turn',usage(2));meter.update(sample(0));meter.finish('retry','completed');
+  check.deepEqual(stats,[['retry',2,0]]);
+});
+// No baseline can be recovered after start. A terminal event closes the
+// sample window even when no statistics were displayed. A new row can retry.
+rules('compaction graph: duplicates, stale events, missing counts, failure, reconnect and retry',()=>traverse(
+  'idle',['idle','noBaseline','waiting','ready'],
+  ['start','missing','sample','foreign','otherTurn','otherRow','failed','interrupted','completed','reset'],async(trace,edge)=>{
+    const stats=[],meter=compactionUsage((...args)=>stats.push(args));
+    let state='idle',row=0;
+    for(const action of trace){
+      const from=state,offset=stats.length;
+      if(action==='start'||action==='missing'){
+        if(from==='idle'){row++;state=action==='start'?'waiting':'noBaseline'}
+        meter.start(row,'thread','turn',action==='start'?usage(100):null);
+      }else if(action==='sample'){
+        meter.update(sample(0));
+        if(from==='waiting')state='ready';
+      }else if(action==='foreign')meter.update(sample(5,'different'));
+      else if(action==='otherTurn')meter.update(sample(6,'thread','other'));
+      else if(action==='otherRow')meter.finish(row-1,'completed');
+      else if(action==='reset'){meter.reset();state='idle'}
+      else{meter.finish(row,action);state='idle'}
+      check.deepEqual(stats.slice(offset),from==='ready'&&action==='completed'?[[row,100,0]]:[]);
+      edge({action,from,to:state});
+    }
+  },{pairs:true}
+));
