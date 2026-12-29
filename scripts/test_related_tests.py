@@ -44,6 +44,13 @@ class Selection(unittest.TestCase):
                           "./tests/auto-continue.test.js", "tests/computer.e2e.mjs", "test_*.py"):
                 self.assertEqual(args.count(suite), 1, (path, suite))
 
+    def test_tab_title_selection(self):
+        plan = selector.plan(["webui/public/tab-title.js"], [], ci=True)
+        args = [arg for _, cmd in plan for arg in cmd]
+        self.assertIn("./tests/resilience/tab-title.test.js", args)
+        for suite in ("retitle", "rooms", "history-drafts", "conversation-cache"):
+            self.assertEqual(args.count(f"tests/{suite}.e2e.mjs"), 1)
+
     def test_retitle_selection(self):
         for path in ("public/thread-retitle.js", "thread-retitle.js", "public/thread-manager.js",
                      "thread-titles.js", "shared-conversations.js", "temporary-threads.js"):

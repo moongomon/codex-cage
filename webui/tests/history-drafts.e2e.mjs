@@ -223,6 +223,7 @@ try{
   opening.release.resolve();
   await page.locator('.user-message').waitFor();
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
+  assert.equal(await page.title(),'任务 older — Codex Cage');
   assert(!await page.locator('.conversation-loading').isVisible());
   assert(!await page.locator('#composer').evaluate(el=>el.inert));
   assert.equal(await prompt.inputValue(),'同步期间的草稿');
@@ -253,6 +254,7 @@ try{
     assert.equal(await tab.locator('#prompt').inputValue(),'');
     assert.equal(await tab.locator('.user-message').count(),0);
     assert.equal(await tab.locator('#emptyState').isVisible(),true);
+    assert.equal(await tab.title(),'New task — Codex Cage');
     return tab;
   }
   const fresh=await blankTab(page);
@@ -263,6 +265,8 @@ try{
   await fresh.locator('.thread-item[data-id="first"]').waitFor();
   assert.equal(await fresh.locator('#prompt').inputValue(),'独立草稿');
   assert.equal(await fresh.locator('#emptyState').isVisible(),true);
+  assert.equal(await fresh.title(),'New task — Codex Cage');
+  assert.equal(await page.title(),'任务 older — Codex Cage');
   await fresh.close();
   assert.equal(page.url(),original);
   assert.equal(await prompt.inputValue(),'会话草稿');
@@ -447,6 +451,7 @@ try{
   await page.locator('.history-load-error button').click();
   await page.locator('.user-message').waitFor();
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
+  assert.equal(await page.title(),'任务 older — Codex Cage');
   assert.equal(address().get('thread'),'older');
   assert(!await page.locator('#composer').evaluate(el=>el.inert));
   assert.equal(await prompt.inputValue(),'列表重试时的草稿');
@@ -464,6 +469,7 @@ try{
       assert.equal(params.get('thread'),'first');
       assert.equal(params.get('threadOwner'),owner);
       assert.equal(await tab.locator('#threadTitle').innerText(),'任务 first');
+      assert.equal(await tab.title(),'任务 first — Codex Cage');
       assert.equal(await tab.evaluate(()=>window.opener===null),true);
       assert.equal(await tab.evaluate(()=>window.__cageAccounts.current.id),account);
       assert.notEqual(await tab.locator('#prompt').inputValue(),draft);
@@ -500,9 +506,11 @@ try{
   await page.evaluate(()=>window.releaseQuota());
   await pendingTab.locator('.user-message').waitFor({timeout:10000});
   assert.equal(await pendingTab.locator('#threadTitle').innerText(),'任务 first');
+  assert.equal(await pendingTab.title(),'任务 first — Codex Cage');
   assert.equal(await pendingTab.evaluate(()=>window.__cageAccounts.current.id),'default');
   await pendingTab.close();
   assert.equal(await page.locator('#threadTitle').innerText(),'任务 older');
+  assert.equal(await page.title(),'任务 older — Codex Cage');
   assert.equal(page.url(),origin);
   assert.equal(await prompt.inputValue(),'private draft');
   assert.equal(page.context().pages().length,1);

@@ -69,6 +69,7 @@ await temporary(async home=>{
       await panel.getByText('Create room',{exact:true}).click();
       const action=name=>panel.locator('[data-operation="'+name+'"]').click();
       await panel.locator('[data-operation=start]').waitFor();
+      assert.equal(await page.title(),'Planner — Codex Cage');
       assert.equal(jobs.length,0);
 
       const portraits=await panel.locator('.room-chip img').evaluateAll(nodes=>nodes.map(el=>el.src));
@@ -102,6 +103,7 @@ await temporary(async home=>{
       await panel.locator('.room-tools>summary').click();
       await action('archive');await panel.locator('[data-operation=restore]').waitFor();
       await page.keyboard.press('Escape');
+      assert.equal(await page.title(),'Demo — Codex Cage');
       assert.equal(await page.inputValue('#prompt'),'Unrelated draft');
       await page.reload();await page.waitForFunction(()=>document.querySelector('#threadTitle').textContent==='Demo');
       await page.selectOption('#languageSelect','zh-CN',{force:true});

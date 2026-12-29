@@ -950,9 +950,11 @@ try{
       assert(!(await history.innerText()).includes('Waypoint 119'));
       assert.equal(await row('trail').count(),0);
       assert(!(await page.textContent('#threadTitle')).includes('Alpine trail'));
+      assert.equal(await page.title(),'Codex Cage');
       assert(await page.locator('#composer').evaluate(el=>el.inert));
       await history.locator('.history-load-error button').click();
       await live('Waypoint 119');
+      assert.equal(await page.title(),'Alpine trail — Codex Cage');
       console.log('PASS explicit denial during '+stage+' retires both body and title until a successful retry');
     });
   }

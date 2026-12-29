@@ -64,6 +64,7 @@ await workbench({profiles,thread:active,profileApi:()=>({}),setup:page=>page.add
   async function checkState(...renamed){
     assert.deepEqual(await sidebar(),before.map(r=>renamed.includes(r.id)?{...r,title:proposals[r.id]}:r));
     assert.equal(await page.textContent('#threadTitle'),renamed.includes('current')?proposals.current:original);
+    assert.equal(await page.title(),(renamed.includes('current')?proposals.current:original)+' — Codex Cage');
     assert.match(await page.textContent('#conversation'),/Review build steps/);
     assert.match(await page.textContent('#conversation'),/Answer for current/);
     assert.equal(await page.inputValue('#prompt'),draft);
@@ -180,8 +181,9 @@ await workbench({thread:single,locale:'en',handle:(method,params)=>{
   assert.equal(params.name,title);
   single.name=title;
   return {name:title};
-}},async({page})=>{
+}},async({page,notify})=>{
   const dialog=page.locator('.thread-retitle-dialog'),batch=page.locator('.thread-batch-dialog');
+  assert.equal(await page.title(),'Check uploaded files — Codex Cage');
   const preview=async()=>{
     await batch.locator('input[data-id=one]').check();
     await batch.getByRole('button',{name:'Regenerate titles'}).click();
@@ -192,9 +194,24 @@ await workbench({thread:single,locale:'en',handle:(method,params)=>{
   await dialog.getByRole('button',{name:'Done'}).click();
   await dialog.waitFor({state:'detached'});
   assert.equal(await page.textContent('#threadTitle'),title);
+  assert.equal(await page.title(),title+' — Codex Cage');
   await preview();
   await dialog.getByText('Title unchanged',{exact:true}).waitFor();
   assert(await dialog.getByRole('button',{name:'Apply titles'}).isDisabled());
   assert.deepEqual(attempts,['preview','apply','preview']);
+  await dialog.getByRole('button',{name:'Done'}).click();
+  await dialog.waitFor({state:'detached'});
+  await page.keyboard.press('Escape');
+  await batch.waitFor({state:'detached'});
+  const longName='x'.repeat(109)+'🚀 Settings';
+  single.name=longName;
+  notify('thread/name/updated',{threadId:'one',threadName:longName});
+  await page.waitForFunction(name=>document.title===name+' — Codex Cage',longName);
+  await page.selectOption('#languageSelect','zh-CN',{force:true});
+  assert.equal(await page.title(),longName+' — Codex Cage');
+  await page.click('#newTask',{button:'right'});
+  assert.equal(await page.title(),'新任务 — Codex Cage');
+  await page.selectOption('#languageSelect','en',{force:true});
+  assert.equal(await page.title(),'New task — Codex Cage');
   console.log('PASS single chat without a saved title, no owner and unchanged retry');
 });

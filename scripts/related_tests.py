@@ -13,6 +13,7 @@ WEB = ROOT / "webui"
 DEPLOY = "ops/codex-cage-deploy"
 # Keys are feature scopes. Values are unit test stems, never integration suites.
 UNITS = {
+    "tab-title": "i18n",
     "computer": "history-mcp account-hub shared-conversations shared-activity server-security auto-continue",
     "retitle": "thread-sidebar server-security shared-conversations",
     "extract": "thread-extract thread-import server-security shared-conversations",
@@ -42,6 +43,7 @@ UNITS = {
 }
 # Only standalone fixtures which do not send prompts to real accounts.
 BROWSERS = {
+    "tab-title": "history-drafts conversation-cache retitle rooms",
     "computer": "computer",
     "retitle": "retitle thread-sidebar",
     "extract": "thread-extract",
@@ -68,6 +70,7 @@ BROWSERS = {
     "files": "file-streams file-download history-drafts image-gestures",
 }
 EXTRA = {
+    "tab-title": "tab-title",
     "message-source": "supervisor history session",
     "live-service": "session files",
     "delivery-archive": "files",
@@ -251,6 +254,7 @@ PYTHON = {
 }
 # The two monolithic entrypoints contain several independent features.
 HINTS = {
+    "tab-title": ("tabtitle", "threadtitle", "titleof(", "showconversationpane"),
     "computer": ("computer.", "computerbutton", "computer-use", "cagecomputerticket"),
     "retitle": ("retitle", "renamed(row,name)", "applythreadsummaries", "thread/name/updated"),
     "redaction": ("redaction", "sendraw", "respond(message", "optimisticuser", "claimoptimisticuser"),

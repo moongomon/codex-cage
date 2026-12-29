@@ -64,6 +64,7 @@ import { NO_ACTIVE_TURN, THREAD_NOT_FOUND, bridgeErrorCode, createBridgeError, t
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import {tabPreferences,openNewChatTab,requestedProject,finishNewChat} from './new-chat.js';
+import {watchTabTitle} from './tab-title.js';
 const preferences=tabPreferences();
 // These are hints for the next visit. The URL and live worker remain
 // authoritative if the browser is out of space.
@@ -253,6 +254,7 @@ const showTasks=installTaskCenter(openThread,task=>showRecords(task,rpc,'timelin
 const editText=textEditor(rpc);
 // Keep the thread and its draft mounted while a plugin owns the center column.
 let activePane=null;
+watchTabTitle($('#threadTitle'),()=>activePane?.heading,remoteHost?.name);
 function showConversationPane(pane){
   setMobileSidebarOpen(false);
   if(activePane===pane)return;
@@ -1026,7 +1028,6 @@ function installProjectHosts(){
     badge.className='remote-host-badge';badge.href='/';badge.title='返回本机';
     badge.replaceChildren(ui`${remoteHost.transport} ${remoteHost.name}`);
     $('#threadTitle').before(badge);
-    document.title=remoteHost.name+' Codex Cage';
   }
 }
 installProjectHosts();
@@ -1154,7 +1155,7 @@ function startNewTask(replace=false,background=false){
     setMobileSidebarOpen(false);
   }
   finishThreadOpening();
-  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null,replace);state.active=null;goals.select();plugins.select();refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
+  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null,replace);state.active=null;goals.select();plugins.select();refreshAttention();renderSharedHistory(null);state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();renderThreadTitle();$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();restoreDraft(projectDraft());if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();conversationViewport.latest();renderThreads();renderSideFiles();$('#prompt').focus()
 }
 async function useSelectedFolder(){
   const path=folderBrowse.selected,dialog=$('#folderDialog'),button=$('#folderConfirm');
@@ -1199,8 +1200,12 @@ async function useSelectedFolder(){
 $('#folderDialog').addEventListener('close',()=>clearTimeout(folderTimer));
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
 function titleOf(thread,{fullName=false}={}){
-  const text=attachmentSummary(thread.name||thread.preview||t('Untitled task')).replace(/\s+/g,' ').trim();
-  return fullName&&thread.name?text:text.slice(0,110);
+  const name=thread.name?.trim();
+  const text=attachmentSummary(name||thread.preview||'').replace(/\s+/g,' ').trim()||t('Untitled task');
+  return fullName&&name?text:text.slice(0,110).replace(/[\uD800-\uDBFF]$/,'');
+}
+function renderThreadTitle(){
+  $('#threadTitle').textContent=state.active?titleOf(state.active,{fullName:true}):openingThread()?'':t('New task');
 }
 function shortPath(path=''){const home=state.config.home;return home&&path.startsWith(home)?'~'+path.slice(home.length):path}
 function sidebarProjectKey(thread={}){return thread.projectless||!thread.cwd?'__tasks__':(String(thread.cwd).replace(/\/+$/,'')||'/')}
@@ -1327,7 +1332,7 @@ const sidebar=threadManager({
       if(thread?.id===row.id&&thread.cageOwner===row.cageOwner&&
          (thread.name||null)===(row.name||null))thread.name=name;
     }
-    if(state.active?.id===row.id)$('#threadTitle').textContent=titleOf(state.active);
+    if(state.active?.id===row.id)renderThreadTitle();
     renderThreads();
   },
   perform:(thread,method)=>threadAction(thread,method,{},AbortSignal.timeout?.(30000)),rpc,removed(thread){
@@ -1630,8 +1635,10 @@ async function openThread(id,fallbackSummary=null,cageRecent=true,replace=false,
       setActiveTurnId('');
     }
     rememberActiveThread(summary||{id,cageOwner:owner},replace);
-    if(!summary)state.active=null;
-    if(summary){
+    if(!summary){
+      state.active=null;
+      $('#threadTitle').textContent='';
+    }else{
       state.active=cached?{...threadHead(summary),turns:JSON.parse(cached.data)}:summary;
       state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();
       resetReviewState();closeComposerAutocomplete();renderContextTray();renderContextUsage();renderHeader(switching);renderThreads();
@@ -1857,7 +1864,7 @@ function renderSharedHistory(thread){
     : ui`跨账号续聊 ${size} / ${max} 字节（对话文字）`);
   notice.append(' '+historyNotice);
 }
-function renderHeader(reuseWorkspace=false){syncPermissionControl();goals.select();plugins.select();const t=state.active;renderSharedHistory(t);if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);if(!reuseWorkspace||state.workspaceContext?.cwd!==t.cwd)setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderHeader(reuseWorkspace=false){syncPermissionControl();goals.select();plugins.select();const t=state.active;renderSharedHistory(t);if(!t)return;renderThreadTitle();if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);if(!reuseWorkspace||state.workspaceContext?.cwd!==t.cwd)setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 // Only the predecessor turns are immutable. The writer (even when viewed
 // from a different account) may receive new events while the request runs.
 function restoreHistoryPrefix(restored){
@@ -3339,10 +3346,10 @@ function applyThreadSummaries(threads){threads=threads.filter(events.visible);
     const viewing=viewingThread(thread)&&displayedReply(state.active)===thread.cageLastReply?.id;
     reading.observe(thread,thread.cageLastReply,{viewing});
   }
-  const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus,cwd,name}=state.active;
+  const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;threadListSignature=nextSignature;state.threads=threads;const summary=state.active&&threads.find(thread=>thread.id===state.active.id);if(summary){const {turns,status:previousStatus,cwd,name,preview}=state.active;
     Object.assign(state.active,summary,{turns});
     if(cwd!==summary.cwd&&summary.cwd)renderHeader();
-    else if(name!==state.active.name)$('#threadTitle').textContent=titleOf(state.active);
+    else if(name!==state.active.name||preview!==state.active.preview)renderThreadTitle();
     if(foreignThread(summary)&&previousStatus?.type==='active')state.active.cageWasRunning=true;
     if(previousStatus?.type==='notLoaded')void subscribeToLoadedThread(summary);if(summary.status?.type==='active')scheduleActiveThreadSync(0)}if(changed)renderThreads()}
 function scheduleThreadListRefresh(delay=THREAD_LIST_POLL_MS){clearTimeout(threadListTimer);threadListTimer=setTimeout(refreshThreadList,document.visibilityState==='hidden'?Math.max(delay,8000):delay)}
@@ -3809,6 +3816,7 @@ async function runActiveThreadSync(){
           }
           if(state.turnWindow?.start>=thread.turns.length)state.turnWindow=null;
           state.active=thread;
+          renderThreadTitle();
           preview.save(thread,ticket);
           rememberHistory(thread);
           renderSharedHistory(thread);
@@ -4275,7 +4283,7 @@ function refreshLocalizedRuntime(){
     if(label&&row.firstChild?.nodeType===Node.TEXT_NODE)row.firstChild.data=t(label);
   }
   $('#languageSelect').value=i18n.preference;
-  $('#threadTitle').textContent=state.active?titleOf(state.active):t('New task');
+  renderThreadTitle();
   if(!folderBrowse.selected)$('#folderSelection').textContent=t('No folder selected');
   if(state.account)renderAccount(state.account);else for(const id of ['accountName','accountMenuName','settingsAccountName'])$(`#${id}`).textContent=t('Settings');
   syncPermissionControl();syncModelLabel();refreshComposerPlaceholder();renderContextUsage();renderChanges();

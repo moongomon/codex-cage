@@ -10,6 +10,8 @@ Use the switcher at the bottom left to compare remaining five-hour and weekly qu
 
 Accounts added through the web app or `./cage accounts add` default to **Full access**. Codex can use the network and access mounted files from the workstation without asking for approval. Change the permission in the composer menu. The browser remembers your choice per account. Existing accounts keep their current permissions.
 
+Browser tabs show the current chat or room name first. The title updates when you switch chats or rename a conversation.
+
 Left-click **New chat** in the sidebar to open a blank chat in a new tab for the same project. Your draft stays in the original tab. Right-click, tap on a touchscreen, or press Ctrl / ⌘ + K to start a chat in the current tab. **New conversation** in the Git worktree list follows the same rules and uses the selected worktree.
 
 When you send a message, the web app captures the model, reasoning effort, plan mode, permissions and advanced options for that turn. Changes made while a chat opens or resumes apply to later sends. If the model list is still loading, your draft stays in the composer. Send it again once the list is ready.

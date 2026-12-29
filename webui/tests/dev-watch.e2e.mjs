@@ -59,7 +59,7 @@ try{
   await page.screenshot({path:'/tmp/codex-webui-dev-watch.png',fullPage:false});
   const result={bundleRebuilt:statSync(bundlePath).mtimeMs>before,health,bundleStatus:bundle.status,bundleBytes:Number(bundle.headers.get('content-length')||0),rendered,errors};
   console.log(JSON.stringify(result,null,2));
-  if(!result.bundleRebuilt||health.ok!==true||bundle.status!==200||result.bundleBytes<100_000||rendered.title!=='Codex WebUI'||rendered.newTask!=='New chat'||!rendered.appLoaded||rendered.overlay||errors.length)process.exitCode=1;
+  if(!result.bundleRebuilt||health.ok!==true||bundle.status!==200||result.bundleBytes<100_000||rendered.title!=='New task — Codex Cage'||rendered.newTask!=='New chat'||!rendered.appLoaded||rendered.overlay||errors.length)process.exitCode=1;
 }finally{
   await browser?.close().catch(()=>{});
   dev.kill('SIGTERM');
