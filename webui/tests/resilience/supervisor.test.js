@@ -1,6 +1,7 @@
 import {check,generated,rules,fault,fc,matrix,temporary} from './support.js';
 import {traverse} from '../state-graph.js';
-import {Supervisor} from '../../plugins/supervisor/host.js';
+import {WorkstationPlugins} from '../../cage-plugins.js';
+import {supervisorBundle} from '../../plugins/supervisor/host.js';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(){
@@ -13,7 +14,7 @@ function fixture(){
     await e.review?.();
     return {text:JSON.stringify({turn,decision:e.decision,finding:'check',evidence:'proof'})};
   }};
-  const s=e.s=new Supervisor({temporary:()=>temp,blocked:()=>!!e.blocked,exclude:id=>id==='aside',
+  const host=e.host=new WorkstationPlugins({temporary:()=>temp,blocked:()=>!!e.blocked,exclude:id=>id==='aside',
     request:async(method,p,gate)=>{
       check.equal(p.threadId,'main');
       if(method==='thread/goal/get')return {goal:e.goal};
@@ -30,7 +31,8 @@ function fixture(){
       e.sent.push(p.threadId);
       await e.post?.();
       return {turn:{id:'next'+e.sent.length}};
-    }});
+    }},[supervisorBundle]);
+  const s=e.s=host.live.get('cage.supervisor').instance;
   e.params=(operation='start')=>({operation,input:{threadId:'main'},action:'run',requestId:crypto.randomUUID(),
     expectedGeneration:s.generation,expectedRevision:String(s.revision)});
   e.phase=()=>s.state('main').phase;
@@ -41,15 +43,21 @@ function fixture(){
 
 // Atomic external commands at quiescence. Checking, reviewing and sending
 // are split at their await boundaries in the fault matrix below.
-rules('graph: 5 stable states, 8 actions, 40 edges and 320 adjacent action pairs',async()=>{
+rules('graph: 5 stable states, 9 actions, 45 edges and 405 adjacent action pairs',async()=>{
   const states=['empty','waiting','paused','complete','off'];
-  const actions=['start','stop','success','interrupt','stale','foreign','reset','invalid'];
+  const actions=['start','stop','success','interrupt','stale','foreign','reset','reload','invalid'];
   await traverse('empty',states,actions,async(trace,step)=>{
     const e=fixture();
     let state='empty',reviews=0;
     for(const action of trace){
       const from=state;
-      if(action==='reset'){e.s.reset();state='empty'}
+      if(action==='reset'){e.host.reset();state='empty'}
+      else if(action==='reload'){
+        const before=e.s.state('main'),generation=e.s.generation;
+        e.host.reloadMcp();
+        check.deepEqual(e.s.state('main'),before);
+        check.equal(e.s.generation,generation);
+      }
       else if(action==='start'&&state!=='waiting'){
         e.status='inProgress';await e.run();state='waiting';
       }else if(action==='stop'&&state!=='empty'){
@@ -104,6 +112,27 @@ fault('stop, reset, rejection and lost response on both sides of dispatch',async
     check.equal(e.sent.length,Number(point==='post'));
   }
 });
+fault('MCP reloads during inspection, review and delivery preserve exactly one accepted follow-up',async()=>{
+  for(const [point,expected] of [['read','checking'],['review','reviewing'],['pre','sending'],['post','sending']]){
+    const e=fixture(),gate=Promise.withResolvers();
+    e.decision='continue';e.status='completed';e[point]=()=>gate.promise;
+    await e.run();
+    const before=e.s.state('main');
+    check.equal(before.phase,expected);
+    e.host.reloadMcp();e.host.reloadMcp();
+    check.deepEqual(e.s.state('main'),before);
+    gate.resolve();await tick();
+    check.equal(e.phase(),'waiting');
+    check.equal(e.s.state('main').count,1);
+    check.equal(e.s.state('main').session,before.session);
+    check.deepEqual(e.sent,['main']);
+    e.id='next1';e.decision='complete';
+    await e.end();await e.end();
+    check.equal(e.phase(),'complete');
+    check.deepEqual(e.reviews,['first','next1']);
+    check.deepEqual(e.sent,['main']);
+  }
+});
 fault('early completion survives duplicate predecessor before receipt and repeated late deliveries',async()=>{
   const e=fixture();e.status='completed';e.decision='continue';
   e.post=async()=>{e.decision='complete';e.id='next1';await e.end();await e.end('completed','first')};
@@ -120,12 +149,13 @@ fault('deadline during review revokes a late continuation',async()=>{
   check.equal(e.phase(),'paused');check.deepEqual(e.sent,[]);
 });
 generated('duplicate and unrelated completions never exceed one dispatch per worker turn or five per activation',
-  fc.array(fc.constantFrom('same','next','other','old'),{maxLength:100}),async events=>{
+  fc.array(fc.constantFrom('same','next','other','old','reload'),{maxLength:100}),async events=>{
     const e=fixture();e.status='completed';e.decision='continue';await e.run();
     let n=0;
     for(const a of [...events,...Array(7).fill('next')]){
-      if(a==='next')e.id='next'+(++n);
-      await e.end('completed',a==='old'?'first':e.id,a==='other'?'foreign':'main');
+      if(a==='reload')e.host.reloadMcp();
+      else if(a==='next')e.id='next'+(++n);
+      if(a!=='reload')await e.end('completed',a==='old'?'first':e.id,a==='other'?'foreign':'main');
       check.equal(e.sent.length,Math.min(5,n+1));
       check.equal(e.reviews.length,Math.min(6,n+1));
     }
@@ -146,6 +176,40 @@ fault('Stop remains valid across a phase change but never crosses an activation'
   gate.resolve();await checking;
   check.deepEqual(e.sent,[]);
   check.equal(e.phase(),'waiting');
+});
+fault('an accepted turn briefly appears idle and interrupted before its start notification',async()=>{
+  for(const outcome of ['running','fast finish','interrupted','replaced','stop','reset']){
+    const e=fixture(),again=Promise.withResolvers(),resume=Promise.withResolvers();
+    e.status='interrupted';
+    e.s.options.turnRunning=id=>id==='first';
+    let reads=0;
+    e.read=async()=>{
+      if(++reads!==2)return;
+      again.resolve();
+      await resume.promise;
+    };
+    await e.run();
+    check.equal(e.phase(),'checking');
+    await again.promise;
+    e.s.started({threadId:'main',turn:{id:e.id}});
+    if(outcome==='stop')await e.run('stop');
+    if(outcome==='reset')e.host.reset();
+    if(outcome==='replaced')e.id='different';
+    if(outcome==='fast finish'||outcome==='interrupted'){
+      e.status=outcome==='fast finish'?'completed':'interrupted';
+      await e.end(e.status);
+    }else e.status='inProgress';
+    resume.resolve();await tick();
+    const expected={running:'waiting','fast finish':'complete',interrupted:'paused',replaced:'paused',stop:'off',reset:'off'};
+    check.equal(e.phase(),expected[outcome]);
+    check.deepEqual(e.reviews,outcome==='fast finish'?['first']:[]);
+    check.deepEqual(e.sent,[]);
+    if(outcome==='running'){
+      e.status='completed';await e.end();await e.end();
+      check.equal(e.phase(),'complete');
+      check.deepEqual(e.reviews,['first']);
+    }
+  }
 });
 fault('turn start while binding plus completion before initial read are reconciled by id',async()=>{
   const e=fixture(),gate=Promise.withResolvers();

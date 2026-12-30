@@ -130,6 +130,9 @@ class Selection(unittest.TestCase):
                 for file in ("memory-plugin.test.js", "memory-plugin.e2e.mjs", "cage-plugins.test.js", "local-memory.test.js", "cage-plugins.e2e.mjs",
                              "memory-center.e2e.mjs", "command-tools.e2e.mjs"):
                     self.assertIn(file, plan)
+                if path.endswith("/cage-plugins.js"):
+                    for file in ("supervisor.test.js", "resilience/supervisor.test.js", "supervisor.e2e.mjs"):
+                        self.assertIn(file, plan)
         self.assertIn("cage-plugins.test.js", " ".join(self.commands("webui/cage-plugins.js", level="resilience")))
         self.assertIn("mcp-workbench.e2e.mjs", " ".join(self.commands("webui/cage-plugins.js", level="browser")))
 

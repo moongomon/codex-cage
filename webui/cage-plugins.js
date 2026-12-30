@@ -49,7 +49,10 @@ export class WorkstationPlugins{
   }
   close(){this.each(p=>p.close?.());this.live.clear()}
   reset(){this.each(p=>p.reset?.())}
-  changed(){this.each(p=>p.changed?.())}
+  reloadMcp(){
+    this.each((p,def)=>{if(def.manifest.contributes.mcp)p.reset?.()});
+    this.each((p,def)=>{if(def.manifest.contributes.mcp)p.changed?.()});
+  }
   warm(){this.each(p=>p.warm?.())}
   nativeFlags(){
     const flags=[];

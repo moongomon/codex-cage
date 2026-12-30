@@ -374,6 +374,7 @@ def plan(paths, scopes, level="related", *, ci=False):
             scopes.add("extract")
         if path.startswith(("webui/plugins/supervisor/", "webui/tests/supervisor", "webui/tests/resilience/supervisor")) or path in {
             "webui/bundled-plugins.js", "webui/bundled-grants.js", "webui/public/bundled-views.js",
+            "webui/cage-plugins.js", "webui/public/cage-plugins.js",
             "webui/public/browser-plugins.js", "webui/server.ts", "webui/temporary-threads.js",
             "webui/shared-conversations.js", "webui/turn-queue.js", "webui/auto-continue.js",
         }:

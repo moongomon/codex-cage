@@ -7,6 +7,8 @@ import styles from './style.css' with {type:'text'};
 
 const phase={binding:'Confirming account switch',off:'Not supervising',checking:'Checking conversation',waiting:'Waiting for the answer',
   reviewing:'Reviewing progress',sending:'Sending guidance',complete:'Goal verified',paused:'Review paused'};
+const running=mode=>['binding','checking','waiting','reviewing','sending'].includes(mode);
+const resetNotice='Supervision stopped after a reset';
 const reason={deadline:'Supervision time limit reached.',tokens:'Supervision token limit reached.',
   repeated:'Repeated guidance. Check progress before restarting.',unmetered:'Token usage unavailable. Supervision paused.',
   handoff:'Turn stopped. Supervision follows a confirmed automatic switch.',unknown:'Delivery is uncertain. Check the conversation before starting again.',
@@ -18,6 +20,9 @@ const reason={deadline:'Supervision time limit reached.',tokens:'Supervision tok
   unavailable:'Review unavailable. Check the latest turn, connection and account.'};
 const decision={continue:'Suggested next step',pause:'Needs attention',complete:'Completion evidence'};
 const messages={
+  'Review status unavailable':'暂时无法获取监工状态',
+  [resetNotice]:'监工已重置并停止',
+  'The service may have restarted or the account may have changed. Check the conversation before starting supervision again.':'服务可能已重启，或登录身份已变化。请先核对会话，再重新开启监工。',
   'Supervision time limit reached.':'已达监工时限。','Supervision token limit reached.':'已达监工 Token 上限。',
   'Repeated guidance. Check progress before restarting.':'监工建议重复，请检查进度后再开启。',
   'Token usage unavailable. Supervision paused.':'未收到 Token 用量，监工已暂停。',
@@ -70,7 +75,8 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
   const body=node('div',null,'goal-body'),actions=row();
   dialog.append(dialogHeader(dialog,'Supervisor mode'),body,actions);
   document.body.append(dialog);
-  let id,version=0,current=null,busy=false;
+  let id,version=0,current=null,busy=false,retry;
+  let offered,generation,activeGeneration;
   const local=()=>state.active&&!foreignThread(state.active)&&!state.active.ephemeral?state.active.id:null;
   const unlimited=field('Unlimited',false,'checkbox'),amount=field('Follow-up limit',defaultLimit,'number');
   const fields={minutes:field('Supervision minutes','','number'),tokens:field('Worker and review tokens','','number'),repeats:field('Identical findings','','number')};
@@ -104,10 +110,12 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
   amount.oninput=editLimit;
   function render(){
     trigger.hidden=!id;
-    const mode=current?.phase,active=['binding','checking','waiting','reviewing','sending'].includes(mode);
-    trigger.setAttribute('aria-pressed',String(active));
-    bar.hidden=!id||!mode||mode==='off';
-    bar.replaceChildren(node('strong','Supervisor mode'),node('span',phase[mode]));
+    const mode=current?.phase,active=running(mode);
+    if(!mode)trigger.removeAttribute('aria-pressed');
+    else trigger.setAttribute('aria-pressed',String(active));
+    const label=current?.error?'Review status unavailable':current?.reset?resetNotice:phase[mode];
+    bar.hidden=!id||!label||mode==='off'&&!current.reset;
+    bar.replaceChildren(node('strong','Supervisor mode'),node('span',label));
     actions.replaceChildren();
     body.replaceChildren();
     if(!current){
@@ -116,9 +124,10 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
     }
     if(current.error){
       body.append(node('small',reason.unavailable));
-      actions.append(button('Refresh review',load));
+      actions.append(button('Refresh review',()=>catalog.entry?load():catalog.refresh(true)));
       return;
     }
+    if(current.reset)body.append(node('strong',resetNotice),node('small','The service may have restarted or the account may have changed. Check the conversation before starting supervision again.'));
     const limit=current.limit===undefined?defaultLimit:current.limit;
     const counts=row(node('span','Automatic follow-ups'),uiValue(current.count),node('span','/'),
       limit===null?node('span','Unlimited'):uiValue(limit));
@@ -176,18 +185,36 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
     for(const b of actions.children)b.disabled=busy;
   }
   async function load(){
+    clearTimeout(retry);
     const ticket=++version;
-    if(!id||!catalog.entry)return;
+    if(!id||id!==local())return;
+    const entry=catalog.entry;
+    if(!entry){current={error:true};render();return}
+    if(generation!==entry.generation){
+      generation=entry.generation;
+      current=null;edited=false;busy=false;
+      render();
+    }
     try{
-      const result=await api.read(catalog.entry,'status',{threadId:id});
-      if(ticket!==version)return;
-      current=result;
-    }catch{if(ticket!==version)return;current={error:true}}
+      const result=await api.read(entry,'status',{threadId:id});
+      if(ticket!==version||id!==local())return;
+      if(!Object.hasOwn(phase,result?.phase)||!Array.isArray(result.history))throw Error('Invalid review status');
+      // Only a confirmed off state from a new worker can explain a lost activation.
+      const reset=result.phase==='off'&&activeGeneration&&activeGeneration!==entry.generation;
+      if(!reset)activeGeneration=running(result.phase)?entry.generation:null;
+      current=reset?{...result,reset:true}:result;
+    }catch{
+      if(ticket!==version||id!==local())return;
+      current={error:true};
+      retry=setTimeout(()=>{if(ticket===version)void load()},5000);
+    }
     render();
   }
   function select(refresh=false){
-    const next=catalog.guard('supervise')?local():null;
+    const next=(catalog.unavailable?offered!==false:offered)?local():null;
     if(id!==next){
+      clearTimeout(retry);
+      activeGeneration=null;
       version++;
       if(dialog.open)dialog.close();
       id=next;current=null;busy=false;edited=false;
@@ -197,8 +224,9 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
     if(refresh)void load();
   }
   async function change(operation){
-    if(busy||!id||id!==local()||!catalog.entry)return;
-    const threadId=id,input={threadId,root:state.active.cageRoot||id,session:current.session};
+    if(busy||!id||id!==local()||!current?.phase||!catalog.guard('supervise'))return;
+    const threadId=id,worker=generation,input={threadId,root:state.active.cageRoot||id,session:current.session};
+    const sameView=()=>id===threadId&&worker===generation;
     if(operation!=='stop'){
       input.limit=unlimited.checked?null:amount.valueAsNumber;
       if(!validLimit(input.limit)||operation==='setLimit'&&input.limit!==null&&input.limit<current.count){
@@ -219,11 +247,11 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
     busy=true;render();
     try{
       await api.run(catalog.entry,operation,input,{requestId:crypto.randomUUID()});
-      if(id===threadId)edited=false;
+      if(sameView())edited=false;
     }
-    catch{if(id===threadId)notify(t(reason.unavailable))}
+    catch{if(sameView())notify(t(reason.unavailable))}
     finally{
-      if(id===threadId){busy=false;await catalog.refresh(true);await load();render()}
+      if(sameView()){busy=false;await catalog.refresh(true);if(sameView())await load()}
     }
   }
   function open(){
@@ -233,7 +261,12 @@ export const supervisorView={manifest,messages,mount({state,rpc,t,notify,foreign
     return true;
   }
   trigger.onclick=bar.onclick=open;
-  catalog.subscribe(()=>select(true));
+  catalog.subscribe(()=>{
+    // Remember only visibility across outages. Reads and writes still need
+    // a live catalog, and an explicit withdrawal hides the entry immediately.
+    if(catalog.unavailable===false)offered=!!catalog.guard('supervise');
+    select(true);
+  });
   return {select,commands:[{id:'supervise',requiresThread:true,title:'/supervise',icon:'list',
     label:'Supervisor mode',pending:'Reading review…',get description(){return t('Review progress after each turn')},
     parse:text=>/^\/supervise(?:\s|$)/i.test(text.trim())&&text.trim(),

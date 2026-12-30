@@ -1,7 +1,8 @@
 import {workbench} from './offline-workbench.mjs';
 import assert from 'node:assert/strict';
 import {withPanel} from './panel-fixture.mjs';
-
+import {ExpectedRejection} from './fixture-outcomes.mjs';
+let failure;
 let phase='off',revision=1,limit=5,budget;
 const raw='Raw · <b>goal</b> '+ '资料'.repeat(500);
 const entry=()=>({id:'cage.supervisor',generation:'fixture',scope:'account',phase:'active',version:'1.0.0',
@@ -10,6 +11,7 @@ const state=()=>({phase,limit,budget,session:'fixture-session',count:phase==='co
   history:phase==='complete'?[{decision:'continue',finding:'check report'},{decision:'complete',finding:'verified',evidence:'exact reply'}]:[]});
 await withPanel((method,p)=>{
   if(method!=='host/cagePlugins')return;
+  if(failure===p.action)throw new ExpectedRejection('offline');
   const response={apiVersion:1,action:p.action};
   if(p.action==='catalog')return {...response,entries:[entry()]};
   assert.equal(p.input.threadId,'one');
@@ -41,6 +43,23 @@ await withPanel((method,p)=>{
   await actions.first().click();
   await bar.waitFor({state:'attached'});
   await page.waitForFunction(()=>!document.querySelector('#supervisorSummary').hidden);
+  const trigger=page.locator('#supervisorButton');
+  const writes=()=>calls.filter(c=>c.method==='host/cagePlugins'&&c.params.action==='run').length;
+  const before=writes();
+  for(const action of ['catalog','read']){
+    failure=action;
+    revision++;
+    send('host/cagePlugins/changed',{apiVersion:1,id:entry().id});
+    await bar.getByText('Review status unavailable').waitFor();
+    assert.ok(await trigger.isVisible());
+    assert.equal(await trigger.getAttribute('aria-pressed'),null);
+    assert.equal(await dialog.locator('input').count(),0);
+    failure=undefined;
+    if(action==='catalog')send('host/cagePlugins/changed',{apiVersion:1,id:entry().id});
+    await bar.getByText('Waiting for the answer').waitFor({timeout:9000});
+    assert.equal(await trigger.getAttribute('aria-pressed'),'true');
+    assert.equal(writes(),before);
+  }
   await page.reload();
   await bar.waitFor();
   await page.setViewportSize({width:360,height:740});
@@ -79,6 +98,79 @@ await withPanel((method,p)=>{
   assert.deepEqual(calls.filter(c=>c.method==='host/cagePlugins'&&c.params.action==='run').map(c=>c.params.operation),['start','setLimit','stop','start']);
 });
 console.log('PASS supervisor controls, refresh, narrow layout, untrusted data, Chinese command and verdict');
+
+// Keep one tab open across a lost transport, a real worker reset and revocation.
+// A stale read must not make the new worker look active or issue a second start.
+{
+  const chat={id:'one',name:'Recovery',cwd:'/workspace',status:{type:'active'},turns:[]};
+  let generation='first',mode='waiting',hold,withdrawn=false,offline=true;
+  await workbench({thread:chat,setup:page=>page.clock.install(),async handle(method,p,message){
+    if(method!=='host/cagePlugins')return;
+    const response={apiVersion:1,action:p.action};
+    if(offline)throw new ExpectedRejection('offline');
+    if(hold?.action===p.action){
+      const pending=hold;
+      hold=null;
+      pending.started.resolve(message.id);
+      return pending.reply.promise;
+    }
+    if(p.action==='catalog')return {...response,entries:withdrawn?[]:[{...entry(),generation}]};
+    assert.equal(p.action,'read');
+    assert.equal(p.input.threadId,chat.id);
+    return {...response,output:{phase:mode,history:[],count:0}};
+  }},async({page,calls,notify,send})=>{
+    const trigger=page.locator('#supervisorButton'),bar=page.locator('#supervisorSummary');
+    const waiting=bar.getByText('等待本轮回答'),unknown=bar.getByText('暂时无法获取监工状态');
+    const connection=status=>send({type:'bridge/status',status});
+    const changed=()=>notify('host/cagePlugins/changed',{id:entry().id,apiVersion:1});
+    const pending=action=>hold={action,started:Promise.withResolvers(),reply:Promise.withResolvers()};
+    await unknown.waitFor();
+    assert.ok(await trigger.isVisible());
+    assert.equal(await trigger.getAttribute('aria-pressed'),null);
+    offline=false;
+    changed();
+    await waiting.waitFor();
+    await page.fill('#prompt','unsent draft');
+    const slow=pending('catalog');
+    changed();
+    await slow.started.promise;
+    await page.clock.fastForward(4100);
+    await unknown.waitFor();
+    assert.ok(await trigger.isVisible());
+    slow.reply.resolve({apiVersion:1,action:'catalog',entries:[]});
+    await page.clock.fastForward(5100);
+    await waiting.waitFor();
+    connection('disconnected');
+    await unknown.waitFor();
+    assert.ok(await trigger.isVisible());
+    connection('connected');
+    await waiting.waitFor();
+    const old=pending('read');
+    await trigger.click();
+    const lateId=await old.started.promise;
+    connection('disconnected');
+    await unknown.waitFor();
+    generation='second';mode='off';
+    connection('connected');
+    const reset=bar.getByText('监工已重置并停止');
+    await reset.waitFor();
+    old.reply.resolve({apiVersion:1,action:'read',output:{phase:'waiting',history:[],count:0}});
+    await page.waitForFunction(id=>!window.__codexWebuiDebug.state.pending.has(id),lateId);
+    assert.ok(await reset.isVisible());
+    assert.equal(await trigger.getAttribute('aria-pressed'),'false');
+    await page.locator('#supervisorDialog').getByText('开启监工',{exact:true}).waitFor();
+    withdrawn=true;
+    changed();
+    await trigger.waitFor({state:'hidden'});
+    await page.locator('#supervisorDialog').waitFor({state:'hidden'});
+    connection('disconnected');
+    await page.waitForFunction(()=>!window.__codexWebuiDebug.state.connected);
+    assert.ok(await trigger.isHidden());
+    assert.equal(await page.inputValue('#prompt'),'unsent draft');
+    assert.ok(!calls.some(c=>c.method==='turn/start'||c.method==='host/cagePlugins'&&c.params.action==='run'));
+  });
+}
+console.log('PASS supervisor timeout, reconnect, reset notice, stale read and withdrawal');
 
 const profiles=['default','other'].map(id=>({id,name:id,shared:true}));
 const thread={id:'task',cageRoot:'original',cageOwner:'default',cageShared:true,cwd:'/workspace/demo',

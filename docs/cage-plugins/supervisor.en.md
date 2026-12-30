@@ -29,6 +29,10 @@ The label comes from a per-message identifier. It survives refreshes, service re
 
 ## Stopping and recovery
 
+- When you start supervision just after sending a message, the worker may have accepted the turn while its history still shows an interruption. The supervisor briefly rechecks that same turn. Stopping supervision still cancels further reviews immediately.
+- Reloading MCP or editing an MCP server preserves the goal, review history and follow-up count.
+- The button stays visible during a temporary disconnection, timeout or failed status check. If you see **Review status unavailable**, supervision may still be running. The page retries the status check, or you can choose **Refresh review**. Reconnecting does not replay starts, stops or follow-ups.
+- If the tab stays open during supervision and reconnects to a reset worker that reports supervision is off, it shows **Supervision stopped after a reset**. Check the latest progress before starting again.
 - Unfinished work at the limit, decisions requiring user input, timeouts and uncertain results pause supervision. Check the chat before restarting after an uncertain delivery. The worker never automatically retries it.
 - **Stop supervision** cancels future automation. Use the normal stop button to interrupt work already in progress. Starting another turn, editing, queuing or interrupting invalidates the current review. Resolve queued messages or pause an active native goal first.
 - Closing the tab leaves supervision running. State and findings live in worker memory. Start again after a service restart or identity reset. Messages sent to the original chat follow its usual history rules.

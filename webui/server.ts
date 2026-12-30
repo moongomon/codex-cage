@@ -362,6 +362,7 @@ function syncProtection(){
 }
 const pluginOptions={
   temporary:()=>temporary,
+  turnRunning:(id:string)=>providerTurns.running.has(id),
   blocked:(id:string)=>{
     const q=turnQueue.list(id);
     return shuttingDown||!connected||q.busy||q.items.length||queueGuard.locks.has(id)||editStorage.busy.has(id)||
@@ -474,10 +475,7 @@ async function nativeRequest(method: string, params: any = {}, beforeSend?:()=>v
       resolve: (value) => {
         clearTimeout(timer);
         receipt?.(value?.turn);
-        if(method==='config/mcpServer/reload'){
-          plugins.reset();
-          plugins.changed();
-        }
+        if(method==='config/mcpServer/reload')plugins.reloadMcp();
         if(opening||method==='thread/read'){
           attention.notices.thread(value?.thread);
           pluginThreads.remember(value?.thread,params.ephemeral===true);

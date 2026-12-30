@@ -143,9 +143,9 @@ generated('untrusted catalog identity cannot publish or displace built-in memory
 // The registry publishes only active projections. Pending transport races are
 // checked separately below. A disconnected page cannot apply a refresh.
 rules('catalog graph: transport, provider changes, hidden entries and recovery',()=>traverse(
-  'offline',['offline','active','manual','off','failed'],['connect','disconnect','active','manual','off','failed'],
+  'initial',['initial','offline','active','manual','off','failed'],['connect','disconnect','active','manual','off','failed'],
   async(trace,edge)=>{
-    let status='offline',response;
+    let status='initial',response;
     const view=new PluginCatalog(catalogTransport(async(method,params)=>{
       check.equal(method,'host/cagePlugins');check.deepEqual(params,catalog);
       if(response==='failed')throw Error('offline');
@@ -158,8 +158,9 @@ rules('catalog graph: transport, provider changes, hidden entries and recovery',
       else{
         response=action;
         await view.refresh(true);
-        if(status!=='offline')status=action;
+        if(status!=='initial'&&status!=='offline')status=action;
       }
+      check.equal(!!view.unavailable,status==='failed'||status==='offline');
       check.equal(!!view.guard('center'),status==='active');
       check.equal(!!view.guard('remember'),['active','manual'].includes(status));
       edge({action,from,to:status});
@@ -246,6 +247,29 @@ import {pluginTransport,pluginClient} from '../public/plugin-client.js';
 import {clock} from '../../docs/cage-plugins/v1/clock.ts';
 import clockManifest from '../../docs/cage-plugins/v1/clock.manifest.json' with {type:'json'};
 import clockConfig from '../../docs/cage-plugins/v1/clock.config.json' with {type:'json'};
+
+test('MCP reload refreshes the managed inventory and revokes only MCP credentials',()=>fixture(async({a})=>{
+  const changes=[];
+  const clockBundle=readOnlyBundle(clockManifest,{...clockManifest,permissions:new Set()},clock,clockConfig);
+  let ready=true;
+  const host=new Host({command,script,memory:()=>a,changed:event=>changes.push(event.id),
+    request:async method=>method==='config/read'?{config}:{data:ready?[row]:[]}},[memoryBundle,clockBundle]);
+  const api=pluginClient(pluginTransport((_,params)=>host.rpc(params)));
+  try{
+    const [memory,other]=await api.catalog();
+    check.equal(memory.phase,'active');
+    for(const active of [false,true]){
+      ready=active;
+      host.reloadMcp();
+      const [next,unchanged]=await api.catalog();
+      check.notEqual(next.generation,memory.generation);
+      check.equal(next.phase,active?'active':'degraded');
+      check.deepEqual(unchanged,other);
+      check.equal((await api.read(other,'now',{})).timeZone,'UTC');
+    }
+    check.deepEqual(changes,['cage.memory','cage.memory']);
+  }finally{host.close()}
+}));
 
 test('a workstation with only the clock exposes its own API and no other contributions',async()=>{
   const bundle=readOnlyBundle(clockManifest,{...clockManifest,permissions:new Set()},clock,clockConfig);

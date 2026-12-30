@@ -43,11 +43,15 @@ export class PluginCatalog{
     listener();
     return ()=>this.listeners.delete(listener);
   }
-  publish(entry){
+  publish(entry,unavailable=false){
+    // The first successful empty catalog is an explicit withdrawal. A failed
+    // fetch also revokes access, but a view may still offer a status retry.
+    const availabilityChanged=this.unavailable!==unavailable;
+    this.unavailable=unavailable;
     const previous=this.entry;
     this.entry=entry;
     this.writable=entry?.configurable===true||!!entry?.operations?.length;
-    if(entry?.configurable!==previous?.configurable||entry?.operations.join()!==previous?.operations.join()||entry?.generation!==previous?.generation||entry?.revision!==previous?.revision||
+    if(availabilityChanged||entry?.configurable!==previous?.configurable||entry?.operations.join()!==previous?.operations.join()||entry?.generation!==previous?.generation||entry?.revision!==previous?.revision||
       entry?.views.join()!==previous?.views.join()||entry?.commands.join()!==previous?.commands.join())
       for(const listener of this.listeners)listener();
   }
@@ -55,7 +59,7 @@ export class PluginCatalog{
     this.online=false;
     this.pending?.abort();
     this.pending=null;
-    this.publish(null);
+    this.publish(null,true);
   }
   connect(){
     this.online=true;
@@ -66,15 +70,15 @@ export class PluginCatalog{
     this.pending?.abort();
     const controller=this.pending=new AbortController();
     const timer=setTimeout(()=>controller.abort(),4000);
-    let entry=null;
+    let entry=null,failed=false;
     try{
       const entries=await this.load(controller.signal);
       entry=pluginEntry(entries,this.manifest);
     }
-    catch{/* Offline and incompatible versions expose no contributions. */}
+    catch{failed=true}
     finally{clearTimeout(timer)}
     if(this.pending!==controller)return;
     this.pending=null;
-    this.publish(controller.signal.aborted?null:entry);
+    this.publish(controller.signal.aborted?null:entry,failed||controller.signal.aborted);
   }
 }

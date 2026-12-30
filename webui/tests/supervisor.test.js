@@ -70,6 +70,8 @@ test('catalog, real temporary reviewer and two original-thread turns with final 
   await Bun.sleep(0);
   const read=async()=>(await host.rpc({...message,action:'read',operation:'status'})).output;
   assert.equal((await read()).phase,'waiting');
+  host.reloadMcp();host.reloadMcp();
+  assert.equal((await read()).phase,'waiting');
   thread.status.type='idle';
   const finish=()=>host.complete({threadId:'task',turn:thread.turns.at(-1),cageSupervised:true});
   thread.turns[0].status='completed';

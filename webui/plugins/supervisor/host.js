@@ -243,14 +243,17 @@ export class Supervisor{
         await this.options.request('thread/resume',{threadId:s.id,excludeTurns:true});
         thread=await this.read(s);
       }
-      let last=thread.turns.at(-1);
-      // The app-server can acknowledge start before its start event, and
-      // finish before the final idle snapshot is materialized.
+      let last=thread.turns.at(-1),starting;
+      // Between a start receipt and turn/started, even an idle snapshot can
+      // report the accepted turn as interrupted. Recheck only that turn.
       for(const delay of [40,100,250,500]){
-        if(thread.status.type!=='active'||last.status==='inProgress'&&!s.turn)break;
+        if(!s.turn&&last.status==='interrupted'&&!s.early.has(last.id)&&
+          (s.started===last.id||this.options.turnRunning?.(last.id)))starting=last.id;
+        else if(thread.status.type!=='active'||last.status==='inProgress'&&!s.turn)break;
         await Bun.sleep(delay);
         thread=await this.read(s);
         last=thread.turns.at(-1);
+        valid(!starting||last.id===starting);
       }
       valid(!s.started||s.started===last.id);
       if(!s.turn&&last.status==='inProgress')return this.wait(s,last.id);
